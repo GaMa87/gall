@@ -121,7 +121,7 @@ jobs:
       # On Windows the views are measured a second time for a repository inside WSL.
       - name: Set up WSL with Git
         if: runner.os == 'Windows'
-        uses: Vampire/setup-wsl@v6
+        uses: Vampire/setup-wsl@v7
         with:
           distribution: Ubuntu-24.04
           additional-packages: git
