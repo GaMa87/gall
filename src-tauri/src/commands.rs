@@ -5974,6 +5974,8 @@ mod tests {
             .load(std::sync::atomic::Ordering::Relaxed));
     }
 
+    // GVFS exists only on Linux; elsewhere no path counts as one of its mounts.
+    #[cfg(target_os = "linux")]
     #[test]
     fn gvfs_slow_mount_guards_skip_probes_and_excerpts() {
         use super::{excerpts_guarded, video_probe_guarded};
