@@ -12,6 +12,9 @@
 //!    against their old values. It needs no network and takes milliseconds, so the workspace
 //!    runs it when the user is not in the middle of something.
 //!
+//! It starts without any action of the user, so it only runs in a repository whose own
+//! configuration cannot make Git start a program (see [`may_start_by_itself`]).
+//!
 //! Only forced refspecs from `refs/heads/` to `refs/remotes/` are followed (the default
 //! `+refs/heads/*:refs/remotes/<remote>/*`), and deleted branches are pruned as by the Fetch
 //! action. Tags are left to an explicit fetch.
@@ -40,9 +43,13 @@ pub struct Incoming {
     pub updates: Vec<RefUpdate>,
     /// Remotes that could not be reached, with the reason.
     pub failed: Vec<(String, String)>,
-    /// Not run: the repository was looked at less than [`QUIET`] ago.
+    /// Not run: the repository was looked at less than [`QUIET`] ago, or its configuration
+    /// does not allow Git to run there by itself.
     pub skipped: bool,
 }
+
+/// Names the program on the other side, whatever the configuration says.
+const UPLOAD_PACK: &str = "--upload-pack=git-upload-pack";
 
 /// Opening the workspace again within this time does not ask the remotes again.
 const QUIET: Duration = Duration::from_secs(60);
@@ -56,6 +63,12 @@ fn failure(message: impl Into<String>) -> CoreError {
 /// `force` ignores [`QUIET`] (the user asked, or the network came back).
 pub fn fetch(path: &Path, force: bool, cancel: &AtomicBool) -> Result<Incoming> {
     let root = root(path)?;
+    if !may_start_by_itself(&root) {
+        return Ok(Incoming {
+            skipped: true,
+            ..Incoming::default()
+        });
+    }
     {
         let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
         let last = last.get_or_insert_with(HashMap::new);
@@ -133,6 +146,11 @@ pub fn fetch(path: &Path, force: bool, cancel: &AtomicBool) -> Result<Incoming> 
 pub fn apply(path: &Path, updates: &[RefUpdate]) -> Result<()> {
     let _busy = super::gitfacts::mutating();
     let root = root(path)?;
+    if !may_start_by_itself(&root) {
+        return Err(failure(
+            "The repository configuration changed. Use Fetch instead.",
+        ));
+    }
     let id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
     let mut commands = String::new();
     for update in updates {
@@ -166,6 +184,113 @@ pub fn apply(path: &Path, updates: &[RefUpdate]) -> Result<()> {
         return Ok(());
     }
     super::gitjournal::update_refs(&root, &commands)
+}
+
+/// Whether Git may contact the remotes of this repository without the user asking. The
+/// configuration inside a repository from someone else, such as an unpacked archive, can
+/// name programs that Git starts while it fetches (`remote.<name>.uploadpack`,
+/// `credential.helper`, `core.gitProxy` and others). So every setting of the repository
+/// itself, included files too, has to be known as harmless here: a new or unknown one
+/// counts as unsafe. The user's own and the system's settings are trusted. The Fetch
+/// action is not limited by this.
+fn may_start_by_itself(root: &Path) -> bool {
+    git(root, &["config", "--list", "--show-scope", "-z"])
+        .is_ok_and(|list| repository_settings_are_harmless(&list))
+}
+
+/// `list` is `git config --list --show-scope -z`: a scope, then `key\nvalue`, each ended by
+/// NUL. A key without `=` has no value line.
+fn repository_settings_are_harmless(list: &str) -> bool {
+    let mut fields = list.split('\0');
+    while let (Some(scope), Some(setting)) = (fields.next(), fields.next()) {
+        if matches!(scope, "local" | "worktree") {
+            let (key, value) = setting.split_once('\n').unwrap_or((setting, ""));
+            if !is_harmless(key, value) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Git prints section and variable names in lower case; the name between them keeps its case.
+fn is_harmless(key: &str, value: &str) -> bool {
+    let Some((section, rest)) = key.split_once('.') else {
+        return false;
+    };
+    let name = rest.rsplit('.').next().unwrap_or(rest);
+    match section {
+        // `fsmonitor` and `hookspath` are replaced on the command line of every call here.
+        "core" => matches!(
+            name,
+            "repositoryformatversion"
+                | "filemode"
+                | "bare"
+                | "logallrefupdates"
+                | "ignorecase"
+                | "precomposeunicode"
+                | "symlinks"
+                | "autocrlf"
+                | "eol"
+                | "safecrlf"
+                | "quotepath"
+                | "longpaths"
+                | "protecthfs"
+                | "protectntfs"
+                | "untrackedcache"
+                | "fsmonitor"
+                | "hookspath"
+                | "commitgraph"
+                | "multipackindex"
+                | "sparsecheckout"
+                | "sparsecheckoutcone"
+                | "splitindex"
+                | "preloadindex"
+                | "fscache"
+                | "excludesfile"
+                | "attributesfile"
+                | "editor"
+                | "pager"
+                | "abbrev"
+                | "compression"
+                | "loosecompression"
+                | "bigfilethreshold"
+                | "whitespace"
+                | "trustctime"
+                | "checkstat"
+                | "sharedrepository"
+                | "worktree"
+        ),
+        "remote" => match name {
+            // `<helper>::<address>` makes Git run the program `git-remote-<helper>`.
+            "url" | "pushurl" => !names_a_remote_helper(value),
+            "fetch" | "push" | "prune" | "prunetags" | "tagopt" | "mirror" | "pushdefault"
+            | "followremotehead" | "skipdefaultupdate" | "skipfetchall" | "gh-resolved"
+            | "promisor" | "partialclonefilter" => true,
+            _ => false,
+        },
+        // The included settings are listed too and checked like the others.
+        "include" | "includeif" => name == "path",
+        "credential" => matches!(name, "username" | "usehttppath"),
+        // Used by other commands only; none of these runs during a fetch.
+        "advice" | "alias" | "apply" | "blame" | "branch" | "color" | "column" | "commit"
+        | "diff" | "difftool" | "extensions" | "feature" | "filter" | "format" | "gc"
+        | "gitflow" | "gui" | "index" | "init" | "lfs" | "log" | "maintenance" | "merge"
+        | "mergetool" | "notes" | "pack" | "pull" | "push" | "rebase" | "rerere" | "stash"
+        | "status" | "submodule" | "tag" | "user" | "versionsort" | "worktree" => true,
+        // `url.*.insteadOf` rewrites addresses; `http`, `ssh`, `protocol`, `fetch` and
+        // `transfer` change how Git connects; anything else is unknown.
+        _ => false,
+    }
+}
+
+fn names_a_remote_helper(address: &str) -> bool {
+    address.split_once("::").is_some_and(|(helper, _)| {
+        !helper.is_empty()
+            && helper
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    })
 }
 
 /// A refspec of `remote.<name>.fetch`.
@@ -336,8 +461,11 @@ fn remote_heads(
     remote: &str,
     cancel: &AtomicBool,
 ) -> Result<BTreeMap<String, String>> {
-    let bytes =
-        super::gitnetwork::ls_remote(root, &["ls-remote", "--heads", "--", remote], cancel)?;
+    let bytes = super::gitnetwork::ls_remote(
+        root,
+        &["ls-remote", UPLOAD_PACK, "--heads", "--", remote],
+        cancel,
+    )?;
     let text = String::from_utf8_lossy(&bytes);
     Ok(text
         .lines()
@@ -377,6 +505,7 @@ fn download(root: &Path, remote: &str, sources: &[String], cancel: &AtomicBool) 
             "fetch",
             "--progress",
             "--refmap=",
+            UPLOAD_PACK,
             "--no-tags",
             "--no-recurse-submodules",
             "--",
@@ -478,6 +607,105 @@ mod tests {
             "remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\0remote.a.b.fetch\n+refs/heads/x:refs/remotes/a.b/x\0remote.mirror.fetch\nrefs/heads/*:refs/remotes/mirror/*\0",
         );
         assert_eq!(parsed.keys().collect::<Vec<_>>(), ["a.b", "origin"]);
+    }
+
+    #[test]
+    fn only_known_repository_settings_let_the_fetch_start() {
+        let list = |scope: &str, setting: &str| format!("{scope}\0{setting}\0");
+        // What `git clone` and everyday work write, plus anything of the user's own.
+        let usual = [
+            "core.repositoryformatversion\n0",
+            "core.filemode\ntrue",
+            "core.hookspath\n.husky",
+            "remote.origin.url\ngit@github.com:o/r.git",
+            "remote.origin.url\nssh://[::1]/r.git",
+            "remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*",
+            "branch.main.remote\norigin",
+            "filter.lfs.process\ngit-lfs filter-process",
+            "user.email\na@example.com",
+            "includeif.gitdir:~/x/.path\n~/.x",
+            "core.bare",
+        ];
+        let all: String = usual.iter().map(|s| list("local", s)).collect();
+        assert!(repository_settings_are_harmless(&all));
+        assert!(repository_settings_are_harmless(&list(
+            "global",
+            "credential.helper\nstore"
+        )));
+        for setting in [
+            "remote.origin.uploadpack\nrun me",
+            "remote.origin.receivepack\nrun me",
+            "remote.origin.vcs\nx",
+            "remote.origin.url\next::sh -c id",
+            "remote.origin.url\nfoo::bar",
+            "credential.helper\n!run me",
+            "credential.https://example.com.helper\n!run me",
+            "core.sshcommand\nrun me",
+            "core.gitproxy\nrun me",
+            "core.askpass\nrun me",
+            "core.alternaterefscommand\nrun me",
+            "core.somethingnew\n1",
+            "url.foo::.insteadof\nhttps://",
+            "http.cookiefile\n/tmp/x",
+            "protocol.foo.allow\nalways",
+            "unknown.key\n1",
+        ] {
+            for scope in ["local", "worktree"] {
+                assert!(
+                    !repository_settings_are_harmless(&(all.clone() + &list(scope, setting))),
+                    "{scope} {setting}"
+                );
+            }
+        }
+    }
+
+    /// A repository whose configuration names a program: nothing is run by itself, also
+    /// when the setting comes from a file the configuration includes.
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_that_names_a_program_is_not_contacted() {
+        let base = tempfile::tempdir().unwrap();
+        let (other, mine) = (base.path().join("other"), base.path().join("mine"));
+        for dir in [&other, &mine] {
+            std::fs::create_dir(dir).unwrap();
+            repo_git(dir, &["init", "-q", "-b", "main"]);
+            configure(dir);
+            repo_git(dir, &["commit", "-qm", "x", "--allow-empty"]);
+        }
+        repo_git(&mine, &["remote", "add", "origin", other.to_str().unwrap()]);
+        let cancel = AtomicBool::new(false);
+        let allowed = fetch(&mine, true, &cancel).unwrap();
+        assert!(
+            !allowed.skipped && !allowed.updates.is_empty(),
+            "{allowed:?}"
+        );
+
+        let ran = base.path().join("ran");
+        let program = format!("touch '{}'; git-upload-pack", ran.display());
+        repo_git(&mine, &["config", "remote.origin.uploadpack", &program]);
+        assert!(fetch(&mine, true, &cancel).unwrap().skipped);
+        assert!(apply(&mine, &allowed.updates).is_err());
+
+        repo_git(&mine, &["config", "--unset", "remote.origin.uploadpack"]);
+        std::fs::write(
+            mine.join(".git/more"),
+            format!("[remote \"origin\"]\n\tuploadpack = \"{program}\"\n"),
+        )
+        .unwrap();
+        repo_git(&mine, &["config", "include.path", "more"]);
+        assert!(fetch(&mine, true, &cancel).unwrap().skipped);
+        assert!(!ran.exists());
+
+        // A hook needs no setting: neither the download nor the reference update runs it.
+        repo_git(&mine, &["config", "--unset", "include.path"]);
+        let hook = mine.join(".git/hooks/reference-transaction");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let incoming = fetch(&mine, true, &cancel).unwrap();
+        apply(&mine, &incoming.updates).unwrap();
+        assert!(!ran.exists());
     }
 
     fn repo_git(dir: &Path, args: &[&str]) -> String {

@@ -350,7 +350,9 @@ mod tests {
         std::fs::write(&a, "a").unwrap();
         std::fs::write(&b, "b").unwrap();
         crate::fs::ops::trash_items(&[a, b], &crate::fs::ops::UndoJournal::default()).unwrap();
-        let parent = dir.path().to_string_lossy().into_owned();
+        // The trash records the folder with its links resolved.
+        let parent = dir.path().canonicalize().unwrap();
+        let parent = parent.to_string_lossy().into_owned();
         let mine = || -> Vec<_> {
             super::list()
                 .unwrap()

@@ -2323,11 +2323,17 @@ mod tests {
             libc::umask(0o000);
         }
 
+        // A linked cache root is refused on purpose, also when only TMPDIR is a link.
         let t = tempfile::tempdir().unwrap();
-        let user_cache = t.path().join("cache");
-        let ar = zip_with_entries(t.path(), &[("nested/secret.txt", b"confidential")]);
-        let resolved =
-            resolve_cache_paths(Some(user_cache), t.path(), create_fallback_cache_dir).unwrap();
+        let t_path = t.path().canonicalize().unwrap();
+        let user_cache = t_path.as_path().join("cache");
+        let ar = zip_with_entries(t_path.as_path(), &[("nested/secret.txt", b"confidential")]);
+        let resolved = resolve_cache_paths(
+            Some(user_cache),
+            t_path.as_path(),
+            create_fallback_cache_dir,
+        )
+        .unwrap();
 
         let got = materialize_in(&[ar.join("nested/secret.txt")], &resolved.base).unwrap();
         let cached_file = &got[0];
@@ -2364,7 +2370,7 @@ mod tests {
         assert!(!tmp_path.exists());
 
         // Missing user cache fallback also stays 0700/0600 under umask 0000.
-        let shared_tmp = t.path().join("sticky-tmp");
+        let shared_tmp = t_path.as_path().join("sticky-tmp");
         fs::create_dir(&shared_tmp).unwrap();
         fs::set_permissions(&shared_tmp, fs::Permissions::from_mode(0o1777)).unwrap();
         let fallback = resolve_cache_paths(None, &shared_tmp, create_fallback_cache_dir).unwrap();
@@ -2396,69 +2402,86 @@ mod tests {
     fn rejects_symlinked_and_non_private_cache_roots_and_entries() {
         use std::os::unix::fs::PermissionsExt;
 
+        // A linked cache root is refused on purpose, also when only TMPDIR is a link.
         let t = tempfile::tempdir().unwrap();
-        let ar = zip_with_entries(t.path(), &[("secret.txt", b"top-secret")]);
+        let t_path = t.path().canonicalize().unwrap();
+        let ar = zip_with_entries(t_path.as_path(), &[("secret.txt", b"top-secret")]);
 
         // 1. Symlinked user cache root (with and without trailing slash) and symlinked ancestor are rejected.
-        let real_target = t.path().join("real-target");
+        let real_target = t_path.as_path().join("real-target");
         fs::create_dir(&real_target).unwrap();
-        let sym_cache = t.path().join("sym-cache");
+        let sym_cache = t_path.as_path().join("sym-cache");
         std::os::unix::fs::symlink(&real_target, &sym_cache).unwrap();
-        assert!(
-            resolve_cache_paths(Some(sym_cache.clone()), t.path(), create_fallback_cache_dir)
-                .is_err()
-        );
+        assert!(resolve_cache_paths(
+            Some(sym_cache.clone()),
+            t_path.as_path(),
+            create_fallback_cache_dir
+        )
+        .is_err());
         let sym_with_slash = PathBuf::from(format!("{}/", sym_cache.display()));
-        assert!(
-            resolve_cache_paths(Some(sym_with_slash), t.path(), create_fallback_cache_dir).is_err()
-        );
+        assert!(resolve_cache_paths(
+            Some(sym_with_slash),
+            t_path.as_path(),
+            create_fallback_cache_dir
+        )
+        .is_err());
         assert!(resolve_cache_paths(
             Some(sym_cache.join("subcache")),
-            t.path(),
+            t_path.as_path(),
             create_fallback_cache_dir
         )
         .is_err());
         assert!(!real_target.join("subcache").exists());
 
         // 2. World-writable user cache root is rejected.
-        let ww_cache = t.path().join("ww-cache");
+        let ww_cache = t_path.as_path().join("ww-cache");
         fs::create_dir(&ww_cache).unwrap();
         fs::set_permissions(&ww_cache, fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(resolve_cache_paths(Some(ww_cache), t.path(), create_fallback_cache_dir).is_err());
+        assert!(
+            resolve_cache_paths(Some(ww_cache), t_path.as_path(), create_fallback_cache_dir)
+                .is_err()
+        );
 
         // 3. Symlinked `archives-private` directory is rejected.
-        let cache_a = t.path().join("cache-a");
+        let cache_a = t_path.as_path().join("cache-a");
         fs::create_dir_all(cache_a.join("gall")).unwrap();
         std::os::unix::fs::symlink(
             &real_target,
             cache_a.join("gall").join(PRIVATE_CACHE_DIR_NAME),
         )
         .unwrap();
-        assert!(resolve_cache_paths(Some(cache_a), t.path(), create_fallback_cache_dir).is_err());
+        assert!(
+            resolve_cache_paths(Some(cache_a), t_path.as_path(), create_fallback_cache_dir)
+                .is_err()
+        );
 
         // 4. Group/world-readable `archives-private` directory is rejected.
-        let cache_b = t.path().join("cache-b");
+        let cache_b = t_path.as_path().join("cache-b");
         let unsafe_base = cache_b.join("gall").join(PRIVATE_CACHE_DIR_NAME);
         fs::create_dir_all(&unsafe_base).unwrap();
         fs::set_permissions(&unsafe_base, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(resolve_cache_paths(Some(cache_b), t.path(), create_fallback_cache_dir).is_err());
+        assert!(
+            resolve_cache_paths(Some(cache_b), t_path.as_path(), create_fallback_cache_dir)
+                .is_err()
+        );
 
         // 5. Symlinked or world-writable non-sticky temp_dir is rejected on Unix fallback.
-        let sym_tmp = t.path().join("sym-tmp");
+        let sym_tmp = t_path.as_path().join("sym-tmp");
         std::os::unix::fs::symlink(&real_target, &sym_tmp).unwrap();
         let sym_tmp_slash = PathBuf::from(format!("{}/", sym_tmp.display()));
         assert!(resolve_cache_paths(None, &sym_tmp_slash, create_fallback_cache_dir).is_err());
-        let non_sticky_tmp = t.path().join("non-sticky-tmp");
+        let non_sticky_tmp = t_path.as_path().join("non-sticky-tmp");
         fs::create_dir(&non_sticky_tmp).unwrap();
         fs::set_permissions(&non_sticky_tmp, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(resolve_cache_paths(None, &non_sticky_tmp, create_fallback_cache_dir).is_err());
 
         // 6. Symlinked cached member inside an otherwise valid root is rejected on reuse.
-        let cache_c = t.path().join("cache-c");
+        let cache_c = t_path.as_path().join("cache-c");
         let resolved =
-            resolve_cache_paths(Some(cache_c), t.path(), create_fallback_cache_dir).unwrap();
+            resolve_cache_paths(Some(cache_c), t_path.as_path(), create_fallback_cache_dir)
+                .unwrap();
         let cached = materialize_in(&[ar.join("secret.txt")], &resolved.base).unwrap()[0].clone();
-        let decoy = t.path().join("decoy.txt");
+        let decoy = t_path.as_path().join("decoy.txt");
         fs::write(&decoy, "0123456789").unwrap();
         fs::remove_file(&cached).unwrap();
         std::os::unix::fs::symlink(&decoy, &cached).unwrap();

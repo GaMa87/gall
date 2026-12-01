@@ -74,7 +74,7 @@ licence; see https://github.com/sharkdp/bat/tree/master/assets/syntaxes.
 | cargo_metadata | 0.19.2 | MIT | https://github.com/oli-obk/cargo_metadata |
 | cargo_toml | 1.0.1 | Apache-2.0 OR MIT | https://gitlab.com/lib.rs/cargo_toml |
 | cbc | 0.2.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-modes |
-| cc | 1.11.3 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
+| cc | 1.12.0 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | cesu8 | 1.1.0 | Apache-2.0/MIT | https://github.com/emk/cesu8-rs |
 | cfb | 0.14.0 | MIT | https://github.com/mdsteele/rust-cfb |
 | cfg-expr | 0.15.8 | MIT OR Apache-2.0 | https://github.com/EmbarkStudios/cfg-expr |
@@ -171,7 +171,7 @@ licence; see https://github.com/sharkdp/bat/tree/master/assets/syntaxes.
 | field-offset | 0.3.6 | MIT OR Apache-2.0 | https://github.com/Diggsey/rust-field-offset |
 | file-id | 0.2.3 | MIT OR Apache-2.0 | https://github.com/notify-rs/notify.git |
 | filetime | 0.2.29 | MIT/Apache-2.0 | https://github.com/alexcrichton/filetime |
-| find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
+| find-msvc-tools | 0.1.16 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | fixedbitset | 0.5.7 | MIT OR Apache-2.0 | https://github.com/petgraph/fixedbitset |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs |
 | fnv | 1.0.7 | Apache-2.0 / MIT | https://github.com/servo/rust-fnv |
@@ -214,8 +214,8 @@ licence; see https://github.com/sharkdp/bat/tree/master/assets/syntaxes.
 | globset | 0.4.22 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/globset |
 | gobject-sys | 0.18.0 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | grep-matcher | 0.1.10 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/matcher |
-| grep-regex | 0.1.14 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/regex |
-| grep-searcher | 0.1.17 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher |
+| grep-regex | 0.1.15 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/regex |
+| grep-searcher | 0.1.18 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher |
 | gtk | 0.18.2 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | gtk-sys | 0.18.2 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | gtk3-macros | 0.18.2 | MIT | https://github.com/gtk-rs/gtk3-rs |
@@ -375,7 +375,7 @@ licence; see https://github.com/sharkdp/bat/tree/master/assets/syntaxes.
 | pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | piper | 0.2.5 | MIT OR Apache-2.0 | https://github.com/smol-rs/piper |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/pkg-config-rs |
-| plist | 1.10.4 | MIT | https://github.com/ebarnard/rust-plist/ |
+| plist | 1.10.5 | MIT | https://github.com/ebarnard/rust-plist/ |
 | png | 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | polling | 3.11.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/polling |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
@@ -550,7 +550,7 @@ licence; see https://github.com/sharkdp/bat/tree/master/assets/syntaxes.
 | tree-sitter-typescript | 0.23.2 | MIT | https://github.com/tree-sitter/tree-sitter-typescript |
 | tree_magic_mini | 3.2.2 | MIT | https://github.com/mbrubeck/tree_magic/ |
 | try-lock | 0.2.5 | MIT | https://github.com/seanmonstar/try-lock |
-| two-face | 0.5.2+bat-0.26.1 | MIT OR Apache-2.0 | https://codeberg.org/CosmicHarper/two-face |
+| two-face | 0.5.3+bat-0.27.0 | MIT OR Apache-2.0 | https://codeberg.org/CosmicHarper/two-face |
 | twox-hash | 2.1.5 | MIT | https://github.com/shepmaster/twox-hash |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 | https://github.com/chipsenkbeil/typed-path |
 | typeid | 1.0.3 | MIT OR Apache-2.0 | https://github.com/dtolnay/typeid |
@@ -685,7 +685,7 @@ licence; see https://github.com/sharkdp/bat/tree/master/assets/syntaxes.
 | zerotrie | 0.2.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zerovec | 0.11.9 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zerovec-derive | 0.11.7 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| zip | 9.8.2 | MIT | https://github.com/zip-rs/zip2 |
+| zip | 9.9.0 | MIT | https://github.com/zip-rs/zip2 |
 | zlib-rs | 0.6.8 | Zlib | https://github.com/trifectatechfoundation/zlib-rs |
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 | zopfli | 0.8.4 | Apache-2.0 | https://github.com/zopfli-rs/zopfli |

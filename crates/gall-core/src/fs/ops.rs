@@ -912,10 +912,11 @@ fn restore_from_system_trash(paths: &[PathBuf], at: i64, until: i64) -> Result<(
     Ok(())
 }
 
-/// Puts trash items back where they were deleted from (`trash::os_limited::restore_all`).
-/// On freedesktop systems the crate follows a trashed symlink: one to a folder became an
-/// empty folder at its original place and the restore failed. Symlinks are moved back
-/// here instead.
+/// Puts trash items back where they were deleted from. Windows uses
+/// `trash::os_limited::restore_all`. On freedesktop systems Gall moves the items itself:
+/// the crate follows a trashed symlink (one to a folder became an empty folder and the
+/// restore failed), and it only renames, so an item could not leave a trash on another
+/// file system and an empty placeholder stayed where it belonged.
 #[cfg(any(
     target_os = "windows",
     all(
@@ -928,43 +929,100 @@ fn restore_from_system_trash(paths: &[PathBuf], at: i64, until: i64) -> Result<(
 pub(crate) fn restore_trash_items(
     items: Vec<trash::TrashItem>,
 ) -> std::result::Result<(), trash::Error> {
+    #[cfg(windows)]
+    {
+        trash::os_limited::restore_all(items)
+    }
     #[cfg(not(windows))]
-    let items = {
+    {
+        let mut originals = std::collections::HashSet::new();
+        if let Some(path) = items
+            .iter()
+            .map(trash::TrashItem::original_path)
+            .find(|path| !originals.insert(path.clone()))
+        {
+            return Err(trash::Error::RestoreTwins { path, items });
+        }
         let fs_err = |path: &Path, source| trash::Error::FileSystem {
             path: path.to_path_buf(),
             source,
         };
-        let mut rest = Vec::new();
         let mut iter = items.into_iter();
         while let Some(item) = iter.next() {
             // The id is `<trash>/info/<x>.trashinfo`, the item is `<trash>/files/<x>`.
             let info = PathBuf::from(&item.id);
-            let stored = match (info.parent().and_then(Path::parent), info.file_stem()) {
-                (Some(trash_dir), Some(stem)) => trash_dir.join("files").join(stem),
-                _ => PathBuf::new(),
+            let (Some(trash_dir), Some(stem)) =
+                (info.parent().and_then(Path::parent), info.file_stem())
+            else {
+                return Err(fs_err(&info, std::io::ErrorKind::InvalidData.into()));
             };
-            if !fs::symlink_metadata(&stored).is_ok_and(|m| m.file_type().is_symlink()) {
-                rest.push(item);
-                continue;
-            }
+            let stored = trash_dir.join("files").join(stem);
             let original = item.original_path();
-            if exists_no_follow(&original) {
-                return Err(trash::Error::RestoreCollision {
-                    path: original,
-                    remaining_items: std::iter::once(item).chain(rest).chain(iter).collect(),
-                });
-            }
             fs::create_dir_all(&item.original_parent)
                 .map_err(|e| fs_err(&item.original_parent, e))?;
-            fs::rename(&stored, &original).map_err(|e| fs_err(&stored, e))?;
+            match restore_one(&stored, &original, &rename_noreplace) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(trash::Error::RestoreCollision {
+                        path: original,
+                        remaining_items: std::iter::once(item).chain(iter).collect(),
+                    });
+                }
+                Err(e) => return Err(fs_err(&stored, e)),
+            }
             fs::remove_file(&info).map_err(|e| fs_err(&info, e))?;
         }
-        rest
-    };
-    if items.is_empty() {
-        return Ok(());
+        Ok(())
     }
-    trash::os_limited::restore_all(items)
+}
+
+/// Moves one item out of a trash to `original` without replacing anything there. To
+/// another file system it is copied, and the trash keeps it until the copy is on disk.
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    not(target_os = "ios"),
+    not(target_os = "android")
+))]
+fn restore_one(
+    stored: &Path,
+    original: &Path,
+    rename_op: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    // Fails when the trash no longer holds the item.
+    fs::symlink_metadata(stored)?;
+    if exists_no_follow(original) {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    match rename_op(stored, original) {
+        Ok(()) => Ok(()),
+        Err(e) if is_cross_device(&e) => {
+            let cancel = AtomicBool::new(false);
+            copy_fresh(stored, original, &cancel, &mut |_| {}, true).map_err(|e| match e {
+                CoreError::AlreadyExists(_) => std::io::ErrorKind::AlreadyExists.into(),
+                e => std::io::Error::other(e.to_string()),
+            })?;
+            if let Some(parent) = original.parent() {
+                sync_dir(parent).map_err(|e| std::io::Error::other(e.to_string()))?;
+            }
+            remove_any(stored).map_err(|e| {
+                std::io::Error::other(format!(
+                    "restored, but the copy in the trash could not be removed: {e}"
+                ))
+            })
+        }
+        // Some network and FUSE file systems cannot rename without replacing.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::Unsupported
+                || matches!(
+                    e.raw_os_error(),
+                    Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+                ) =>
+        {
+            fs::rename(stored, original)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The trash items that undo restores: deleted from one of `paths` between `at` and
@@ -1104,7 +1162,9 @@ fn recycle_bin_original_path(id: &std::ffi::OsStr) -> Option<PathBuf> {
 /// A path as the trash and Gall can both spell it. On Windows the Recycle Bin keeps the
 /// long, resolved path, while Gall may hold an 8.3 short form (`C:\Users\RUNNER~1\…`, as
 /// in %TEMP%) or other letter case: the existing parent is resolved and the result
-/// compared without case. Elsewhere the path itself.
+/// compared without case. Elsewhere the links in the parent are resolved: the trash
+/// stores that spelling, while Gall may hold the path through a linked folder. The last
+/// name is kept, so a deleted link stays itself.
 #[allow(dead_code)]
 fn trash_path_key(p: &Path) -> PathBuf {
     #[cfg(windows)]
@@ -1118,7 +1178,18 @@ fn trash_path_key(p: &Path) -> PathBuf {
         PathBuf::from(full.to_string_lossy().to_lowercase())
     }
     #[cfg(not(windows))]
-    p.to_path_buf()
+    {
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else {
+            return p.to_path_buf();
+        };
+        // The folder may be gone too: resolve the nearest one that is there.
+        for ancestor in dir.ancestors() {
+            if let (Ok(real), Ok(rest)) = (ancestor.canonicalize(), dir.strip_prefix(ancestor)) {
+                return real.join(rest).join(name);
+            }
+        }
+        p.to_path_buf()
+    }
 }
 
 /// When a trash item was deleted, finer than the trash's seconds: on Linux the time of
@@ -4922,7 +4993,11 @@ mod tests {
                             trashed[0].id,
                             root
                         );
-                        assert_eq!(trashed[0].original_path(), dst.join(&name));
+                        // The trash records the folder with its links resolved.
+                        assert_eq!(
+                            trashed[0].original_path(),
+                            dst.canonicalize().unwrap().join(&name)
+                        );
 
                         j.undo().unwrap();
                         assert_eq!(
@@ -6421,6 +6496,76 @@ mod tests {
         assert!(m.file_type().is_symlink(), "a symlink again, not a folder");
         assert_eq!(fs::read_link(&link).unwrap(), target);
         assert_eq!(names(&target), ["a.txt=a"]);
+    }
+
+    /// The trash stores the folder of a deleted item with its links resolved, so undo
+    /// did not find what was deleted through a linked folder.
+    #[cfg(unix)]
+    #[test]
+    fn undo_delete_through_a_linked_folder() {
+        let d = test_dir();
+        let real = d.path().join("real");
+        fs::create_dir_all(real.join("inner")).unwrap();
+        fs::write(real.join("a.txt"), "a").unwrap();
+        fs::write(real.join("inner/b.txt"), "b").unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let j = UndoJournal::default();
+        trash_items(&[link.join("a.txt"), link.join("inner")], &j).unwrap();
+        assert!(!real.join("a.txt").exists() && !real.join("inner").exists());
+        j.undo().unwrap();
+        assert_eq!(fs::read_to_string(real.join("a.txt")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(real.join("inner/b.txt")).unwrap(), "b");
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    /// A trash on another file system: the item is copied back, whole, and nothing
+    /// that is already there is replaced. (A plain rename failed and left an empty
+    /// placeholder where the item belonged.)
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn restore_from_a_trash_on_another_file_system() {
+        let d = tempfile::tempdir().unwrap();
+        let across =
+            |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices));
+        let stored = d.path().join("stored");
+        fs::create_dir_all(stored.join("sub")).unwrap();
+        fs::write(stored.join("sub/a.txt"), "a").unwrap();
+        std::os::unix::fs::symlink("sub/a.txt", stored.join("link")).unwrap();
+        let original = d.path().join("original");
+        fs::create_dir(&original).unwrap();
+        fs::write(original.join("mine.txt"), "mine").unwrap();
+
+        let refused = restore_one(&stored, &original, &across).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(names(&original), ["mine.txt=mine"]);
+        assert!(stored.join("sub/a.txt").exists());
+
+        fs::remove_dir_all(&original).unwrap();
+        restore_one(&stored, &original, &across).unwrap();
+        assert_eq!(fs::read_to_string(original.join("sub/a.txt")).unwrap(), "a");
+        assert_eq!(
+            fs::read_link(original.join("link")).unwrap(),
+            Path::new("sub/a.txt")
+        );
+        assert!(!exists_no_follow(&stored));
+    }
+
+    /// A move that fails leaves nothing where the item belongs, and the trash keeps it.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_failed_restore_leaves_no_placeholder() {
+        let d = tempfile::tempdir().unwrap();
+        let (stored, original) = (d.path().join("stored"), d.path().join("original"));
+        fs::write(&stored, "kept").unwrap();
+        let denied =
+            |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(restore_one(&stored, &original, &denied).is_err());
+        assert!(!exists_no_follow(&original));
+        assert_eq!(fs::read_to_string(&stored).unwrap(), "kept");
     }
 
     /// Renaming to the name of a hard link of the same file is refused like any taken

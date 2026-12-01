@@ -1598,7 +1598,9 @@ mod tests {
     fn holders_on_linux_names_this_process() {
         let d = tempfile::tempdir().unwrap();
         let f = std::fs::File::create(d.path().join("held.txt")).unwrap();
-        assert!(holders(&d.path().to_string_lossy()).contains(&"Gall".to_string()));
+        // `/proc` names open files by their resolved paths; mount points are such paths.
+        let mount = d.path().canonicalize().unwrap();
+        assert!(holders(&mount.to_string_lossy()).contains(&"Gall".to_string()));
         drop(f);
     }
 

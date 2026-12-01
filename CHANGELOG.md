@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.3.3 — 2026-12-01
+
+- Linux: undoing a delete now works for items deleted through a folder that is a symbolic link. Gall said the items were no longer in the trash, although they were.
+
+- Linux: undo and Restore now bring an item back from a trash on another disk or partition than the folder it was in. Restoring failed and could leave an empty file or folder in the item's place.
+
+- Preview: eleven more file types that the highlighter knows, such as `.cob`, `.jcl` and `Caddyfile`, show as text.
+
 - Git workspace: checking an interactive rebase from the first commit for conflicts now works with older Git versions, such as Git 2.43 on Ubuntu 24.04. It stopped with the error "is a tree, not a commit".
 
 - Git workspace: the views and actions that check the repository state are faster when many files are changed, because Gall no longer opens and reads every changed file again for each check; a file's earlier reading is reused while its size, times and inode are unchanged (macOS and Linux; Windows reads them as before). With 2 000 changed files on an Apple M1: the repository snapshot 128 → 111 ms, the graph view 133 → 116 ms, Working Changes 117 → 102 ms, staging a file 128 → 116 ms, creating a branch 137 → 118 ms. The proposal of *Absorb* reads its parts side by side (176 → 114 ms), and applying it checks the repository state once instead of twice. Edits are still noticed, also one that keeps the size and restores the modification time.
@@ -24,7 +32,7 @@
 
 - Git workspace on Windows: starting a bisect and marking a bisect step are about a third faster (start 890 → 570 ms), because Gall starts 7 Git processes fewer for them. The history query, the graph views and creating a worktree also each start one Git process fewer (history query 197 → 156 ms).
 
-- Git workspace: opening it now fetches the remotes in the background without blocking anything. Gall first asks each remote cheaply whether its branches moved, downloads new commits only when they did, and moves the remote branches only when you are not in the middle of an action, so open dialogs, rebase plans and conflict resolution stay valid. A small chip in the header shows the progress and any updates waiting. Click it to apply them or to check again. It looks again every three minutes while the window is open, silently unless something changed, when the window regains focus (at most once a minute) and when the network comes back. It never asks for passwords, and you can turn it off in *Settings → Fetch remotes in the background*.
+- Git workspace: opening it now fetches the remotes in the background without blocking anything. Gall first asks each remote cheaply whether its branches moved, downloads new commits only when they did, and moves the remote branches only when you are not in the middle of an action, so open dialogs, rebase plans and conflict resolution stay valid. A small chip in the header shows the progress and any updates waiting. Click it to apply them or to check again. It looks again every three minutes while the window is open, silently unless something changed, when the window regains focus (at most once a minute) and when the network comes back. It never asks for passwords, and you can turn it off in *Settings → Fetch remotes in the background*. Because it starts by itself, it is left out for a repository whose own settings (`.git/config`) could make Git run a program, such as a credential helper, a custom SSH command or any setting Gall does not know; the repository could come from someone else. *Fetch* works there as before.
 
 - Git workspace: staging or unstaging selected lines, excluding or ignoring an untracked file, discarding a file and *Stage all* are faster, because Gall no longer reads the repository state twice for them (50 000 files on Linux: staging lines 112 → 67 ms, excluding a file 82 → 42 ms, discarding a file 296 → 256 ms, *Stage all* 134 → 119 ms). They still change nothing when files, the index or HEAD changed since you saw them.
 
