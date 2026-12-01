@@ -12,7 +12,12 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use gall_core::preview::video::{
+    run_bounded, ToolRun, FF_INPUT_PROTOCOLS, PROBE_DEADLINE, STILL_DEADLINE,
+};
 
 /// Most bytes read per request head; real browsers send well under 2 KB.
 const MAX_HEAD: usize = 16 * 1024;
@@ -20,6 +25,10 @@ const CHUNK: usize = 256 * 1024;
 /// Maximum size of a single JPEG frame returned by `/_ff/frame/`.
 const MAX_SINGLE_FRAME: usize = 8 * 1024 * 1024;
 const MJPEG_BOUNDARY: &str = "gallframe";
+/// Media seconds an FFmpeg stream may run ahead of real time.
+const STREAM_BURST_SECS: f64 = 2.0;
+/// Stereo `f32le` at 44.1 kHz.
+const AUDIO_BYTES_PER_SEC: f64 = 44_100.0 * 8.0;
 
 /// Starts the server on a free loopback port and returns the URL prefix
 /// (`http://127.0.0.1:PORT/TOKEN/`). The path of the file follows, percent-encoded.
@@ -203,6 +212,176 @@ fn ffmpeg_command(args: &[String]) -> Command {
     cmd
 }
 
+/// How FFmpeg decodes a video stream, fastest first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Decode {
+    /// VAAPI decode and scale; only the small output frame leaves the GPU.
+    Gpu,
+    /// Whatever hardware decoder FFmpeg finds, falling back to software by itself.
+    Auto,
+    Software,
+}
+
+/// The attempts for one video stream, in order. `scale_vaapi` ignores the display matrix,
+/// so a rotated video must not take the all-GPU path.
+fn decode_attempts(rotated: bool) -> &'static [Decode] {
+    if rotated {
+        &[Decode::Auto, Decode::Software]
+    } else {
+        &[Decode::Gpu, Decode::Auto, Decode::Software]
+    }
+}
+
+/// Whether `ffprobe -show_entries stream_side_data=rotation -of csv=p=0` reported a turn.
+fn parse_rotated(out: &str) -> bool {
+    out.lines()
+        .filter_map(|line| line.trim().trim_matches(',').parse::<f64>().ok())
+        .any(|degrees| degrees != 0.0)
+}
+
+/// Unknown counts as rotated: the other decoders always turn the picture correctly.
+fn is_rotated(path: &str) -> bool {
+    let argv = [
+        "ffprobe",
+        "-v",
+        "error",
+        FF_INPUT_PROTOCOLS[0],
+        FF_INPUT_PROTOCOLS[1],
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream_side_data=rotation",
+        "-of",
+        "csv=p=0",
+        path,
+    ];
+    let wrapped = gall_core::util::hostspawn::wrap_argv(argv.map(String::from).into(), None, &[]);
+    let mut cmd = Command::new(&wrapped[0]);
+    cmd.args(&wrapped[1..])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    match run_bounded(&mut cmd, PROBE_DEADLINE, &AtomicBool::new(false), 4096) {
+        ToolRun::Done {
+            success: true,
+            stdout,
+        } => parse_rotated(&String::from_utf8_lossy(&stdout)),
+        _ => true,
+    }
+}
+
+fn video_args(path: &str, q: FfQuery, decode: Decode) -> Vec<String> {
+    let ss = format!("{:.3}", q.start_sec);
+    let fps = format!("fps={:.2}", q.fps);
+    let width = format!("'min({},iw)'", q.max_width);
+    let (input, vf): (&[&str], String) = match decode {
+        Decode::Gpu => (
+            &["-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi"],
+            format!("{fps},scale_vaapi=w={width}:h=-2:format=nv12,hwdownload,format=nv12"),
+        ),
+        Decode::Auto => (&["-hwaccel", "auto"], format!("{fps},scale={width}:-2")),
+        Decode::Software => (&[], format!("{fps},scale={width}:-2")),
+    };
+    let mut args = vec!["-v", "error", "-nostdin"];
+    args.extend_from_slice(input);
+    args.extend_from_slice(&FF_INPUT_PROTOCOLS);
+    args.extend_from_slice(&["-ss", &ss, "-i", path, "-an", "-sn", "-dn", "-vf", &vf]);
+    args.extend_from_slice(&[
+        "-pix_fmt",
+        "yuvj420p",
+        "-c:v",
+        "mjpeg",
+        "-q:v",
+        "5",
+        "-f",
+        "mpjpeg",
+        "-boundary_tag",
+        MJPEG_BOUNDARY,
+        "pipe:1",
+    ]);
+    args.into_iter().map(String::from).collect()
+}
+
+fn audio_args(path: &str, start_sec: f64) -> Vec<String> {
+    let ss = format!("{start_sec:.3}");
+    [
+        "-v",
+        "error",
+        "-nostdin",
+        FF_INPUT_PROTOCOLS[0],
+        FF_INPUT_PROTOCOLS[1],
+        "-ss",
+        &ss,
+        "-i",
+        path,
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "2",
+        "-ar",
+        "44100",
+        "-f",
+        "f32le",
+        "-acodec",
+        "pcm_f32le",
+        "pipe:1",
+    ]
+    .map(String::from)
+    .into()
+}
+
+/// Holds an FFmpeg stream to playback speed. WebKitGTK's `fetch()` applies no backpressure: it
+/// buffers everything the server sends, however slowly the page reads. Unpaced, FFmpeg turns a
+/// film into gigabytes of PCM and JPEG within seconds and the web process aborts. Pacing here,
+/// rather than with `-readrate`, also works with FFmpeg releases that lack that option.
+enum Pacer {
+    Audio {
+        bytes: u64,
+    },
+    Video {
+        fps: f64,
+        frames: u64,
+        /// End of the previous chunk, in case a boundary is split between two.
+        tail: Vec<u8>,
+    },
+}
+
+impl Pacer {
+    fn video(fps: f64) -> Self {
+        Self::Video {
+            fps,
+            frames: 0,
+            tail: Vec::new(),
+        }
+    }
+
+    fn sent(&mut self, chunk: &[u8]) {
+        match self {
+            Self::Audio { bytes } => *bytes += chunk.len() as u64,
+            Self::Video { frames, tail, .. } => {
+                let boundary = MJPEG_BOUNDARY.as_bytes();
+                tail.extend_from_slice(chunk);
+                *frames += tail
+                    .windows(boundary.len())
+                    .filter(|w| *w == boundary)
+                    .count() as u64;
+                // Too short to hold a whole boundary, so none is counted twice.
+                tail.drain(..tail.len().saturating_sub(boundary.len() - 1));
+            }
+        }
+    }
+
+    /// How long to hold the next chunk, `elapsed` after the first one. A decoder that falls
+    /// behind real time is never delayed.
+    fn delay(&self, elapsed: Duration) -> Duration {
+        let media = match self {
+            Self::Audio { bytes } => *bytes as f64 / AUDIO_BYTES_PER_SEC,
+            Self::Video { fps, frames, .. } => *frames as f64 / fps,
+        };
+        Duration::from_secs_f64((media - STREAM_BURST_SECS).max(0.0)).saturating_sub(elapsed)
+    }
+}
+
 fn serve_ffmpeg(
     stream: &mut TcpStream,
     mode: FfMode,
@@ -220,6 +399,8 @@ fn serve_ffmpeg(
                 "-v".into(),
                 "error".into(),
                 "-nostdin".into(),
+                FF_INPUT_PROTOCOLS[0].into(),
+                FF_INPUT_PROTOCOLS[1].into(),
                 "-ss".into(),
                 ss,
                 "-i".into(),
@@ -241,20 +422,16 @@ fn serve_ffmpeg(
                 "image2pipe".into(),
                 "pipe:1".into(),
             ];
-            let Ok(child) = ffmpeg_command(&args).spawn() else {
-                return reply(stream, "503 Service Unavailable", cors);
+            let jpeg = match run_bounded(
+                &mut ffmpeg_command(&args),
+                STILL_DEADLINE,
+                &AtomicBool::new(false),
+                MAX_SINGLE_FRAME,
+            ) {
+                ToolRun::Missing => return reply(stream, "503 Service Unavailable", cors),
+                ToolRun::Done { stdout, .. } if !stdout.is_empty() => stdout,
+                _ => return reply(stream, "404 Not Found", cors),
             };
-            let mut guard = KillOnDrop(child);
-            let Some(stdout) = guard.0.stdout.take() else {
-                return reply(stream, "500 Internal Server Error", cors);
-            };
-            let mut jpeg = Vec::new();
-            let _ = stdout
-                .take(MAX_SINGLE_FRAME as u64 + 1)
-                .read_to_end(&mut jpeg);
-            if jpeg.is_empty() || jpeg.len() > MAX_SINGLE_FRAME {
-                return reply(stream, "404 Not Found", cors);
-            }
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n{cors}\r\n",
                 jpeg.len()
@@ -266,91 +443,62 @@ fn serve_ffmpeg(
             Ok(())
         }
         FfMode::Video | FfMode::Audio => {
-            let args = match mode {
-                FfMode::Video => {
-                    let vf = format!("fps={:.2},{scale}", q.fps);
-                    vec![
-                        "-v".into(),
-                        "error".into(),
-                        "-nostdin".into(),
-                        "-ss".into(),
-                        ss,
-                        "-i".into(),
-                        path_str,
-                        "-an".into(),
-                        "-sn".into(),
-                        "-dn".into(),
-                        "-vf".into(),
-                        vf,
-                        "-pix_fmt".into(),
-                        "yuvj420p".into(),
-                        "-c:v".into(),
-                        "mjpeg".into(),
-                        "-q:v".into(),
-                        "5".into(),
-                        "-f".into(),
-                        "mpjpeg".into(),
-                        "-boundary_tag".into(),
-                        MJPEG_BOUNDARY.into(),
-                        "pipe:1".into(),
-                    ]
-                }
-                FfMode::Audio => vec![
-                    "-v".into(),
-                    "error".into(),
-                    "-nostdin".into(),
-                    "-ss".into(),
-                    ss,
-                    "-i".into(),
-                    path_str,
-                    "-vn".into(),
-                    "-sn".into(),
-                    "-dn".into(),
-                    "-ac".into(),
-                    "2".into(),
-                    "-ar".into(),
-                    "44100".into(),
-                    "-f".into(),
-                    "f32le".into(),
-                    "-acodec".into(),
-                    "pcm_f32le".into(),
-                    "pipe:1".into(),
-                ],
-                FfMode::Frame => unreachable!(),
-            };
-            let Ok(child) = ffmpeg_command(&args).spawn() else {
-                return reply(stream, "503 Service Unavailable", cors);
-            };
-            let mut guard = KillOnDrop(child);
-            let Some(mut stdout) = guard.0.stdout.take() else {
-                return reply(stream, "500 Internal Server Error", cors);
-            };
             // Always use `application/octet-stream` + RFC 9112 chunked transfer: WebKitGTK/libsoup3
             // aborts `fetch()` ReadableStream on `multipart/x-mixed-replace` or unframed HTTP/1.1
             // bodies with `TypeError: Load failed`.
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nCache-Control: no-store\r\nConnection: close\r\n{cors}\r\n"
             );
-            stream.write_all(head.as_bytes())?;
             if head_only {
-                return Ok(());
+                return stream.write_all(head.as_bytes());
             }
+            let (attempts, mut pacer) = if mode == FfMode::Video {
+                let attempts = decode_attempts(is_rotated(&path_str))
+                    .iter()
+                    .map(|&decode| video_args(&path_str, q, decode))
+                    .collect();
+                (attempts, Pacer::video(q.fps))
+            } else {
+                (
+                    vec![audio_args(&path_str, q.start_sec)],
+                    Pacer::Audio { bytes: 0 },
+                )
+            };
             let mut buf = vec![0u8; 32 * 1024];
-            loop {
+            // A decoder this machine or file cannot use ends without output: try the next.
+            let mut running = None;
+            for args in &attempts {
+                let Ok(child) = ffmpeg_command(args).spawn() else {
+                    return reply(stream, "503 Service Unavailable", cors);
+                };
+                let mut guard = KillOnDrop(child);
+                let Some(mut stdout) = guard.0.stdout.take() else {
+                    return reply(stream, "500 Internal Server Error", cors);
+                };
                 let n = stdout.read(&mut buf)?;
-                if n == 0 {
-                    let _ = stream.write_all(b"0\r\n\r\n");
-                    let _ = stream.flush();
-                    break;
-                }
-                let chunk_head = format!("{n:x}\r\n");
-                if stream.write_all(chunk_head.as_bytes()).is_err()
-                    || stream.write_all(&buf[..n]).is_err()
-                    || stream.write_all(b"\r\n").is_err()
-                {
+                if n > 0 {
+                    running = Some((guard, stdout, n));
                     break;
                 }
             }
+            stream.write_all(head.as_bytes())?;
+            if let Some((_guard, mut stdout, mut n)) = running {
+                let started = Instant::now();
+                while n > 0 {
+                    std::thread::sleep(pacer.delay(started.elapsed()));
+                    let chunk_head = format!("{n:x}\r\n");
+                    if stream.write_all(chunk_head.as_bytes()).is_err()
+                        || stream.write_all(&buf[..n]).is_err()
+                        || stream.write_all(b"\r\n").is_err()
+                    {
+                        return Ok(());
+                    }
+                    pacer.sent(&buf[..n]);
+                    n = stdout.read(&mut buf)?;
+                }
+            }
+            let _ = stream.write_all(b"0\r\n\r\n");
+            let _ = stream.flush();
             Ok(())
         }
     }
@@ -618,6 +766,66 @@ mod tests {
             "Access-Control-Allow-Origin: *\r\n"
         );
         assert!(cors_headers(None).is_empty());
+    }
+
+    #[test]
+    fn rotated_video_skips_the_all_gpu_decoder() {
+        assert!(parse_rotated("90\n"));
+        assert!(parse_rotated("-90,\n"));
+        assert!(!parse_rotated(""));
+        assert!(!parse_rotated("0\n"));
+        assert_eq!(decode_attempts(false)[0], Decode::Gpu);
+        assert!(!decode_attempts(true).contains(&Decode::Gpu));
+        assert_eq!(decode_attempts(true).last(), Some(&Decode::Software));
+
+        let q = FfQuery::default();
+        let gpu = video_args("/v.mp4", q, Decode::Gpu).join(" ");
+        assert!(
+            gpu.contains("-hwaccel_output_format vaapi -protocol_whitelist file,pipe -ss"),
+            "{gpu}"
+        );
+        assert!(gpu.contains("scale_vaapi="), "{gpu}");
+        let software = video_args("/v.mp4", q, Decode::Software).join(" ");
+        assert!(!software.contains("-hwaccel"), "{software}");
+    }
+
+    #[test]
+    fn every_stream_limits_the_input_to_local_protocols() {
+        let video = video_args("/v.m3u8", FfQuery::default(), Decode::Software);
+        for args in [video, audio_args("/a.m3u8", 0.0)] {
+            // An input option only applies when it comes before `-i`.
+            assert!(
+                args.join(" ")
+                    .split(" -i ")
+                    .next()
+                    .unwrap()
+                    .contains("-protocol_whitelist file,pipe"),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pacer_holds_streams_to_playback_speed() {
+        let mut audio = Pacer::Audio { bytes: 0 };
+        assert_eq!(audio.delay(Duration::ZERO), Duration::ZERO);
+        audio.sent(&vec![0; AUDIO_BYTES_PER_SEC as usize * 5]);
+        assert_eq!(audio.delay(Duration::ZERO), Duration::from_secs(3));
+        assert_eq!(audio.delay(Duration::from_secs(1)), Duration::from_secs(2));
+        // Behind real time: send at once.
+        assert_eq!(audio.delay(Duration::from_secs(9)), Duration::ZERO);
+
+        // Forty frames at 10 fps, with every boundary split between chunks.
+        let mut video = Pacer::video(10.0);
+        for _ in 0..40 {
+            video.sent(b"jpeg--gall");
+            video.sent(b"frame\r\n");
+        }
+        assert_eq!(video.delay(Duration::ZERO), Duration::from_secs(2));
+        // A boundary that ends a chunk is not counted again with the next one.
+        video.sent(b"--gallframe");
+        video.sent(b"x");
+        assert!(matches!(video, Pacer::Video { frames: 41, .. }));
     }
 
     #[test]

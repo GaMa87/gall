@@ -5,6 +5,7 @@ import { api } from "../api/ipc";
 import type { FileEntry, GitStatus, HiddenState, ResolvedPrefs, Settings } from "../api/types";
 import { archiveOf } from "../core/archive";
 import { createRafCoalescer } from "../core/resizeThrottle";
+import { sameTick } from "../core/sameTick";
 import { onFolderChanged } from "./controllers";
 import { useStore } from "./store";
 
@@ -14,6 +15,12 @@ interface CacheEntry {
 }
 const cache = new Map<string, CacheEntry>();
 const key = (p: string, dirsOnly: boolean, hidden: boolean, temp: boolean) => `${dirsOnly ? "d" : "a"}${hidden ? "h" : ""}${temp ? "t" : ""}|${p}`;
+
+/** One read of a folder for everything that shows it and asks at the same moment. */
+const listShared = sameTick(
+  (path: string, showHidden: boolean, hideTemp: boolean, dirsOnly: boolean) => api.listDir(path, { showHidden, hideTemp, dirsOnly }),
+  (...args) => JSON.stringify(args),
+);
 
 export function invalidate(path: string) {
   for (const k of [...cache.keys()]) if (k.endsWith("|" + path)) cache.delete(k);
@@ -43,8 +50,7 @@ export function useDirList(path: string | null, settings: Settings | null, dirsO
   const load = () => {
     if (!path) return;
     const my = ++seq.current;
-    api
-      .listDir(path, { showHidden, hideTemp, dirsOnly })
+    listShared(path, showHidden, hideTemp, dirsOnly)
       .then((entries) => {
         if (my !== seq.current) return;
         cache.set(k, { entries, at: Date.now() });

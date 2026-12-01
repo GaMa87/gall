@@ -1,4 +1,5 @@
-// Pure decision and formatting helpers for zero-spool video/audio previews.
+// Decision, formatting and probe-lifetime helpers for zero-spool video/audio previews.
+import { api } from "../api/ipc";
 import type { VideoProbe } from "../api/types";
 import { formatSize } from "./format";
 
@@ -9,6 +10,31 @@ import { formatSize } from "./format";
  * files need explicit confirmation or external playback.
  */
 export const LINUX_NATIVE_WARN_BYTES = 128 * 1024 * 1024;
+
+// Starts above any earlier page load, whose cancelled tickets the backend may still remember.
+let lastProbeTicket = Date.now();
+
+/**
+ * Probes `path` and passes the result (null on failure) to `done`. The returned function kills
+ * a probe that is still running, so leaving a file frees its FFprobe or FFmpeg process.
+ */
+export function startVideoProbe(path: string, done: (probe: VideoProbe | null) => void): () => void {
+  const ticket = ++lastProbeTicket;
+  let settled = false;
+  api
+    .videoProbe(path, ticket)
+    .then(
+      (probe) => probe,
+      () => null,
+    )
+    .then((probe) => {
+      settled = true;
+      done(probe);
+    });
+  return () => {
+    if (!settled) api.videoProbeCancel(ticket).catch(() => {});
+  };
+}
 
 export const CODEC_NAMES: Record<string, string> = {
   prores: "Apple ProRes",

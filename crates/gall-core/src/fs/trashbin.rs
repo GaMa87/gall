@@ -93,20 +93,44 @@ mod imp {
         }
     }
 
-    pub fn list() -> Result<Vec<TrashEntry>> {
-        let items = list_trash()?;
+    fn entries(items: &[trash::TrashItem]) -> Vec<TrashEntry> {
         let mut out: Vec<TrashEntry> = items.iter().map(entry).collect();
         out.sort_by(|a, b| b.deleted.cmp(&a.deleted).then_with(|| a.name.cmp(&b.name)));
-        Ok(out)
+        out
+    }
+
+    pub fn list() -> Result<Vec<TrashEntry>> {
+        Ok(entries(&list_trash()?))
+    }
+
+    /// The items on local drives, when other mounts could delay the full listing.
+    pub fn list_local() -> Option<Vec<TrashEntry>> {
+        #[cfg(not(windows))]
+        {
+            let (items, left_out) = crate::fs::trashnear::local_items();
+            left_out.then(|| entries(&items))
+        }
+        #[cfg(windows)]
+        None
     }
 
     /// The trash items with these ids (still in the trash).
     fn pick(ids: &[String]) -> Result<Vec<trash::TrashItem>> {
-        let items = list_trash()?;
-        let picked: Vec<_> = items
-            .into_iter()
-            .filter(|i| ids.contains(&item_id(i)))
-            .collect();
+        let among = |items: Vec<trash::TrashItem>| -> Vec<trash::TrashItem> {
+            items
+                .into_iter()
+                .filter(|i| ids.contains(&item_id(i)))
+                .collect()
+        };
+        // Items on local drives do not wait for the other mounts.
+        #[cfg(not(windows))]
+        {
+            let local = among(crate::fs::trashnear::local_items().0);
+            if local.len() == ids.len() {
+                return Ok(local);
+            }
+        }
+        let picked = among(list_trash()?);
         if picked.is_empty() && !ids.is_empty() {
             return Err(CoreError::Trash(
                 "the items are no longer in the trash".into(),
@@ -209,6 +233,10 @@ mod imp {
         Ok(picked)
     }
 
+    pub fn list_local() -> Option<Vec<TrashEntry>> {
+        None
+    }
+
     pub fn list() -> Result<Vec<TrashEntry>> {
         let mut out: Vec<TrashEntry> = items().iter().map(entry).collect();
         out.sort_by(|a, b| b.deleted.cmp(&a.deleted).then_with(|| a.name.cmp(&b.name)));
@@ -241,6 +269,9 @@ mod imp {
     pub fn list() -> Result<Vec<TrashEntry>> {
         unsupported()
     }
+    pub fn list_local() -> Option<Vec<TrashEntry>> {
+        None
+    }
     pub fn restore(_ids: &[String]) -> Result<()> {
         unsupported()
     }
@@ -255,6 +286,13 @@ mod imp {
 /// Everything in the trash, most recently deleted first.
 pub fn list() -> Result<Vec<TrashEntry>> {
     imp::list()
+}
+
+/// A first answer without waiting for network or FUSE mounts: the items on local drives. None
+/// when there is nothing to leave out (or the system lists its trash another way); then
+/// [`list`] is the answer.
+pub fn list_local() -> Option<Vec<TrashEntry>> {
+    imp::list_local()
 }
 
 /// Puts the items back where they were deleted from.

@@ -215,7 +215,8 @@ async function runWindowedMergeSelfTest(h: typeof import("./selftest").gitSelfte
   await press("Confirm", editor);
   const operation = await until(() => $(".gg-operation"));
   if (!operation) throw new Error("Missing Git merge operation");
-  await press("Continue", operation);
+  // A resolved merge names its button after what it does; other operations say Continue.
+  await press("Commit merge with Git’s message", operation);
   await until(() => !$(".gg-operation"), 12000);
   const saved = await invoke<{ changes: { path: string }[] }>("git_workspace", { path });
   log(!saved.changes.some((change) => change.path === "windowed.txt") &&

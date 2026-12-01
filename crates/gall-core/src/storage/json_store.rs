@@ -71,7 +71,9 @@ impl JsonStore {
             std::fs::create_dir_all(dir).ctx("create folder", dir)?;
         }
         let data = serde_json::to_vec_pretty(value)?;
-        if std::fs::read(&self.path).ok().as_deref() == Some(data.as_slice()) {
+        // Read once: it tells whether anything changed and is the backup.
+        let previous = std::fs::read(&self.path).ok();
+        if previous.as_deref() == Some(data.as_slice()) {
             return Ok(());
         }
         let tmp = self.path.with_extension("tmp");
@@ -81,8 +83,10 @@ impl JsonStore {
             f.sync_all().ctx("sync", &tmp)?;
         }
         // Keep the last known-good version as backup (only if it parses).
-        if matches!(Self::read::<serde_json::Value>(&self.path), Ok(Some(_))) {
-            let _ = std::fs::copy(&self.path, self.backup_path());
+        if let Some(previous) =
+            previous.filter(|p| serde_json::from_slice::<serde::de::IgnoredAny>(p).is_ok())
+        {
+            let _ = std::fs::write(self.backup_path(), previous);
         }
         std::fs::rename(&tmp, &self.path).ctx("replace", &self.path)?;
         Ok(())

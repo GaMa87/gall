@@ -997,10 +997,36 @@ fn hash_file(
         use std::os::unix::fs::MetadataExt;
         (meta.ctime(), meta.ctime_nsec()).hash(h);
     }
-    match content {
-        Content::Nothing => {}
-        Content::Whole => std::fs::read(file).ok().hash(h),
-        Content::Ends => sample_ends(file, meta.len()).ok().hash(h),
+    if !matches!(content, Content::Nothing) {
+        content_digest(file, meta, content, std::time::SystemTime::now()).hash(h);
+    }
+}
+
+/// The hash of what [`Content`] says to read of `file`; kept between tokens while the file is
+/// unchanged (see `gitcontent`).
+fn content_digest(
+    file: &Path,
+    meta: &std::fs::Metadata,
+    content: Content,
+    now: std::time::SystemTime,
+) -> u64 {
+    let kind = match content {
+        Content::Nothing => 0,
+        Content::Whole => 1,
+        Content::Ends => 2,
+    };
+    let read = || {
+        let mut h = DefaultHasher::new();
+        match content {
+            Content::Nothing => {}
+            Content::Whole => std::fs::read(file).ok().hash(&mut h),
+            Content::Ends => sample_ends(file, meta.len()).ok().hash(&mut h),
+        }
+        Ok::<_, std::convert::Infallible>(h.finish())
+    };
+    match super::gitcontent::digest(file, meta, kind, now, read) {
+        Ok(digest) => digest,
+        Err(never) => match never {},
     }
 }
 
@@ -1283,6 +1309,18 @@ fn read_state(p: &Path, head: &Head) -> Result<(Repository, String)> {
 pub fn prepare_history(path: &Path) -> Result<()> {
     super::gitfacts::write_commit_graph(&root(path)?);
     Ok(())
+}
+
+/// The operation in progress and the conflicted files, read now: the part of a [`snapshot`]
+/// that a guard before a checkout looks at, without the status, references and tokens (one
+/// process instead of a full load).
+pub(super) fn operation_and_conflicts(path: &Path) -> Result<(Option<String>, Vec<String>)> {
+    let p = root(path)?;
+    std::thread::scope(|scope| {
+        let listing = scope.spawn(|| git(&p, &["ls-files", "--unmerged", "-z"]));
+        let operation = operation(&p);
+        Ok((operation?, unmerged(&joined(listing)??)?))
+    })
 }
 
 pub fn snapshot(path: &Path) -> Result<Repository> {
@@ -3765,6 +3803,41 @@ mod tests {
             .set_modified(modified)
             .unwrap();
         assert_ne!(token(p).unwrap(), first);
+    }
+
+    /// The token reads a same-size edit with a restored modification time even after the
+    /// file's content hash was kept (see `gitcontent`): the write gives it a new change time.
+    #[cfg(unix)]
+    #[test]
+    fn kept_content_hash_follows_a_same_size_edit() {
+        let d = tempfile::tempdir().unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        for (name, content, kind) in [
+            ("small.txt", "first content\n".to_string(), Content::Whole),
+            ("big.txt", "a".repeat(400 * 1024), Content::Ends),
+        ] {
+            let file = d.path().join(name);
+            std::fs::write(&file, &content).unwrap();
+            let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+            let digest = || {
+                let meta = file.symlink_metadata().unwrap();
+                content_digest(&file, &meta, kind, later)
+            };
+            let first = digest();
+            assert_eq!(digest(), first, "{name}: an unchanged file keeps its hash");
+            std::fs::write(&file, content.to_uppercase()).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            assert_ne!(
+                digest(),
+                first,
+                "{name}: same-size edit with a restored mtime"
+            );
+        }
     }
 
     #[test]

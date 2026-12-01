@@ -242,6 +242,9 @@ pub struct PreviewInfo {
     /// Linux: GStreamer lacks the demuxer/sink plugins for this media file and FFmpeg is
     /// available, so the UI should open the FFmpeg fallback player immediately.
     pub use_ffmpeg: bool,
+    /// Size of the video or audio file the webview loads. For an item inside an archive this is
+    /// the extracted copy, which can be larger than the size the archive declares.
+    pub media_bytes: Option<u64>,
 }
 
 /// Items inside archives larger than this are not extracted just to preview them.
@@ -359,7 +362,10 @@ pub fn preview_info(path: &Path, text_limit: usize) -> Result<PreviewInfo> {
             }
         }
         PreviewKind::Video | PreviewKind::Audio => {
-            info.use_ffmpeg = video::should_prefer_ffmpeg(&entry.ext, entry.size);
+            // `entry` of a link describes the link; the webview loads its target.
+            let bytes = std::fs::metadata(path).map_or(entry.size, |m| m.len());
+            info.media_bytes = Some(bytes);
+            info.use_ffmpeg = video::should_prefer_ffmpeg(&entry.ext, bytes);
         }
         PreviewKind::Text | PreviewKind::Note => {
             let (t, trunc, bin) = read_text(path, text_limit)?;
@@ -444,6 +450,26 @@ mod tests {
 
     /// The UI groups by the same table, which it reads from `kinds.json`. After a change of the
     /// tables: `GALL_WRITE_KINDS=1 cargo test -p gall-core --lib the_ui_has_the_same_kinds`.
+    #[test]
+    fn media_size_in_an_archive_is_the_extracted_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        std::fs::write(&clip, vec![0u8; 4096]).unwrap();
+        let info = preview_info(&clip, 1024).unwrap();
+        assert_eq!(info.media_bytes, Some(4096));
+
+        let zip_path = dir.path().join("a.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file("clip.mp4", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, &[0u8; 4096]).unwrap();
+        zip.finish().unwrap();
+        let member = crate::fs::archive_view::virtual_path(&zip_path, "clip.mp4");
+        let info = preview_info(Path::new(&member), 1024).unwrap();
+        assert_eq!(info.media_bytes, Some(4096));
+        assert!(info.local_path.is_some());
+    }
+
     #[test]
     fn the_ui_has_the_same_kinds() {
         let file =

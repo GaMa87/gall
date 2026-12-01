@@ -8,12 +8,15 @@ pub mod compare_report;
 pub mod diff;
 pub mod dircmp;
 pub mod dirsize;
+mod diskkind;
 pub mod drives;
 pub mod entry;
 pub mod fuzzy;
 pub mod gitabsorb;
 pub mod gitadvanced;
+pub mod gitautofetch;
 pub mod gitblame;
+mod gitcontent;
 pub mod gitcustom;
 pub mod gitexec;
 mod gitfacts;
@@ -54,6 +57,13 @@ pub mod structural;
 pub mod syntax;
 pub mod table;
 pub mod trashbin;
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    not(target_os = "ios"),
+    not(target_os = "android")
+))]
+mod trashnear;
 pub mod volumes;
 pub mod watcher;
 pub mod wsl;

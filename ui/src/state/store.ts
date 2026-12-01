@@ -56,6 +56,8 @@ export type Overlay =
   | { type: "settings"; section?: string }
   | { type: "about" }
   | { type: "welcome" }
+  /** The build does not fit the computer's processor; closing it opens `back`. */
+  | { type: "wrongBuild"; back?: Overlay }
   | { type: "favoritesImport" }
   /** The dialog that applies a patch (unified, context or normal) below a folder: its text given, or read from a file;
    *  closing it opens `back` (the comparison it was asked from). */

@@ -21,6 +21,7 @@ import { effectiveHidden, hiddenDivergence, planApplyHiddenAll, planToggleHidden
 import { isMissingError as isMissingOperationError, operationError, volumeMountError } from "../core/operationError";
 import { PREVIOUS_MARK, type MarkOp } from "../core/vim";
 import { applyLaunch } from "./launch";
+import { shouldShowWrongBuild } from "../core/wrongBuild";
 import { pickOpenEntries } from "./pick";
 import { keyedActionsFor, runKeyedAction } from "../core/actionsMenu";
 import { syncViewport } from "./desktop";
@@ -288,7 +289,12 @@ export async function bootstrap() {
   void applyLaunch(args).catch(fail);
   // First start: the welcome setup (not during self-tests, which start with fresh settings).
   // Not in a picker window: it answers another program and must not ask for a setup first.
-  if (info.firstRun && !args.selftest && !args.pick && !args.wait && !args.comparePicker) openOverlay({ type: "welcome" });
+  // A download for the wrong processor comes first, the welcome setup opens after it.
+  if (!args.selftest && !args.pick && !args.wait && !args.comparePicker) {
+    const welcome: Overlay | undefined = info.firstRun ? { type: "welcome" } : undefined;
+    if (shouldShowWrongBuild(info.buildMismatch)) openOverlay({ type: "wrongBuild", back: welcome });
+    else if (welcome) openOverlay(welcome);
+  }
   if (args.selftest) setTimeout(() => import("../selftest").then((m) => (args.selftestMode === "demo" ? m.runDemo() : args.selftestMode === "design" ? m.runDesignShots() : args.selftestMode === "audit" ? m.runUiAudit() : m.runSelfTest())), 1500);
   // Backend warnings and errors from before the UI listened: never only in the log file.
   // Not awaited: the window appears without waiting for them.

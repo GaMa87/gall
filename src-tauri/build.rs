@@ -1,3 +1,6 @@
+#[path = "build_version.rs"]
+mod build_version;
+
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(gall_wayland_presentation)");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
@@ -45,7 +48,42 @@ fn main() {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=GALL_BUILD_REVISION={revision}");
+
+    emit_display_version();
     tauri_build::build()
+}
+
+fn emit_display_version() {
+    println!("cargo:rerun-if-env-changed=GITHUB_REF");
+    // Edits, staging and new tags change the shown version without moving HEAD.
+    for path in [
+        "../Cargo.toml",
+        "../Cargo.lock",
+        "../crates",
+        "../ui/src",
+        "src",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    for name in ["index", "refs/tags"] {
+        if let Ok(output) = std::process::Command::new("git")
+            .args(["rev-parse", "--git-path", name])
+            .output()
+        {
+            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if output.status.success() && std::path::Path::new(&path).exists() {
+                println!("cargo:rerun-if-changed={path}");
+            }
+        }
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    // A release build of the tag stays plain even if a build step touches tracked files.
+    let shown = if std::env::var("GITHUB_REF").is_ok_and(|r| r == format!("refs/tags/v{version}")) {
+        version.to_string()
+    } else {
+        build_version::display_version(std::path::Path::new(".."), version)
+    };
+    println!("cargo:rustc-env=GALL_BUILD_DISPLAY_VERSION={shown}");
 }
 
 fn build_wayland_presentation() {

@@ -599,7 +599,7 @@ fn empty_tree(hash_len: usize) -> String {
     };
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-/// `start_tree`: `base` is a tree (the empty one, for a plan from the root), which older Git does not accept as a side of the merge.
+/// `start_tree`: `base` is a tree (the empty one, for a plan from the root), which older Git does not accept as a side or as the base of the merge.
 fn replay_serial(
     root: &Path,
     base: &str,
@@ -624,12 +624,18 @@ fn replay_serial(
         current = preview_commit(&directory, base, base.len())?;
         objects = Some(directory);
     }
+    // A root commit is merged against the empty tree, wrapped the same way.
+    let empty_commit = start_tree.then(|| current.clone());
     let total = ids.len() as u64;
     for (index, id) in ids.iter().enumerate() {
         if cancelled() {
             return Err(fail("Cancelled"));
         }
-        let (tree, conflict) = merge_trees(root, &parents.of(id), &current, id)?;
+        let merge_base = match &empty_commit {
+            Some(empty) if parents.roots.contains(id) => empty.clone(),
+            _ => parents.of(id),
+        };
+        let (tree, conflict) = merge_trees(root, &merge_base, &current, id)?;
         if let Some(files) = conflict {
             found.push(ConflictPrediction {
                 id: id.clone(),

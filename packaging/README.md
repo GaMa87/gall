@@ -71,6 +71,11 @@ Build IDs match the verified vendor packages, and record the bundled engine
 identity (`Gall_<version>_linux_<arch>_webkitgtk.txt`) plus the maximum
 required `GLIBC_*` symbol version.
 
+AppImage builds enable `bundle.linux.appimage.bundleMediaFramework`, which copies the
+GStreamer plugins WebKitGTK needs into the bundled plugin directory. Without it, WebKitGTK
+reports missing `appsink`/`autoaudiosink` elements and Gall routes preview playback through
+the zero-spool FFmpeg player instead of the native `<video>`/`<audio>` element.
+
 Because the build environment moved from Ubuntu 22.04 (`glibc 2.35`) to
 Debian 13 (`trixie`, `glibc 2.41`; `libwebkit2gtk-4.1-0 2.54.3-1~deb13u1`
 requires `libc6 >= 2.38`), the official Linux release binaries and AppImages no
@@ -88,8 +93,8 @@ or build Gall from source against their distribution's packages.
 | GitHub Releases | all | ✅ available | `.github/workflows/release.yml` |
 | Scoop (own bucket, then Extras) | Windows | 📝 manifest drafted | [`scoop/gall.json`](scoop/gall.json) |
 | winget | Windows | 🔜 planned | (generated with `wingetcreate`) |
-| Arch source package `gall` | Arch, Manjaro, EndeavourOS (`x86_64`, `aarch64`) | 📝 PKGBUILD ready (checksum set after tagging) | [`arch/gall/PKGBUILD`](arch/gall/PKGBUILD) |
-| Omarchy package repository (`omacom/omarchy-pkgs`) | Omarchy (`x86_64`, `aarch64`) | 📝 template drafted | [`omarchy-pkgs/package.json`](omarchy-pkgs/package.json), [`omarchy/README.md`](omarchy/README.md) |
+| Arch source package `gall` | Arch, Manjaro, EndeavourOS (`x86_64`, `aarch64`) | 📝 PKGBUILD ready (v0.3.2) | [`arch/gall/PKGBUILD`](arch/gall/PKGBUILD) |
+| Omarchy package repository (`omacom/omarchy-pkgs`) | Omarchy (`x86_64`, `aarch64`) | 📝 v0.3.2 recipe and [PR text](omarchy-pkgs/pull-request.md) ready, not submitted | [`omarchy-pkgs/package.json`](omarchy-pkgs/package.json), [`omarchy/README.md`](omarchy/README.md) |
 | AUR `gall-bin` | Arch, Manjaro, EndeavourOS (`x86_64`) | 📝 PKGBUILD drafted (repackages the v0.3.1 `.deb`) | [`aur/gall-bin/PKGBUILD`](aur/gall-bin/PKGBUILD) |
 | Flathub | all Linux | 🔜 planned | [`linux/org.gall.app.metainfo.xml`](linux/org.gall.app.metainfo.xml) |
 | Fedora COPR | Fedora, RHEL clones | ✅ available (`dnf copr enable gama87/gall`) | [`copr/gall.spec`](copr/gall.spec), [`scripts/copr-build.sh`](../scripts/copr-build.sh) |
@@ -127,8 +132,9 @@ The quickest way to reach most Windows users (`winget install GaMa87.Gall`). No 
    `release.yml`. It opens the update PR when a release is published (needs a classic token with `public_repo`).
 
 Installers that are not signed get SmartScreen warnings and are checked more closely in winget review.
-Free code signing for open source: [SignPath Foundation](https://signpath.org/). Azure Trusted Signing
-costs a few euros per month.
+`release.yml` signs them once Azure Artifact Signing is configured; see
+[CONTRIBUTING.md](../CONTRIBUTING.md#trusted-os-signing-setup-one-time). Free alternative for open
+source: [SignPath Foundation](https://signpath.org/).
 
 ### Chocolatey and Microsoft Store (later)
 
@@ -243,8 +249,8 @@ scripts/copr-build.sh 0.3.0 --submit    # uploads the SRPM to gama87/gall (COPR_
 A local run with a new version also rewrites `copr/gall.spec`; commit that if you want the template to follow.
 
 The `copr` job of the *Packaging* workflow runs the same build on Fedora, installs the package and checks
-that it starts. The `.rpm` from Releases is built in Debian 13 (`trixie`), so it needs no more than the Fedora system
-libraries (`webkit2gtk4.1`, `gtk3`); if a release ever fails to start on Fedora, build from source in COPR instead.
+that it starts. The release `.rpm` is built in Debian 13 and requires compatible glibc and Fedora system libraries
+(`webkit2gtk4.1`, `gtk3`). If the release binary cannot start, build from source in COPR.
 
 ### AppImageHub
 
@@ -265,6 +271,8 @@ lets AppImageUpdate and Gear Lever update it.
 **Own Homebrew tap:** `GaMa87/homebrew-tap` with a cask (`brew install --cask gama87/tap/gall`).
 The official `homebrew/cask` requires notable projects (GitHub stars/forks thresholds) and
 apps that pass Gatekeeper, which needs an Apple Developer ID ($99/year) for signing and notarisation.
+`release.yml` signs and notarises once the Apple values are configured; see
+[CONTRIBUTING.md](../CONTRIBUTING.md#trusted-os-signing-setup-one-time).
 Until then, the own tap and the `.dmg` from Releases are the options.
 
 ## Before the first store submission
@@ -280,9 +288,11 @@ Until then, the own tap and the `.dmg` from Releases are the options.
 - `packaging/arch/gall/PKGBUILD`: source package for `x86_64` and `aarch64` (builds from the release
   tarball, `GALL_PACKAGE_MANAGED=1`, installs the desktop file, D-Bus service, `actions.d`, icons and
   the `package-managed` marker). `gall-bin` under `aur/` stays the binary alternative.
-- `packaging/omarchy-pkgs/package.json`: template for `omacom/omarchy-pkgs` (verify the schema there).
+- `packaging/omarchy-pkgs/package.json`: the package's `.omarchy/package.json` for `omacom/omarchy-pkgs`.
+- `packaging/omarchy-pkgs/pull-request.md`: title and description of the pull request that adds the package.
+- `scripts/omarchy-pkg.sh`: pins the recipe to a release, builds it and runs the checks of `omacom/omarchy-pkgs`.
 - `packaging/omarchy/README.md`: the file-by-file pull request for making Gall Omarchy's file manager.
 - `release.yml` builds Linux inside `debian:trixie` containers on `ubuntu-24.04` (`x86_64`) and
-  `ubuntu-24.04-arm` (`aarch64`), verifying bundled WebKitGTK/JavaScriptCore (`>= 2.54.3`) and
-  recording `Gall_<version>_linux_<arch>_webkitgtk.txt`; the `aarch64` self-update archive is
-  added to `latest.json` as `linux-aarch64-bin` when it was uploaded.
+  `ubuntu-24.04-arm` (`aarch64`). Both AppImages must pass WebKitGTK verification and include
+  `Gall_<version>_linux_<arch>_webkitgtk.txt`. The candidate includes both architectures and
+  their signed self-update archives before it can be promoted to a draft.

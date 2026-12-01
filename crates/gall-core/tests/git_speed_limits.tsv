@@ -20,7 +20,9 @@ linux	create a branch	2.15
 linux	create a worktree in the preset folder	14.15
 linux	create a worktree with linked folders	16.24
 linux	delete a branch	2.27
+linux	discard a file	7.63
 linux	discard selected lines	7.15
+linux	exclude an untracked file	1.39
 linux	fetch (nothing new, local remote)	2.77
 linux	git root of a folder	0.01
 linux	graph view with the reflog	1.86
@@ -55,7 +57,8 @@ linux	search: file in the whole history	62.79
 linux	search: message in the whole history	0.46
 linux	selectable patch of a changed file	1.87
 linux	stage a file	2.13
-linux	stage selected lines	3.67
+linux	stage all changes	3.58
+linux	stage selected lines	2.09
 linux	stash a staged file	5.63
 linux	stashes with files	0.41
 linux	state of a worktree	1.96

@@ -7,6 +7,7 @@ import { FolderLink } from "./FolderLink";
 import { Icon } from "./Icon";
 import { FeaturedTips, TipCard, TipsList } from "./Tips";
 import { Logo } from "./TitleBar";
+import { WrongBuildNote } from "./WrongBuild";
 import supportQr from "../../../docs/support/revtag.svg?url";
 
 const SOURCE_URL = "https://github.com/GaMa87/gall";
@@ -52,7 +53,7 @@ export function AboutInfo({ full = false }: { full?: boolean }) {
       <header className="about-hero">
         <Logo size={full ? 56 : 44} />
         <div className="about-title">
-          <div><b>{tt("Gall")}</b>{info?.version && <span className="about-ver">v{info.version}</span>}</div>
+          <div><b>{tt("Gall")}</b>{info?.displayVersion && <span className="about-ver">v{info.displayVersion}</span>}</div>
           <span className="about-sub">{tt("Open-source Miller-column, dual-pane file manager")}</span>
           <div className="about-links">
             {!full && reportButton}
@@ -72,10 +73,10 @@ export function AboutInfo({ full = false }: { full?: boolean }) {
       <dl className="about-facts">
         <dt>{tt("Version")}</dt>
         <dd>
-          {info?.version}
+          {info?.displayVersion ? `v${info.displayVersion}` : null}
           {info?.runningOverlay && info.baseVersion ? <span className="about-fact-note">(updated over {info.baseVersion})</span> : null}
         </dd>
-        <dt>{tt("Platform")}</dt><dd>{PLATFORM[info?.platform ?? ""] ?? info?.platform}</dd>
+        <dt>{tt("Platform")}</dt><dd>{PLATFORM[info?.platform ?? ""] ?? info?.platform}<WrongBuildNote /></dd>
         <dt>{tt("Settings")}</dt><dd>{info && <FolderLink path={info.configDir} />}</dd>
         <dt>{tt("Data")}</dt><dd>{info && <FolderLink path={info.dataDir} />}</dd>
         <dt>{tt("Install")}</dt>

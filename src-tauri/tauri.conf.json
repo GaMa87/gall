@@ -53,6 +53,9 @@
     "license": "MIT",
     "licenseFile": "../LICENSE",
     "longDescription": "Gall is a fast, keyboard-first file manager with Miller columns, two side-by-side browsers and tabs. It finds any file on the computer as you type, searches text inside files, compares text, spreadsheets, images and folders, and has Vim keys, previews, Git status and undo for every file operation.",
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",
@@ -60,6 +63,9 @@
       }
     },
     "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
       "deb": {
         "depends": [],
         "desktopTemplate": "../packaging/linux/gall.desktop",

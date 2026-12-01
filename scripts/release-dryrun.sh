@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Dry run of the release build, before a tag is pushed. Run it from a checkout of the
-# commit you are about to tag (uncommitted changes are included).
+# commit you are about to tag. A clean checkout is built from the commit itself, so
+# file modes are those the public repository gets; local changes are included if any.
 #
 #   scripts/release-dryrun.sh            # lint workflow + key checks + full Linux build
-#   scripts/release-dryrun.sh --quick    # lint workflow + key checks only (seconds)
+#   scripts/release-dryrun.sh --quick          # lint, key format and versions only
+#   scripts/release-dryrun.sh --packages-only  # skip timing benchmarks
 #
-# It takes the real steps out of .github/workflows/release.yml (so the two cannot drift),
+# It reuses steps from .github/workflows/release.yml,
 # runs them in a debian:trixie container like the Linux release CI job, with a throwaway
-# signing key, verifies the bundled WebKitGTK security baseline, and checks the packages. It cannot build Windows or macOS: for those, run the Release
-# workflow on GitHub with "dry_run" ticked (see the header of release.yml).
+# signing key, verifies bundled WebKitGTK, and checks the packages. Run the GitHub
+# Release workflow on public main to build a signed candidate for all platforms.
 #
 # --quick needs no container engine: it lints with a native `actionlint` when there is one (else
 # through podman or docker). The full run needs a working podman or docker and network access.
@@ -17,7 +19,13 @@
 set -euo pipefail
 
 quick=0
-[[ "${1:-}" == "--quick" ]] && quick=1
+benchmarks=1
+case "${1:-}" in
+  --quick) quick=1 ;;
+  --packages-only) benchmarks=0 ;;
+  "") ;;
+  *) echo "Usage: $0 [--quick|--packages-only]" >&2; exit 2 ;;
+esac
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
@@ -62,10 +70,10 @@ PY
 
 step "Workflow syntax (actionlint)"
 if command -v actionlint >/dev/null 2>&1; then
-  actionlint -color "$workflow" || fail "actionlint found problems"
+  actionlint -color "$workflow" .github/workflows/ci.yml || fail "actionlint found problems"
 elif engine_works; then
   "$engine" run --rm -v "$root":/repo:ro -w /repo --security-opt label=disable \
-    docker.io/rhysd/actionlint:latest -color "$workflow" || fail "actionlint found problems"
+    docker.io/rhysd/actionlint:latest -color "$workflow" .github/workflows/ci.yml || fail "actionlint found problems"
 else
   fail "actionlint is not installed and $(no_engine_msg). Install actionlint (pacman -S actionlint, brew install actionlint, or go install github.com/rhysd/actionlint/cmd/actionlint@latest) or start podman or docker."
 fi
@@ -74,6 +82,7 @@ mkdir -p "$work/steps" "$work/keys"
 extract "Prepare signed updater build" > "$work/steps/prepare.sh"
 extract "Install Tauri system dependencies (Linux)" > "$work/steps/deps.sh"
 extract "Build signed Linux self-update archive" > "$work/steps/linux-update.sh"
+extract "Verify bundled AppImage WebKitGTK identity" > "$work/steps/verify-appimage.sh"
 
 # The prepare step on its own, without a container: bad keys must stop it at once, a
 # Windows workspace path must come out with forward slashes only.
@@ -96,31 +105,41 @@ node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1]));
 ! prepare "$pub" "${sec}%" /w || fail "a private key with a trailing % was accepted"
 ! prepare "$sec" "$pub" /w || fail "swapped keys were accepted"
 ! prepare "" "$sec" /w || fail "an empty public key was accepted"
+python3 scripts/release_assets.py version
 echo "ok"
 
-step "Git speed (time and process budget of every Git view)"
-# Runs on this machine, so it covers Linux; CI runs the same test on macOS, on Windows
-# and there once more for a repository inside WSL (job "Git speed").
-( cd "$root" && cargo test -q -p gall-core --release --test git_speed -- --ignored --nocapture ) ||
-  fail "a Git view is over its time or process budget (see the table above)"
-echo "ok"
+if (( quick )); then echo; echo "Quick checks passed (no build or benchmarks were run)."; exit 0; fi
 
-step "App speed (listing, search, Quick Open, diff)"
-( cd "$root" && cargo test -q -p gall-core --release --test app_speed -- --ignored --nocapture ) ||
-  fail "an operation is over its time limit (see the table above)"
-echo "ok"
+if (( benchmarks )); then
+  step "Git speed (time and process budget of every Git view)"
+  # This covers the local machine. The opt-in CI benchmark also covers macOS,
+  # Windows and a repository inside WSL.
+  ( cd "$root" && cargo test -q -p gall-core --release --test git_speed -- --ignored --nocapture ) ||
+    fail "a Git view is over its time or process budget (see the table above)"
+  echo "ok"
 
-if (( quick )); then echo; echo "Quick checks passed (no build was run)."; exit 0; fi
+  step "App speed (listing, search, Quick Open, diff)"
+  ( cd "$root" && cargo test -q -p gall-core --release --test app_speed -- --ignored --nocapture ) ||
+    fail "an operation is over its time limit (see the table above)"
+  echo "ok"
+fi
 
 step "Linux build in debian:trixie ($engine)"
 src="$work/src"; mkdir -p "$src"
-tar --exclude=./target --exclude=./node_modules --exclude=./ui/node_modules --exclude=./ui/dist \
-    --exclude=./.git --exclude=./.worktrees --exclude=./.claude -cf - . | tar -xf - -C "$src"
+if [[ -z $(git status --porcelain) ]]; then
+  # A script that lost its executable bit in Git still has it on disk: 0.3.2 failed
+  # that way in CI after this dry run had passed.
+  git archive HEAD | tar -xf - -C "$src"
+else
+  echo "Local changes: building the working folder; file modes in Git are not checked."
+  tar --exclude=./target --exclude=./node_modules --exclude=./ui/node_modules --exclude=./ui/dist \
+      --exclude=./.git --exclude=./.worktrees --exclude=./.claude -cf - . | tar -xf - -C "$src"
+fi
 
 cat > "$work/inside.sh" <<'INSIDE'
 set -euo pipefail
 # Ensure host cleanup of /work succeeds when running under a root Docker daemon.
-trap 'rm -rf /work/src/node_modules /work/src/ui/node_modules /work/src/ui/dist /work/src/dist /work/keys /work/.updater-release.json /work/out.txt 2>/dev/null || true' EXIT
+trap 'rm -rf /work/src/node_modules /work/src/ui/node_modules /work/src/ui/dist /work/src/dist /work/validated-packages /work/keys /work/.updater-release.json /work/out.txt 2>/dev/null || true' EXIT
 export DEBIAN_FRONTEND=noninteractive
 export PATH=/root/.cargo/bin:$PATH
 bash -e -o pipefail /work/steps/deps.sh >/dev/null
@@ -144,27 +163,29 @@ config=$(sed -n 's/^config=//p' "$GITHUB_OUTPUT")
 echo "building with --config $config"
 # The target volume is kept between runs: packages of an earlier version would fail the count below.
 rm -rf target/release/bundle
-# Same command tauri-action runs.
+# Same command the Release workflow runs.
 npm run tauri build -- --config "$config"
 bash -e -o pipefail /work/steps/linux-update.sh
 
-b=target/release/bundle
-shopt -s nullglob
-deb=($b/deb/*.deb); rpm=($b/rpm/*.rpm); img=($b/appimage/*.AppImage); upd=(dist/*_linux_x86_64_update.tar.gz)
-[[ ${#deb[@]} -eq 1 && ${#rpm[@]} -eq 1 && ${#img[@]} -eq 1 && ${#upd[@]} -eq 1 ]] || { echo "missing deb, rpm, AppImage, or update archive"; exit 1; }
-./scripts/verify-appimage-webkitgtk.sh --check-appimage "${img[0]}"
-for f in "${img[0]}" "${upd[0]}"; do
-  [[ -s "$f.sig" ]] || { echo "missing signature for $f"; exit 1; }
-done
-entries=$(tar -tzf "${upd[0]}")
+bash -e -o pipefail /work/steps/verify-appimage.sh
+case "$(uname -m)" in
+  x86_64) arch=x86_64; deb_arch=amd64 ;;
+  aarch64|arm64) arch=aarch64; deb_arch=arm64 ;;
+  *) echo "Unsupported Linux release architecture" >&2; exit 1 ;;
+esac
+version=$(python3 scripts/release_assets.py version)
+python3 scripts/release_assets.py stage "linux-$arch" /work/validated-packages
+update="/work/validated-packages/Gall_${version}_linux_${arch}_update.tar.gz"
+entries=$(tar -tzf "$update")
 grep -qx 'gall' <<< "$entries" || { echo "update archive missing gall"; exit 1; }
 grep -qx 'gall.sig' <<< "$entries" || { echo "update archive missing gall.sig"; exit 1; }
 # The desktop file must make Gall selectable as the default file manager.
-dpkg-deb -x "${deb[0]}" /tmp/debroot
+dpkg-deb -x "/work/validated-packages/Gall_${version}_${deb_arch}.deb" /tmp/debroot
 desk=$(find /tmp/debroot -name '*.desktop' | head -1)
 grep -qx 'MimeType=inode/directory;' "$desk" || { echo "desktop file lacks inode/directory"; exit 1; }
 grep -q '^Categories=.*FileManager' "$desk" || { echo "desktop file lacks FileManager"; exit 1; }
-echo "PACKAGES OK: $(ls -1 $b/deb/*.deb $b/rpm/*.rpm $b/appimage/*.AppImage $b/appimage/*.sig | xargs -n1 basename | tr '\n' ' ')"
+printf 'PACKAGES OK\n'
+ls -1 /work/validated-packages
 INSIDE
 
 "$engine" run --rm --security-opt label=disable \
@@ -173,4 +194,4 @@ INSIDE
   -v gall-dryrun-npm:/root/.npm -v gall-dryrun-target:/work/src/target \
   docker.io/library/debian:trixie bash /work/inside.sh || fail "the Linux build failed (see above)"
 
-echo; echo "Dry run passed. Windows and macOS still need the GitHub dry run (Actions > Release)."
+echo; echo "Dry run passed. Build and verify the signed candidate on public main with Actions > Release."

@@ -58,7 +58,7 @@ const PSEUDO_FS: &[&str] = &[
 /// Remote mounts whose `statvfs` waits on the network: an rclone, sshfs or SMB mount
 /// with a slow or gone remote can block a refresh for tens of seconds. Their capacity
 /// is not a local drive's, and cloud folders are listed separately (see `fs::cloud`).
-const NETWORK_FS: &[&str] = &[
+pub(crate) const NETWORK_FS: &[&str] = &[
     "cifs",
     "smb3",
     "smbfs",

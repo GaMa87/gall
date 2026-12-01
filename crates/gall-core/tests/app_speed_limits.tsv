@@ -9,14 +9,19 @@ linux	Quick Open: one letter	0.570
 linux	Quick Open: two words	0.590
 linux	build the file index (115 000 entries)	11.247
 linux	compare a tree of 60 000 files with a profile folder, many folders (hidden files not shown)	10.911
+linux	compare two 12 megapixel pictures	2.788
+linux	compare two binary files of 128 MiB byte by byte	0.713
 linux	compare two folders of 5 000 files (content)	3.482
 linux	compare two folders of 5 000 files (content, read again)	2.344
+linux	compare two folders of 5 000 files (content, read again, several at once)	2.573
+linux	compare two folders of 5 000 files (content, several at once)	1.759
 linux	compare two folders of 5 000 files (filtered)	0.322
 linux	compare two folders of 5 000 files (sizes and times)	0.757
 linux	compress a folder of 5 000 files to a tar.gz	1.579
 linux	compress a folder of 5 000 files to a zip	3.093
 linux	diff two files of 40 000 lines	3.235
 linux	diff two files of 40 000 lines by tokens (structural)	3.643
+linux	diff two files of 40 000 lines, finding edited moves	1.722
 linux	extract a zip of 5 000 files	4.517
 linux	find names: *.md in 60 000 files	2.272
 linux	find names: file01234*	2.167
@@ -50,6 +55,8 @@ macos	build the file index (115 000 entries)	5.614
 macos	compare a tree of 60 000 files with a profile folder, many folders (hidden files not shown)	15.327
 macos	compare two folders of 5 000 files (content)	1.656
 macos	compare two folders of 5 000 files (content, read again)	4.648
+macos	compare two folders of 5 000 files (content, read again, several at once)	2.795
+macos	compare two folders of 5 000 files (content, several at once)	1.154
 macos	compare two folders of 5 000 files (filtered)	0.530
 macos	compare two folders of 5 000 files (sizes and times)	0.612
 macos	compress a folder of 5 000 files to a tar.gz	2.355

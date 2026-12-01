@@ -247,7 +247,7 @@ fn same_start(a: &Start, b: &Start) -> bool {
 
 /// Lines per piece at least, and pieces at most.
 const PIECE_LINES: usize = 1500;
-const MAX_PIECES: usize = 8;
+const MAX_PIECES: usize = 16;
 
 /// Where the pieces of `lines` begin and end: the first is 0, the last `lines.len()`.
 /// A piece begins at a line that starts in the first column after an empty line or a

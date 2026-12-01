@@ -4,6 +4,7 @@
 //! of their contents, so the UI can collapse identical subtrees.
 
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -273,6 +274,35 @@ impl Side {
 }
 
 fn walk(root: &Path, opts: &DirCmpOptions, cancel: &AtomicBool) -> Result<Side> {
+    walk_side(root, opts, cancel, true)
+}
+
+/// The rule by which the `ignore` crate calls an entry hidden: a name that starts with a dot, and on Windows also the
+/// hidden attribute.
+fn is_hidden(entry: &ignore::DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        // Free here: the walker keeps what the folder listing returned.
+        if entry
+            .metadata()
+            .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+        {
+            return true;
+        }
+    }
+    entry.file_name().as_encoded_bytes().starts_with(b".")
+}
+
+/// [`walk`]. When only hidden files are left unlisted, `one_pass` leaves them out here instead of in the walker, so that
+/// their names are known without reading every folder a second time ([`find_unlisted`]; tests compare both).
+fn walk_side(
+    root: &Path,
+    opts: &DirCmpOptions,
+    cancel: &AtomicBool,
+    one_pass: bool,
+) -> Result<Side> {
     if !root.is_dir() {
         return Err(CoreError::Other(format!(
             "{} is not a folder",
@@ -284,8 +314,12 @@ fn walk(root: &Path, opts: &DirCmpOptions, cancel: &AtomicBool) -> Result<Side> 
     // above it are known to hold something that is not listed.
     let skipped = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let (prune, note, base) = (filter.clone(), skipped.clone(), root.to_path_buf());
+    // Ignore files have rules of their own about what is left out: those need the second pass.
+    let leave_out_here = one_pass && !opts.hidden && !opts.respect_gitignore;
+    let hidden = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let note_hidden = hidden.clone();
     let walker = ignore::WalkBuilder::new(root)
-        .hidden(!opts.hidden)
+        .hidden(!opts.hidden && !leave_out_here)
         .git_ignore(opts.respect_gitignore)
         .git_exclude(opts.respect_gitignore)
         .git_global(false)
@@ -293,15 +327,25 @@ fn walk(root: &Path, opts: &DirCmpOptions, cancel: &AtomicBool) -> Result<Side> 
         .parents(opts.respect_gitignore)
         .follow_links(false)
         .filter_entry(move |e| {
+            // Before the globs, as in the walker: a hidden entry is never counted as left out by them.
+            let leave_out = leave_out_here && e.depth() > 0 && is_hidden(e);
             let Ok(rel) = e.path().strip_prefix(&base) else {
-                return true;
+                return !leave_out;
             };
             let Some(rel) = rel
                 .to_str()
                 .map(|r| r.replace(std::path::MAIN_SEPARATOR, "/"))
             else {
-                return true;
+                return !leave_out;
             };
+            if leave_out {
+                if !super::entry::is_os_noise_name(&name_for_noise(&rel)) {
+                    if let Ok(mut list) = note_hidden.lock() {
+                        list.push(rel);
+                    }
+                }
+                return false;
+            }
             if rel.is_empty() || !prune.excludes_path(&rel) {
                 return true;
             }
@@ -312,7 +356,13 @@ fn walk(root: &Path, opts: &DirCmpOptions, cancel: &AtomicBool) -> Result<Side> 
         })
         .build();
     let mut side = scan_entries(root, walker, &filter, MAX_ENTRIES, cancel)?;
-    if !opts.hidden || opts.respect_gitignore {
+    // After anything unusual the folders are read again: that finds every entry the walk did not list, whatever the reason.
+    let clean = side.incomplete.is_empty() && !side.truncated && !side.normalization_collision;
+    if leave_out_here && clean {
+        if let Ok(mut list) = hidden.lock() {
+            side.unlisted.extend(list.drain(..));
+        }
+    } else if !opts.hidden || opts.respect_gitignore {
         find_unlisted(root, &mut side, cancel)?;
     }
     let skipped = skipped.lock().map(|l| l.clone()).unwrap_or_default();
@@ -375,63 +425,174 @@ fn scan_entries(
 ) -> Result<Side> {
     let mut out = Side::default();
     let mut normalized = BTreeSet::new();
-    for entry in entries {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(CoreError::Cancelled);
-        }
-        let Ok(e) = entry else {
-            out.incomplete.insert(IncompleteReason::Traversal);
-            continue;
-        };
-        if e.error().is_some() {
-            out.incomplete.insert(IncompleteReason::Traversal);
-        }
-        let Ok(rel) = e.path().strip_prefix(root) else {
-            out.incomplete.insert(IncompleteReason::PathIdentity);
-            continue;
-        };
-        if rel.as_os_str().is_empty()
-            || super::entry::is_os_noise_name(&e.file_name().to_string_lossy())
-        {
-            continue;
-        }
-        if out.meta.len() >= limit {
-            out.truncated = true;
+    let mut entries = entries.into_iter();
+    loop {
+        // No more entries are taken than can be listed before the limit, so the walker is
+        // advanced exactly as far as when the entries were taken one at a time.
+        let take = limit.saturating_sub(out.meta.len()).clamp(1, STAT_CHUNK);
+        let chunk: Vec<_> = entries.by_ref().take(take).collect();
+        if chunk.is_empty() {
             break;
         }
-        let Ok(m) = std::fs::symlink_metadata(e.path()) else {
-            out.incomplete.insert(IncompleteReason::Metadata);
-            continue;
-        };
-        // The IPC and frontend path helpers require UTF-8 and use "/" to delimit components.
-        let Some(actual) = rel.to_str() else {
-            out.incomplete.insert(IncompleteReason::PathIdentity);
-            continue;
-        };
-        #[cfg(unix)]
-        if actual.contains('\\') {
-            out.incomplete.insert(IncompleteReason::PathIdentity);
-            continue;
+        // At the limit the next listed entry only ends the walk: its metadata is not read.
+        let mut stats = if out.meta.len() >= limit {
+            Vec::new()
+        } else {
+            stat_entries(root, &chunk, cancel)
         }
-        let actual = actual.replace(std::path::MAIN_SEPARATOR, "/");
-        if !normalized.insert(crate::util::unicode::nfc(&actual).into_owned()) {
-            out.incomplete.insert(IncompleteReason::PathIdentity);
-            out.normalization_collision = true;
+        .into_iter();
+        for entry in chunk {
+            let stat = stats.next().flatten();
+            if scan_entry(
+                root,
+                entry,
+                stat,
+                filter,
+                limit,
+                cancel,
+                &mut out,
+                &mut normalized,
+            )? {
+                return Ok(out);
+            }
         }
-        let meta = meta_of(&m, &mut out.incomplete);
-        // A file that the filters leave out is not listed; its folders are marked at the end.
-        if !meta.is_dir && filter.excludes_file(&actual, &meta) {
-            out.excluded
-                .insert(crate::util::unicode::nfc(&actual).into_owned());
-            out.excluded.insert(actual);
-            continue;
-        }
-        out.meta.insert(actual, meta);
     }
     Ok(out)
 }
 
+/// The entries of a walk are taken this many at a time, and their metadata is read at once.
+const STAT_CHUNK: usize = 1024;
+/// Reading metadata waits on the file system, not on the processor: a few at a time is
+/// several times faster on Windows, where each read opens the file.
+const STAT_THREADS: usize = 4;
+
+/// Whether [`scan_entry`] reads the metadata of this entry.
+fn needs_stat(root: &Path, entry: &std::result::Result<ignore::DirEntry, ignore::Error>) -> bool {
+    entry.as_ref().is_ok_and(|e| {
+        e.path()
+            .strip_prefix(root)
+            .is_ok_and(|rel| !rel.as_os_str().is_empty())
+            && !super::entry::is_os_noise_name(&e.file_name().to_string_lossy())
+    })
+}
+
+/// The metadata of each entry that [`scan_entry`] needs it for, read fresh from the file system
+/// (several at a time when there are many).
+fn stat_entries(
+    root: &Path,
+    chunk: &[std::result::Result<ignore::DirEntry, ignore::Error>],
+    cancel: &AtomicBool,
+) -> Vec<Option<std::io::Result<std::fs::Metadata>>> {
+    let stat = |entry: &std::result::Result<ignore::DirEntry, ignore::Error>| {
+        let e = entry.as_ref().ok().filter(|_| needs_stat(root, entry))?;
+        Some(std::fs::symlink_metadata(e.path()))
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(STAT_THREADS);
+    if chunk.len() < 64 || threads < 2 {
+        return chunk.iter().map(stat).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<Option<std::io::Result<std::fs::Metadata>>> =
+        chunk.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut got = Vec::new();
+                    while !cancel.load(Ordering::Relaxed) {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(entry) = chunk.get(at) else {
+                            break;
+                        };
+                        got.push((at, stat(entry)));
+                    }
+                    got
+                })
+            })
+            .collect();
+        for worker in workers {
+            let got = worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            for (at, stat) in got {
+                out[at] = stat;
+            }
+        }
+    });
+    out
+}
+
+/// Adds one entry of the walk to `out`, with the metadata [`stat_entries`] read for it.
+/// `Ok(true)` when the limit was reached and the walk stops.
+#[allow(clippy::too_many_arguments)]
+fn scan_entry(
+    root: &Path,
+    entry: std::result::Result<ignore::DirEntry, ignore::Error>,
+    stat: Option<std::io::Result<std::fs::Metadata>>,
+    filter: &Filter,
+    limit: usize,
+    cancel: &AtomicBool,
+    out: &mut Side,
+    normalized: &mut BTreeSet<String>,
+) -> Result<bool> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CoreError::Cancelled);
+    }
+    let Ok(e) = entry else {
+        out.incomplete.insert(IncompleteReason::Traversal);
+        return Ok(false);
+    };
+    if e.error().is_some() {
+        out.incomplete.insert(IncompleteReason::Traversal);
+    }
+    let Ok(rel) = e.path().strip_prefix(root) else {
+        out.incomplete.insert(IncompleteReason::PathIdentity);
+        return Ok(false);
+    };
+    if rel.as_os_str().is_empty()
+        || super::entry::is_os_noise_name(&e.file_name().to_string_lossy())
+    {
+        return Ok(false);
+    }
+    if out.meta.len() >= limit {
+        out.truncated = true;
+        return Ok(true);
+    }
+    let Some(Ok(m)) = stat else {
+        out.incomplete.insert(IncompleteReason::Metadata);
+        return Ok(false);
+    };
+    // The IPC and frontend path helpers require UTF-8 and use "/" to delimit components.
+    let Some(actual) = rel.to_str() else {
+        out.incomplete.insert(IncompleteReason::PathIdentity);
+        return Ok(false);
+    };
+    #[cfg(unix)]
+    if actual.contains('\\') {
+        out.incomplete.insert(IncompleteReason::PathIdentity);
+        return Ok(false);
+    }
+    let actual = actual.replace(std::path::MAIN_SEPARATOR, "/");
+    if !normalized.insert(crate::util::unicode::nfc(&actual).into_owned()) {
+        out.incomplete.insert(IncompleteReason::PathIdentity);
+        out.normalization_collision = true;
+    }
+    let meta = meta_of(&m, &mut out.incomplete);
+    // A file that the filters leave out is not listed; its folders are marked at the end.
+    if !meta.is_dir && filter.excludes_file(&actual, &meta) {
+        out.excluded
+            .insert(crate::util::unicode::nfc(&actual).into_owned());
+        out.excluded.insert(actual);
+        return Ok(false);
+    }
+    out.meta.insert(actual, meta);
+    Ok(false)
+}
+
 /// Tree order: a folder's children come right after it, siblings case-insensitively.
+#[cfg(test)]
 fn tree_cmp(a: &str, b: &str) -> CmpOrdering {
     let (mut x, mut y) = (a.split('/'), b.split('/'));
     loop {
@@ -451,6 +612,24 @@ fn tree_cmp(a: &str, b: &str) -> CmpOrdering {
     }
 }
 
+/// The sort key of tree order (see `tree_cmp`): per part of the path its lower case, then
+/// the part itself; a folder, being shorter, comes before its children.
+fn tree_key(rel: &str) -> Vec<(std::borrow::Cow<'_, str>, &str)> {
+    rel.split('/')
+        .map(|part| {
+            let lower = if part
+                .bytes()
+                .any(|b| !b.is_ascii() || b.is_ascii_uppercase())
+            {
+                std::borrow::Cow::Owned(part.to_lowercase())
+            } else {
+                std::borrow::Cow::Borrowed(part)
+            };
+            (lower, part)
+        })
+        .collect()
+}
+
 /// Pairs of files whose bytes were found equal in an earlier scan, with the size and the modification time (to the
 /// nanosecond) both files had *before* they were read. A pair is trusted again only while both stamps are unchanged,
 /// so a rewritten file (another time or size) is read again, and one rewritten during the read is stamped older than
@@ -465,63 +644,103 @@ fn equal_cache() -> &'static std::sync::Mutex<HashMap<PairKey, PairStamp>> {
     CACHE.get_or_init(Default::default)
 }
 
-fn stamp_of(path: &Path) -> Option<(u64, Option<u128>)> {
-    let m = std::fs::metadata(path).ok()?;
+fn stamp_of(m: &std::fs::Metadata) -> (u64, Option<u128>) {
     let nanos = m
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos());
-    Some((m.len(), nanos))
+    (m.len(), nanos)
 }
 
 /// `same_bytes` that skips the read of a pair already found equal and unchanged (unless `fresh`).
+/// Each file is stat-ed once: the same metadata gives the stamp and tells a regular file
+/// from a pipe or device before it is opened (as [`super::open_regular`] does).
 fn same_bytes_remembered(
     a: &Path,
     b: &Path,
     fresh: bool,
     cancel: &AtomicBool,
 ) -> std::io::Result<bool> {
+    let (meta_a, meta_b) = (std::fs::metadata(a), std::fs::metadata(b));
     // A file without a modification time cannot be told apart from its later self: it is always read.
-    let stamps = stamp_of(a)
-        .zip(stamp_of(b))
-        .filter(|(x, y)| x.1.is_some() && y.1.is_some());
-    let key = (a.to_path_buf(), b.to_path_buf());
+    let stamps = match (&meta_a, &meta_b) {
+        (Ok(x), Ok(y)) => Some((stamp_of(x), stamp_of(y))),
+        _ => None,
+    }
+    .filter(|(x, y)| x.1.is_some() && y.1.is_some());
     if let (false, Some(now)) = (fresh, stamps) {
+        let key = (a.to_path_buf(), b.to_path_buf());
         if equal_cache().lock().ok().and_then(|c| c.get(&key).copied()) == Some(now) {
             return Ok(true);
         }
     }
-    let same = same_bytes(a, b, cancel)?;
+    let fa = open_checked(a, meta_a)?;
+    let fb = open_checked(b, meta_b)?;
+    let same = same_bytes(fa, fb, cancel)?;
     if let (true, Some(now)) = (same, stamps) {
         if let Ok(mut cache) = equal_cache().lock() {
             if cache.len() >= EQUAL_CACHE_MAX {
                 cache.clear();
             }
-            cache.insert(key, now);
+            cache.insert((a.to_path_buf(), b.to_path_buf()), now);
         }
     }
     Ok(same)
 }
 
+/// [`super::open_regular`] with the metadata already read for `path`.
+fn open_checked(
+    path: &Path,
+    meta: std::io::Result<std::fs::Metadata>,
+) -> std::io::Result<std::fs::File> {
+    if !meta?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file (a pipe, socket or device)",
+        ));
+    }
+    std::fs::File::open(path)
+}
+
+/// The size of each of the two blocks a comparison reads at a time.
+const BLOCK: usize = 64 * 1024;
+
+thread_local! {
+    /// The two blocks of [`same_bytes`], kept for the next pair this thread compares: a
+    /// folder comparison reads thousands of small files.
+    static BLOCKS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Whether two files have the same bytes. An error to open or read either one is an error, not a difference: a
 /// file that could not be read must never be taken for one that changed, since a sync would then replace it.
-fn same_bytes(a: &Path, b: &Path, cancel: &AtomicBool) -> std::io::Result<bool> {
-    let (fa, fb) = (super::open_regular(a)?, super::open_regular(b)?);
-    let (mut ra, mut rb) = (std::io::BufReader::new(fa), std::io::BufReader::new(fb));
-    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
-        }
-        let (na, nb) = (fill(&mut ra, &mut ba)?, fill(&mut rb, &mut bb)?);
-        if na != nb || ba[..na] != bb[..nb] {
-            return Ok(false);
-        }
-        if na == 0 {
-            return Ok(true);
-        }
-    }
+fn same_bytes(
+    mut fa: std::fs::File,
+    mut fb: std::fs::File,
+    cancel: &AtomicBool,
+) -> std::io::Result<bool> {
+    BLOCKS.with(|blocks| {
+        // Taken out while in use, so a nested call (there is none) would get blocks of its own.
+        let mut buf = std::mem::take(&mut *blocks.borrow_mut());
+        buf.resize(2 * BLOCK, 0);
+        let result = (|| {
+            let (ba, bb) = buf.split_at_mut(BLOCK);
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                let (na, nb) = (fill(&mut fa, ba)?, fill(&mut fb, bb)?);
+                if na != nb || ba[..na] != bb[..nb] {
+                    return Ok(false);
+                }
+                if na == 0 {
+                    return Ok(true);
+                }
+            }
+        })();
+        *blocks.borrow_mut() = buf;
+        result
+    })
 }
 
 fn fill(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -536,6 +755,62 @@ fn fill(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(n)
 }
 
+/// The most pairs of files that are read at once.
+const MAX_READERS: usize = 8;
+
+/// How many pairs of files of the two folders to read at once: one, unless both folders are
+/// on storage that does not slow down when several files are read together.
+fn content_readers(left: &Path, right: &Path) -> usize {
+    if super::diskkind::solid_state(left) && super::diskkind::solid_state(right) {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_READERS))
+    } else {
+        1
+    }
+}
+
+/// Whether a content comparison of these folders reads several pairs of files at once (the
+/// speed test measures the two ways under their own names).
+pub fn reads_pairs_together(left: &Path, right: &Path) -> bool {
+    content_readers(left, right) > 1
+}
+
+/// [`same_bytes_remembered`] for every pair of `pairs`, `readers` of them at a time; the
+/// answers are in the order of the pairs. After a cancel the rest stays unanswered.
+fn same_pairs(
+    pairs: &[(PathBuf, PathBuf)],
+    readers: usize,
+    fresh: bool,
+    cancel: &AtomicBool,
+) -> Vec<Option<std::io::Result<bool>>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read = || {
+        let mut answers = Vec::new();
+        while !cancel.load(Ordering::Relaxed) {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some((a, b)) = pairs.get(at) else {
+                break;
+            };
+            answers.push((at, same_bytes_remembered(a, b, fresh, cancel)));
+        }
+        answers
+    };
+    let mut out: Vec<Option<std::io::Result<bool>>> = pairs.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..readers.min(pairs.len()))
+            .map(|_| scope.spawn(read))
+            .collect();
+        for thread in threads {
+            let answers = thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            for (at, answer) in answers {
+                out[at] = Some(answer);
+            }
+        }
+    });
+    out
+}
+
 pub fn compare_dirs(
     left: &Path,
     right: &Path,
@@ -545,8 +820,8 @@ pub fn compare_dirs(
     compare(left, right, opts, cancel, true)
 }
 
-/// [`compare_dirs`]; `parallel` walks the two folders at the same time (the result does not depend on
-/// it: tests compare both).
+/// [`compare_dirs`]; `parallel` walks the two folders at the same time and may read several pairs of
+/// files at once (the result does not depend on it: tests compare both).
 fn compare(
     left: &Path,
     right: &Path,
@@ -610,7 +885,39 @@ fn compare(
         .keys()
         .chain(r.meta.keys().filter(|k| !l.meta.contains_key(*k)))
         .collect();
-    keys.sort_by(|a, b| tree_cmp(a, b));
+    // Each path's key is made once: comparing with `tree_cmp` lowered every part again
+    // for every comparison, and that was most of the time of a large comparison.
+    keys.sort_by_cached_key(|k| tree_key(k));
+
+    let on_disk = |side: &Side, root: &Path, k: &str| {
+        root.join(side.actual.get(k).map(String::as_str).unwrap_or(k))
+    };
+    // The files whose bytes decide: on both sides, of one size.
+    let by_content = |k: &str| {
+        opts.content
+            && matches!(
+                (l.meta.get(k), r.meta.get(k)),
+                (Some(a), Some(b)) if !a.is_dir && !b.is_dir && a.size == b.size
+            )
+    };
+    // Read ahead, several pairs at a time where the storage allows it. Else each pair is
+    // read when its row is made.
+    let readers = if parallel && opts.content {
+        content_readers(left, right)
+    } else {
+        1
+    };
+    let mut read_ahead = if readers > 1 {
+        let pairs: Vec<(PathBuf, PathBuf)> = keys
+            .iter()
+            .filter(|k| by_content(k))
+            .map(|k| (on_disk(&l, left, k), on_disk(&r, right, k)))
+            .collect();
+        same_pairs(&pairs, readers, opts.fresh, cancel)
+    } else {
+        Vec::new()
+    }
+    .into_iter();
 
     let mut items: Vec<Item> = Vec::with_capacity(keys.len());
     let mut counts = Counts::default();
@@ -632,16 +939,16 @@ fn compare(
             (Some(a), Some(b)) if a.is_dir != b.is_dir => (Status::Different, Some("type")),
             (Some(a), Some(_)) if a.is_dir => (Status::Same, None), // resolved from children below
             (Some(a), Some(b)) if a.size != b.size => (Status::Different, Some("size")),
-            (Some(_), Some(_)) if opts.content => {
-                let on_disk = |side: &Side, root: &Path| {
-                    root.join(side.actual.get(k).map(String::as_str).unwrap_or(k))
-                };
-                match same_bytes_remembered(
-                    &on_disk(&l, left),
-                    &on_disk(&r, right),
-                    opts.fresh,
-                    cancel,
-                ) {
+            (Some(_), Some(_)) if by_content(k) => {
+                let answer = read_ahead.next().flatten().unwrap_or_else(|| {
+                    same_bytes_remembered(
+                        &on_disk(&l, left, k),
+                        &on_disk(&r, right, k),
+                        opts.fresh,
+                        cancel,
+                    )
+                });
+                match answer {
                     Ok(true) => (Status::Same, None),
                     Ok(false) => (Status::Different, Some("content")),
                     Err(_) if cancel.load(Ordering::Relaxed) => return Err(CoreError::Cancelled),
@@ -750,6 +1057,127 @@ mod tests {
             .iter()
             .find(|i| i.rel == rel)
             .unwrap_or_else(|| panic!("{rel} missing"))
+    }
+
+    /// Leaving hidden entries out during the walk has to find what reading every folder a second time finds.
+    #[test]
+    fn hidden_entries_are_known_after_one_pass_as_after_two() {
+        let t = crate::fs::ops::test_support::test_dir();
+        let root = t.path().join("tree");
+        for dir in [
+            "plain/deep",
+            "holds-hidden/inner",
+            "holds-hidden-folder/.cache/sub",
+            "noise-only",
+            "left-out/.also-hidden",
+            ".top",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in [
+            "plain/deep/a.txt",
+            "holds-hidden/inner/.env",
+            "holds-hidden-folder/.cache/sub/b",
+            "noise-only/.DS_Store",
+            "noise-only/c.txt",
+            "left-out/d.log",
+            "left-out/.e.log",
+            ".top/f",
+            ".g",
+        ] {
+            fs::write(root.join(file), "x").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("plain", root.join("plain/.link")).unwrap();
+        let plain = DirCmpOptions {
+            hidden: false,
+            ..Default::default()
+        };
+        let globs = DirCmpOptions {
+            exclude: vec!["*.log".to_owned(), "left-out".to_owned(), ".top".to_owned()],
+            ..plain.clone()
+        };
+        let ranged = DirCmpOptions {
+            min_size: Some(5),
+            ..plain.clone()
+        };
+        let cancel = AtomicBool::new(false);
+        // What the result is made of: the entries, what was left out, and the folders that hold something unlisted.
+        let seen = |side: Side| {
+            let holding: BTreeSet<String> = side
+                .unlisted
+                .iter()
+                .chain(&side.excluded)
+                .flat_map(|rel| {
+                    rel.match_indices('/')
+                        .map(|(at, _)| rel[..at].to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let listed: Vec<String> = side.meta.keys().cloned().collect();
+            (listed, side.excluded, holding, side.incomplete)
+        };
+        let both = |opts: &DirCmpOptions| {
+            let one = seen(walk_side(&root, opts, &cancel, true).unwrap());
+            let two = seen(walk_side(&root, opts, &cancel, false).unwrap());
+            assert_eq!(one, two, "{opts:?}");
+            one
+        };
+        for opts in [&plain, &globs, &ranged] {
+            both(opts);
+        }
+        let (listed, _, holding, _) = both(&plain);
+        assert!(!listed.iter().any(|rel| rel.contains("/.")));
+        for folder in ["holds-hidden", "holds-hidden/inner", "holds-hidden-folder"] {
+            assert!(holding.contains(folder), "{folder}");
+        }
+        assert!(!holding.contains("noise-only") && !holding.contains("plain/deep"));
+        // A name that cannot be compared: the folders are read again, with the same outcome.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let name = std::ffi::OsStr::from_bytes(b"bad\xff");
+            fs::write(root.join("plain").join(name), "x").unwrap();
+            let (_, _, _, incomplete) = both(&plain);
+            assert!(incomplete.contains(&IncompleteReason::PathIdentity));
+        }
+    }
+
+    /// Reading several pairs at once gives each pair the answer it gets alone, in its place.
+    #[test]
+    fn pairs_read_together_get_the_answers_of_pairs_read_one_by_one() {
+        let t = crate::fs::ops::test_support::test_dir();
+        let pairs: Vec<(PathBuf, PathBuf)> = (0..200)
+            .map(|i| {
+                let (a, b) = (
+                    t.path().join(format!("a{i}")),
+                    t.path().join(format!("b{i}")),
+                );
+                let text = vec![b'x'; 1 + i * 700];
+                fs::write(&a, &text).unwrap();
+                // Some differ in their last byte, some cannot be read.
+                if i % 5 == 0 {
+                    let mut other = text.clone();
+                    *other.last_mut().unwrap() = b'y';
+                    fs::write(&b, other).unwrap();
+                } else if i % 7 != 0 {
+                    fs::write(&b, &text).unwrap();
+                }
+                (a, b)
+            })
+            .collect();
+        let cancel = AtomicBool::new(false);
+        let answers = |readers| -> Vec<Option<bool>> {
+            same_pairs(&pairs, readers, true, &cancel)
+                .into_iter()
+                .map(|answer| answer.expect("every pair is read").ok())
+                .collect()
+        };
+        let one = answers(1);
+        assert_eq!(answers(8), one);
+        assert_eq!((one[5], one[6], one[7]), (Some(false), Some(true), None));
+        let cancelled = same_pairs(&pairs, 8, true, &AtomicBool::new(true));
+        assert!(cancelled.iter().all(Option::is_none));
     }
 
     #[test]
@@ -924,6 +1352,47 @@ mod tests {
         let mut v = vec!["a.txt", "a/x", "B", "a", "b/c"];
         v.sort_by(|a, b| tree_cmp(a, b));
         assert_eq!(v, ["a", "a/x", "a.txt", "B", "b/c"]);
+    }
+
+    /// The cached key gives the order of `tree_cmp` itself, also for parts whose lower case
+    /// differs from lowering each letter alone (a final capital sigma).
+    #[test]
+    fn tree_keys_order_as_tree_cmp() {
+        let names = [
+            "",
+            "a",
+            "A",
+            "a.txt",
+            "a/x",
+            "A/x",
+            "a/X",
+            "B",
+            "b/c",
+            "b c",
+            "b-c",
+            "Ä",
+            "ä/z",
+            "ΟΔΟΣ",
+            "οδος",
+            "οδοσ",
+            "οδος/x",
+            "ΟΔΟΣ/x",
+            "日本",
+            "z/ΟΔΟΣ",
+            "z/οδοσ",
+            "_",
+            "~",
+        ];
+        let mut cached: Vec<&str> = names.to_vec();
+        cached.sort_by_cached_key(|k| tree_key(k));
+        let mut plain: Vec<&str> = names.to_vec();
+        plain.sort_by(|a, b| tree_cmp(a, b));
+        assert_eq!(cached, plain);
+        for a in names {
+            for b in names {
+                assert_eq!(tree_key(a).cmp(&tree_key(b)), tree_cmp(a, b), "{a:?} {b:?}");
+            }
+        }
     }
 
     #[test]
@@ -1571,6 +2040,58 @@ mod tests {
         assert!(same_bytes_remembered(&a, &b, true, &never).unwrap());
     }
 
+    /// The blocks are kept between pairs: what an earlier, longer pair left in them never
+    /// decides a later one, wherever the difference lies (first block, a later block, the
+    /// last byte, the length).
+    #[test]
+    fn kept_blocks_never_carry_bytes_from_one_pair_to_the_next() {
+        let (_t, l, r) = setup();
+        let never = AtomicBool::new(false);
+        let long: Vec<u8> = (0..3 * BLOCK + 17).map(|i| (i % 251) as u8).collect();
+        let check = |name: &str, left: &[u8], right: &[u8], same: bool| {
+            let (a, b) = (l.join(name), r.join(name));
+            fs::write(&a, left).unwrap();
+            fs::write(&b, right).unwrap();
+            assert_eq!(
+                same_bytes_remembered(&a, &b, true, &never).unwrap(),
+                same,
+                "{name}"
+            );
+        };
+        check("long", &long, &long, true);
+        let mut later = long.clone();
+        later[2 * BLOCK + 5] ^= 1;
+        check("later block", &long, &later, false);
+        let mut last = long.clone();
+        *last.last_mut().unwrap() ^= 1;
+        check("last byte", &long, &last, false);
+        check("shorter", &long, &long[..long.len() - 1], false);
+        // A short pair after the long ones: only its own bytes count.
+        check("short", b"abc", b"abd", false);
+        check("short equal", b"abc", b"abc", true);
+        check("empty", b"", b"", true);
+    }
+
+    /// Each file is stat-ed once now; a missing file or a pipe is still an error (never a
+    /// difference) and a pipe is never opened, which would wait for a writer.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_file_or_a_pipe_is_an_error_and_a_pipe_is_not_opened() {
+        let (_t, l, r) = setup();
+        let never = AtomicBool::new(false);
+        let (a, b) = (l.join("present.txt"), r.join("present.txt"));
+        fs::write(&a, "x").unwrap();
+        fs::write(&b, "x").unwrap();
+        let missing = r.join("missing.txt");
+        assert!(same_bytes_remembered(&a, &missing, false, &never).is_err());
+        assert!(same_bytes_remembered(&missing, &b, true, &never).is_err());
+        let pipe = r.join("pipe");
+        let c = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let err = same_bytes_remembered(&a, &pipe, true, &never).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
     #[test]
     fn a_rewrite_of_equal_size_within_the_same_second_is_refused_by_the_exact_stamp() {
         use crate::fs::ops::{file_fingerprint, mtime_secs, verify_sync, Stamp, SyncCheck};
@@ -1782,6 +2303,52 @@ mod tests {
         let cut = scan_entries(&l, entries, &Filter::none(), 3, &AtomicBool::new(false)).unwrap();
         assert!(cut.truncated);
         assert_eq!(cut.meta.len(), 3);
+    }
+
+    #[test]
+    fn a_large_scan_reads_each_entry_fresh_and_stops_where_the_one_by_one_scan_stopped() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        for d in 0..5 {
+            let dir = root.join(format!("d{d}"));
+            fs::create_dir(&dir).unwrap();
+            for f in 0..500 {
+                fs::write(dir.join(format!("f{f}.txt")), "x".repeat(f % 7)).unwrap();
+            }
+        }
+        let scan = |limit: usize| {
+            let pulled = std::cell::Cell::new(0);
+            let entries = ignore::WalkBuilder::new(root)
+                .build()
+                .inspect(|_| pulled.set(pulled.get() + 1));
+            let side = scan_entries(
+                root,
+                entries,
+                &Filter::none(),
+                limit,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            (side, pulled.get())
+        };
+        let (all, _) = scan(usize::MAX);
+        assert!(!all.truncated && all.incomplete.is_empty());
+        assert_eq!(all.meta.len(), 5 + 5 * 500);
+        for (rel, meta) in &all.meta {
+            let fresh = meta_of(
+                &fs::symlink_metadata(root.join(rel)).unwrap(),
+                &mut BTreeSet::new(),
+            );
+            assert_eq!(
+                (meta.is_dir, meta.size, meta.mtime),
+                (fresh.is_dir, fresh.size, fresh.mtime)
+            );
+        }
+        // Over the limit: the root, the listed entries and the one that ends the walk, no more.
+        let (cut, pulled) = scan(1500);
+        assert!(cut.truncated);
+        assert_eq!(cut.meta.len(), 1500);
+        assert_eq!(pulled, 1 + 1500 + 1);
     }
 
     #[test]

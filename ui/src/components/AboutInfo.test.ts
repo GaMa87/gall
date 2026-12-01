@@ -30,6 +30,7 @@ describe("AboutInfo installation and update paths", () => {
   it("shows overlay update location and base installation status clearly", () => {
     state.info = {
       version: "0.4.0",
+      displayVersion: "0.4.0-3-1a2b3c4d",
       platform: "linux",
       home: "/home/u",
       separator: "/",
@@ -48,6 +49,7 @@ describe("AboutInfo installation and update paths", () => {
       runningOverlay: true,
     };
     const html = renderToStaticMarkup(createElement(AboutInfo));
+    expect(html).toContain("v0.4.0-3-1a2b3c4d");
     expect(html).toContain("(updated over 0.3.0)");
     expect(html).toContain("/usr/bin");
     expect(html).toContain("/home/u/.local/share/gall/updates");
@@ -57,6 +59,7 @@ describe("AboutInfo installation and update paths", () => {
   it("shows in-place update location for writable installs", () => {
     state.info = {
       version: "0.4.0",
+      displayVersion: "0.4.0",
       platform: "windows",
       home: "C:\\Users\\u",
       separator: "\\",

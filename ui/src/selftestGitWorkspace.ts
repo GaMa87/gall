@@ -374,6 +374,18 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     click(rowOf("add alpha"), { shiftKey: true }); await sleep(200);
     log(chosen().length === 3, "Shift+click chooses a range", chosen().join());
     click(rowOf("add gamma")); await sleep(200);
+    click(rowOf("add alpha"), { ctrlKey: true });
+    const comparison = () => $(".git-commit-details[aria-label='Commit comparison']");
+    const shortId = (text: string) => rowOf(text).getAttribute("data-commit")!.slice(0, 8);
+    log(!!await until(() => comparison() && $(".gcd-base")?.textContent === `${shortId("add alpha")} → ${shortId("add gamma")}`, 6000) && chosen().length === 2, "Ctrl+click on a second commit shows the difference, the older one as the base", $(".gcd-base")?.textContent ?? "");
+    await shot("workspace-ctrl-click-compare");
+    click(rowOf("add beta"), { ctrlKey: true }); await sleep(300);
+    log(!comparison() && chosen().length === 3, "a third Ctrl+click keeps choosing and ends the comparison", chosen().join());
+    click(rowOf("add beta"), { ctrlKey: true });
+    log(!!await until(comparison, 6000), "back at two chosen commits the difference shows again");
+    click(rowOf("add alpha"), { ctrlKey: true }); await sleep(300);
+    log(!comparison() && !!$(".git-commit-details") && chosen().join() === "add gamma", "taking one of the two out shows the remaining commit", chosen().join());
+    click(rowOf("add gamma")); await sleep(200);
     click(rowOf("add alpha"), { altKey: true });
     log(!!await until(() => $(".git-commit-details[aria-label='Commit comparison']"), 6000), "Alt+click compares with the commit that was shown");
     key("Escape", {}, $(".git-commit-details")); await sleep(250);

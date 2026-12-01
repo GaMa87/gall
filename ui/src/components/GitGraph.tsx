@@ -1,4 +1,4 @@
-import { Icon } from "./Icon";
+import { Icon, CloudOffIcon } from "./Icon";
 import { ThemedSelect } from "./ThemedSelect";
 import { maxOf } from "../core/maxOf";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -19,6 +19,7 @@ import { badgeRefs, remoteTagName } from "../core/gitBadges";
 import { hitHistory, historyQuery, nextHit, parseSearch, searchMarks, splitMatches } from "../core/gitSearch";
 import { fileHistoryRows, restoreFileHistoryCursor, type HistoryEntry } from "../core/gitFileHistory";
 import { useCommitSearch } from "./useCommitSearch";
+import { useGitAutoFetch } from "./useGitAutoFetch";
 import { GitJournal } from "./GitJournal";
 import { GitReflog } from "./GitReflog";
 import { journalKinds, jumpPreview, type JournalView } from "../core/gitJournal";
@@ -301,6 +302,11 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   /** Position of the last focused sidebar row, so deleting a row (worktree, branch, tag…) keeps focus in the sidebar on its neighbour. */
   const lastSideRow = useRef(-1);
   const overlayType = useStore((s) => s.overlay?.type);
+  const autoFetchOn = useStore((s) => s.settings?.gitAutoFetch ?? true) && !compareFile && !!repository?.remotes.length;
+  // Remote-tracking references move only while nothing is reviewed or running: an open dialog, rebase plan or
+  // conflict keeps its repository token, and the downloaded update waits behind the header chip.
+  const autoFetchQuiet = !busy && !loading && overlayType === "gitGraph" && !showRebase && !showAdvanced && !showChanges && !conflict;
+  const autoFetch = useGitAutoFetch(repository?.root ?? path, autoFetchOn, autoFetchQuiet, reload);
   useEffect(() => {
     if (busy || loading || (overlayType !== "gitGraph" && overlayType !== "gitCommits")) return;
     const active = document.activeElement;
@@ -686,6 +692,20 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     return !id || picked.has(id) ? oldestFirst(listed, picked) : [id];
   };
   const clearPicked = () => { setPicked(new Set()); setRangeFrom(null); clickAnchor.current = null; };
+  /** Ctrl+click: adds the commit to the choice or takes it out. Exactly two chosen commits show their difference, the older one as the base. */
+  const toggleClicked = (row: { id: string }, index: number) => {
+    // The commit under the cursor starts the choice, so a click and a Ctrl+click choose two.
+    const start = picked.size || !activeCommit || activeCommit === row.id || target?.kind !== "commit" ? picked : new Set([activeCommit]);
+    const next = toggleId(start, row.id), clicked: GitTarget = { kind: "commit", id: row.id };
+    setRangeFrom(null); clickAnchor.current = row.id; setPicked(next); setTarget(clicked);
+    const listed = [...next].every((one) => rows.some((other) => other.id === one)) ? rows : allRows;
+    const pair = next.size === 2 && !listed.some((one) => one.stash && next.has(one.id)) ? oldestFirst(listed, next) : [];
+    if (pair.length === 2) { setRangeBase(pair[0]); inspect(pair[1], clicked); }
+    // A comparison of two commits that are no longer the choice gives way to a single commit.
+    else if (rangeBase) { setRangeBase(null); inspect(next.size === 1 ? [...next][0] : row.id, clicked); }
+    // `inspect` moves the cursor to the commit it shows; it stays on the clicked row.
+    setSelected(index);
+  };
   /** Makes `branch` the current branch (refused with local changes); returns the fresh repository token, or null when it did not switch. */
   const moveTo = async (branch: string): Promise<string | null> => {
     if (!repository) return null;
@@ -1244,7 +1264,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     {remoteState === "synced" && <span className="gg-synced" title={tt("On the remote and up to date")}>✓</span>}
     {remoteState === "untracked" && <span className="gg-local-only" title={tt("A branch with this name exists on a remote, but this one does not track it")}>{tt("not tracking")}</span>}
     {remoteState === "differs" && <span className="gg-gone" title={tt("A tag with this name exists on the remote but points to a different commit")}>{tt("differs from remote")}</span>}
-    {remoteState === "local" && <span className="gg-ref-status" role="img" aria-label={tt("Local only")} title={tt("Local only")}><Icon name="wifiOff" size={14} /></span>}
+    {remoteState === "local" && <span className="gg-ref-status gg-ref-local" role="img" aria-label={tt("Local only")} title={tt("Local only")}><CloudOffIcon size={15} /></span>}
   </span>{subtitle && <small>{subtitle}</small>}<span aria-hidden="true" title={tt("Actions (right-click or Shift+F10)")} className="gg-row-more" onClick={(e) => { e.stopPropagation(); sideSelect(selection, false); openMenu(sidebar, selection, eventAnchor(e)); }}>⋯</span></button>;
   // The unresolved files of a stopped operation: where they are shown, and what the control opens.
   const active = activeConflicts(repository);
@@ -1308,7 +1328,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
       if (e.key === "ArrowUp" || (vim && e.key === "k")) { e.preventDefault(); move(-1); }
       if (e.key === "Enter" && !busy && !loading) { e.preventDefault(); if (target?.kind === "working" && !compareFile) working(); else { const item = items.find((row) => row?.id === targetCommit(target)) ?? items[selected]; if (item) choose(item.id); } }
     }}>
-      <header><div><h2>{compareFile ? tt("Compare with Git commit") : tt("Git workspace")}<span className="gg-repo" title={repository?.root ?? path}>{basename(repository?.root ?? path)}</span></h2><span className="gg-subtitle">{repository?.branch ?? (graph?.head ? tt("Detached HEAD") : tt("Repository history"))}{currentRef && (currentRef.ahead || currentRef.behind) ? <b className="gg-track" title={tt("{ahead} ahead, {behind} behind {upstream}", { ahead: currentRef.ahead, behind: currentRef.behind, upstream: currentRef.upstream ?? "" })}>{currentRef.ahead ? ` ↑${currentRef.ahead}` : ""}{currentRef.behind ? ` ↓${currentRef.behind}` : ""}</b> : null} · {wanted ? <span className="gg-found" role="status">{found.running && <span className="spinner" />}{found.truncated ? tt("first {count} matches in the whole history", { count: rows.length }) : tt(rows.length === 1 ? "{count} match in the whole history" : "{count} matches in the whole history", { count: rows.length })}</span> : <>{rows.length}{searching ? ` of ${allRows.length}` : ""} {tt("commits")}</>}{compareBase && tt(" · Comparison base {id}", { id: compareBase.slice(0, 8) })}{picked.size > 0 && <span className="gg-picked" role="status">{rangeFrom ? tt("{count} chosen · range", { count: picked.size }) : tt("{count} chosen", { count: picked.size })}<button title={tt("Clear the choice (Esc)")} aria-label={tt("Clear the choice")} onClick={clearPicked}>✕</button></span>}</span></div><div className="gg-header-actions"><button onClick={() => setHelp((value) => !value)} aria-label={tt("Git keyboard shortcuts")} title={tt("Git keyboard shortcuts (?)")}>?</button><button disabled={busy} onClick={() => void askClose()} aria-label={tt("Close Git graph")} title={tt("Close Git workspace (Esc)")}>✕</button></div></header>
+      <header><div><h2>{compareFile ? tt("Compare with Git commit") : tt("Git workspace")}<span className="gg-repo" title={repository?.root ?? path}>{basename(repository?.root ?? path)}</span></h2><span className="gg-subtitle">{repository?.branch ?? (graph?.head ? tt("Detached HEAD") : tt("Repository history"))}{currentRef && (currentRef.ahead || currentRef.behind) ? <b className="gg-track" title={tt("{ahead} ahead, {behind} behind {upstream}", { ahead: currentRef.ahead, behind: currentRef.behind, upstream: currentRef.upstream ?? "" })}>{currentRef.ahead ? ` ↑${currentRef.ahead}` : ""}{currentRef.behind ? ` ↓${currentRef.behind}` : ""}</b> : null}{autoFetch.label && <button className={`gg-autofetch gg-autofetch-${autoFetch.state.kind}`} role="status" title={autoFetch.title} disabled={busy || autoFetch.state.kind === "checking"} onClick={autoFetch.activate}>{autoFetch.state.kind === "checking" && <span className="spinner" />}{autoFetch.label}</button>} · {wanted ? <span className="gg-found" role="status">{found.running && <span className="spinner" />}{found.truncated ? tt("first {count} matches in the whole history", { count: rows.length }) : tt(rows.length === 1 ? "{count} match in the whole history" : "{count} matches in the whole history", { count: rows.length })}</span> : <>{rows.length}{searching ? ` of ${allRows.length}` : ""} {tt("commits")}</>}{compareBase && tt(" · Comparison base {id}", { id: compareBase.slice(0, 8) })}{picked.size > 0 && <span className="gg-picked" role="status">{rangeFrom ? tt("{count} chosen · range", { count: picked.size }) : tt("{count} chosen", { count: picked.size })}<button title={tt("Clear the choice (Esc)")} aria-label={tt("Clear the choice")} onClick={clearPicked}>✕</button></span>}</span></div><div className="gg-header-actions"><button onClick={() => setHelp((value) => !value)} aria-label={tt("Git keyboard shortcuts")} title={tt("Git keyboard shortcuts (?)")}>?</button><button disabled={busy} onClick={() => void askClose()} aria-label={tt("Close Git graph")} title={tt("Close Git workspace (Esc)")}>✕</button></div></header>
       <div className="gg-toolbar">
         {!compareFile && <button aria-label={tt("Toggle repository panels")} title={tt("Show or hide the repository panels")} aria-expanded={showSidebar} onClick={() => setShowSidebar((value) => !value)}>☰</button>}
         {focusFile && path === initialPath && <label className="gg-reflog" title={focusFile}><input type="checkbox" aria-label={tt("Only this file")} checked={scoped} disabled={busy} onChange={(e) => toggleFileScope(e.target.checked)} />{tt("Only this file")}</label>}
@@ -1366,9 +1386,9 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
               if (compareFile) { choose(row.id); return; }
               // A stash row shows the stash preview, not commit details.
               if (row.stash && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && stashOfRow(row)) { clearPicked(); clickAnchor.current = row.id; setContext("history"); setRangeBase(null); setTarget(rowTarget(row)); return; }
-              // Compare: Alt+click (the base is the commit that was shown). Ctrl+click and Shift+click choose several commits.
+              // Compare: Ctrl+click a second commit, or Alt+click (the base is the commit that was shown). Ctrl+click and Shift+click also choose several commits.
               if (e.altKey && (compareBase || inspected)) { setRangeBase(compareBase ?? inspected); inspect(row.id); setCompareBase(null); return; }
-              if (e.ctrlKey || e.metaKey) { setRangeFrom(null); clickAnchor.current = row.id; setPicked((current) => toggleId(current.size || !activeCommit || activeCommit === row.id || target?.kind !== "commit" ? current : new Set([activeCommit]), row.id)); setTarget({ kind: "commit", id: row.id }); setSelected(index); return; }
+              if (e.ctrlKey || e.metaKey) { toggleClicked(row, index); return; }
               if (e.shiftKey) { setRangeFrom(null); const from = clickAnchor.current ?? (target?.kind === "commit" ? target.id : row.id); clickAnchor.current = from; setPicked(new Set(rangeIds(rows, from, row.id))); setTarget({ kind: "commit", id: row.id }); setSelected(index); return; }
               clearPicked(); clickAnchor.current = row.id; choose(row.id);
             }} onDoubleClick={(e) => { if (compareFile || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return; if (doubleClick === "checkout") run("checkout", { kind: "commit", id: row.id }); else focusDetails(); }} onContextMenu={(e) => { e.preventDefault(); setTarget({ kind: "commit", id: row.id }); setSelected(index); openMenu("history", { kind: "commit", id: row.id }, eventAnchor(e)); }} title={`${row.subject}\n${row.id}\n${row.author} · ${row.date}${row.refs.length ? `\n${row.refs.join(", ")}` : ""}`}>

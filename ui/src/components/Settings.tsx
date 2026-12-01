@@ -139,6 +139,7 @@ const SECTIONS: Section[] = [
       ] },
       { title: "Git commits", opts: [
         { key: "gitBranchWip", label: "Remember changes per branch", hint: "Switching branches with local changes keeps them with the branch you leave and brings them back when you return, instead of asking what to do with them. Changes that do not fit on top of a branch as it is later stay saved and can become a stash. Off by default.", type: "bool" },
+        { key: "gitAutoFetch", label: "Fetch remotes in the background", hint: "Opening the Git workspace asks the remotes for new commits and downloads them without interrupting you. Remote branches move only while you are not in the middle of an action. Never asks for passwords.", type: "bool" },
         { key: "gitDoubleClick", label: "Double-click on a commit", type: "select", options: [["details", "Show its changes"], ["checkout", "Check it out (asks first)"]] },
         { key: "gitForecastBranches", label: "Conflict forecast up to this many branches", hint: "The branch list shows which branches would conflict when merged into the current one (Git 2.38). Not in repositories with more branches; 0 turns it off.", type: "number", min: 0, max: 1000 },
       ] },
@@ -201,6 +202,7 @@ const SECTIONS: Section[] = [
     id: "preview", title: "Preview", icon: "image", desc: "Preview window, thumbnails and text excerpts.", groups: [
       { title: "Preview", opts: [
         { key: "autoplayMedia", label: "Autoplay audio/video in the preview window", type: "bool" },
+        { key: "videoFit", label: "Video preview size", hint: "Fit whole frame keeps the entire video visible, including tall videos. The other modes are manual choices.", type: "select", options: [["contain", "Fit whole frame"], ["cover", "Fill pane (crop)"], ["width", "Fit width"], ["actual", "Actual size (1:1)"]] },
         { key: "videoSeek", label: "←/→ in video jumps by", type: "select", options: [["fraction", "Fraction of length"], ["seconds", "Seconds"]] },
         { key: "videoSeekFraction", label: "Fraction (1/n of length)", type: "number", min: 2, max: 100 },
         { key: "videoSeekSeconds", label: "Seconds", type: "number", min: 1, max: 600 },

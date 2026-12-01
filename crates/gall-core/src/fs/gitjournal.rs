@@ -372,7 +372,7 @@ fn release(root: &Path, journal: &Journal, dropped: &[Entry]) {
 }
 
 /// `git update-ref --stdin`: several references with one process, all or none.
-fn update_refs(root: &Path, commands: &str) -> Result<()> {
+pub(super) fn update_refs(root: &Path, commands: &str) -> Result<()> {
     let mut command = super::gitexec::command(root, super::gitstatus::program());
     command
         .args(["-c", "core.hooksPath="])

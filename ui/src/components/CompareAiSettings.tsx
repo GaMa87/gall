@@ -25,7 +25,8 @@ export function CompareAiSettings() {
     api.compareAiConfigGet().then((c) => { if (live) { setConfig(c); setArgs(c.args.join("\n")); setDeadline(String(c.deadlineSecs)); } }).catch((e) => { if (live) setMessage(String(e instanceof Error ? e.message : e)); });
     return () => { live = false; };
   }, []);
-  if (!config) return <div className="opt"><div className="opt-text"><small role="status">{message || tt("Loading…")}</small></div></div>;
+  // The placeholder takes the room of the form, so the section does not jump when it arrives.
+  if (!config) return <div className="opt opt-pending"><div className="opt-text"><small role="status">{message || tt("Loading…")}</small></div></div>;
   const edit = (patch: Partial<CompareAiConfig>) => setConfig((c) => (c ? { ...c, ...patch } : c));
   const current = (): CompareAiConfig | null => {
     const secs = Number(deadline);

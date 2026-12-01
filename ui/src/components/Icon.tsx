@@ -1,6 +1,6 @@
 // UI line icons (24×24 grid, stroke based) are original. File/folder icons come from the
 // Catppuccin icon theme (MIT), see core/fileIcons.ts and public/icons/catppuccin/LICENSE.
-import { useEffect, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useState, useSyncExternalStore, useId, type CSSProperties } from "react";
 import { fileIconId, folderEmblem, folderIconId, iconUrl, isPlainFolder } from "../core/fileIcons";
 import { folderGeometry } from "../core/folderGlyph";
 import { useStore } from "../state/store";
@@ -19,7 +19,6 @@ const P: Record<string, string> = {
   extract: "M4 9h16v11H4z M3 5h18v4H3z M12 12v6 M9 15l3 3 3-3",
   note: "M5 4h14v12l-4 4H5z M15 20v-4h4 M8 9h8 M8 12h6",
   link: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1",
-  wifiOff: "M3 3l18 18 M2 9a16 16 0 0 1 4-2.3 M10.7 5.6A16 16 0 0 1 22 9 M5.5 12.5a10.5 10.5 0 0 1 4.4-2.2 M15.4 10.6a10.5 10.5 0 0 1 3.1 1.9 M9 16a4.7 4.7 0 0 1 4.6-1 M12 20h.01",
   drive: "M3 14l2.5-8h13L21 14v4H3z M3 14h18 M17 16.5h.01",
   home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z",
   trash: "M5 7h14 M9 7V4h6v3 M7 7l1 13h8l1-13",
@@ -69,6 +68,8 @@ const P: Record<string, string> = {
   newFolder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M12 10v6 M9 13h6",
   check: "M5 12l5 5 9-10",
   locate: "M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z M12 11.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5",
+  // The triangle's centroid, not its bounding box, sits at the centre.
+  play: "M8 5v14l12-7z",
   fit: "M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5",
   sidebar: "M3 4h18v16H3z M9 4v16",
   undo: "M9 14L4 9l5-5 M4 9h10a6 6 0 0 1 0 12h-3",
@@ -94,6 +95,24 @@ export function Icon({ name, size = 16, color, style, title }: { name: string; s
       strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, ...style }} aria-hidden={!title}>
       {title && <title>{title}</title>}
       <path d={d} />
+    </svg>
+  );
+}
+
+/** "Not on any remote": an empty cloud with a thin red strike. The outline breaks beside the strike,
+ *  so the two stay apart at small sizes. */
+export function CloudOffIcon({ size = 16 }: { size?: number }) {
+  const gap = useId();
+  const strike = "M5 3.5l14 17";
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}
+      strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
+      <mask id={gap} maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <path d="M0 0h24v24H0z" fill="#fff" stroke="none" />
+        <path d={strike} stroke="#000" strokeWidth={4.6} />
+      </mask>
+      <path d={P.cloud} mask={`url(#${gap})`} />
+      <path d={strike} stroke="var(--readable-danger, var(--danger))" />
     </svg>
   );
 }

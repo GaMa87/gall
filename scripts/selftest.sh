@@ -977,6 +977,9 @@ if [ "$MODE" = "video-preview" ]; then
   if command -v ffmpeg >/dev/null 2>&1; then
     ffmpeg -v error -f lavfi -i "testsrc=duration=3:size=438x162:rate=24" -c:v libx264 -pix_fmt yuv420p -y clip.mp4
     ffmpeg -v error -f lavfi -i "sine=frequency=440:duration=2" -c:a flac -y tone.flac
+    # A tall video for the fit modes; the lossless noisy one is over 32 MiB, so FFmpeg streams it.
+    ffmpeg -v error -f lavfi -i "testsrc=duration=8:size=360x640:rate=24" -c:v libx264 -pix_fmt yuv420p -y portrait.mp4
+    ffmpeg -v error -f lavfi -i "testsrc2=duration=8:size=720x1280:rate=24" -vf "noise=alls=60:allf=t" -c:v libx264 -preset ultrafast -qp 4 -pix_fmt yuv420p -y portrait-big.mp4
   fi
 fi
 if [ "$MODE" = "search-hidden" ]; then

@@ -286,6 +286,7 @@ export function KeyHelp() {
       { bindings: either("0", "1"), label: "image: fit / actual size (double-click fits)" },
       { bindings: either("[", "]"), label: "video: previous / next frame" },
       { bindings: either("k"), label: "video: play / pause" },
+      { bindings: either("f"), label: "video: cycle the fit mode" },
       { bindings: either("Escape", "Space"), label: "close" },
     ]),
     section("Open with", [

@@ -167,7 +167,19 @@ Full platform coverage: [docs/04-compatibility-matrix.md](docs/04-compatibility-
 
 ## Install
 
-Download packages for Linux, Windows, and macOS from **[GitHub Releases](https://github.com/GaMa87/gall/releases/latest)**.
+**Quickest install** (downloads the newest release, checks its checksum, installs it):
+
+```bash
+# macOS (Apple silicon and Intel)
+curl -fsSL https://raw.githubusercontent.com/GaMa87/gall/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows 10/11, in PowerShell (current user, no administrator prompt)
+irm https://raw.githubusercontent.com/GaMa87/gall/main/scripts/install.ps1 | iex
+```
+
+Or download packages for Linux, Windows, and macOS from **[GitHub Releases](https://github.com/GaMa87/gall/releases/latest)**.
 
 | System | Package | Install |
 | --- | --- | --- |
@@ -177,10 +189,11 @@ Download packages for Linux, Windows, and macOS from **[GitHub Releases](https:/
 | **Fedora, openSUSE** | `Gall-<version>-1.x86_64.rpm` | `sudo dnf install ./Gall-*.rpm` |
 | **Windows 10/11** | `Gall_<version>_x64-setup.exe` / `.msi` | Run the installer |
 | **Windows (portable)** | `Gall-<version>-windows-x64-portable.zip` | Unzip anywhere and run `gall.exe` |
-| **macOS (Apple silicon / Intel)** | `Gall_<version>_aarch64.dmg` / `_x64.dmg` | Open and drag to Applications |
+| **macOS, Apple silicon (M1, M2, M3…)** | `Gall_<version>_aarch64.dmg` | Open and drag to Applications |
+| **macOS, Intel** | `Gall_<version>_x64.dmg` | Open and drag to Applications |
 
 > [!TIP]
-> **macOS:** Builds are not notarised yet — if macOS blocks first launch, allow it in *System Settings › Privacy & Security › Open Anyway*.
+> **macOS / Windows:** If macOS refuses to open a downloaded `.dmg` build, or Windows SmartScreen warns about the installer, use the one-line install above, or allow it in *System Settings › Privacy & Security › Open Anyway* (macOS) or *More info › Run anyway* (Windows).
 > Flathub, AUR, Scoop, winget, and Homebrew packages are in preparation ([packaging/README.md](packaging/README.md)).
 
 <details>
@@ -228,6 +241,8 @@ gall search QUERY [--dir FOLDER] [--limit N] [--json]
 gall grep PATTERN [--dir FOLDER] [--regex] [--word] [--case|--ignore-case] [--glob G] [--limit N] [--json]
 gall selection [--json]
 gall skill install          # install the Gall agent skill (~/.claude/skills and ~/.agents/skills)
+gall --help                 # list the commands and options (also -h)
+gall --version              # print the version (also -V)
 ```
 
 `gall search` and `gall grep` default to the current folder. Prefix `./diff` for a folder named like a subcommand.
@@ -336,9 +351,10 @@ Everything works via buttons and context menus; with Vim keys enabled, contextua
 <summary><b>Git graph, revision switching &amp; explicit checkout</b></summary>
 
 - Loads 200 commits initially (**Load 200 more** up to 20,000); filter by branch/tag or include unreachable commits with **Reflog** (off by default). Orange `T` markers indicate tags with background origin status checks.
-- Selecting commits, searching, filtering, and opening diffs never alter `HEAD` or disk files. Shift-click two commits (or press `W` twice / `Ctrl+E`) to compare revisions; merge commits let you pick which parent to diff against.
+- Selecting commits, searching, filtering, and opening diffs never alter `HEAD` or disk files. Click a commit and Ctrl+click another (Cmd+click on macOS) to compare the two; Alt+click, or `Ctrl+E` on one commit and then on another, compares revisions too; merge commits let you pick which parent to diff against.
 - Move between panels with `h`/`l` (or `Tab`/`Shift+Tab` without Vim), switch sidebar tabs with `[`/`]`, copy commit metadata/diffs/URLs with `y`, and open Tools tabs directly (`b` bisect, `w` worktrees, `x` default).
 - **Checkout…** is always explicit. With local edits, choose **Stash** (includes untracked), **Commit**, or **Discard** (double confirmation; saves a recovery copy under `refs/gall/recovery/`). Detached HEAD states are also preserved under `refs/gall/recovery/`.
+- Gall keeps recovery copies, undo records and per-branch unfinished work as ordinary Git references under `refs/gall/`. This is deliberate: a reference keeps the saved commits safe from Git garbage collection. Other tools that show all references, such as `git log --all`, can therefore show them.
 
 </details>
 

@@ -13,6 +13,33 @@ import { getState, useStore } from "../state/store";
 import { FileIcon, Icon } from "./Icon";
 import { primaryMod } from "../core/keymap";
 
+/**
+ * Reads the trash. Network and FUSE drives can take most of a minute to answer, so the items on
+ * local drives are shown first (`complete` false) until the full list replaces them.
+ */
+export function loadTrash(
+  show: (items: TrashEntry[], complete: boolean) => void,
+  fail: (error: unknown) => void,
+): Promise<void> {
+  let answered = false;
+  api.trashListLocal().then(
+    (local) => {
+      if (local && !answered) show(local, false);
+    },
+    () => {},
+  );
+  return api.trashList().then(
+    (all) => {
+      answered = true;
+      show(all, true);
+    },
+    (error) => {
+      answered = true;
+      fail(error);
+    },
+  );
+}
+
 type SortKey = "name" | "originalParent" | "deleted" | "size";
 
 const extOf = (name: string) => {
@@ -29,10 +56,27 @@ export function TrashWindow() {
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const load = () => api.trashList().then((l) => {
-    setItems(l);
-    setSel((s) => new Set([...s].filter((id) => l.some((e) => e.id === id))));
-  }).catch((e) => { A.fail(e); setItems([]); });
+  /** Only the local drives have answered so far. */
+  const [partial, setPartial] = useState(false);
+  const loads = useRef(0);
+  const load = () => {
+    const turn = ++loads.current;
+    return loadTrash(
+      (list, complete) => {
+        if (turn !== loads.current) return;
+        setItems(list);
+        setPartial(!complete);
+        // An item that is not listed yet stays selected.
+        if (complete) setSel((s) => new Set([...s].filter((id) => list.some((e) => e.id === id))));
+      },
+      (error) => {
+        if (turn !== loads.current) return;
+        A.fail(error);
+        setPartial(false);
+        setItems((shown) => shown ?? []);
+      },
+    );
+  };
 
   const winRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -112,7 +156,8 @@ export function TrashWindow() {
   };
 
   const empty = async () => {
-    if (!items?.length) return;
+    // Emptying also deletes what is not listed yet, so the count in the question must be complete.
+    if (partial || !items?.length) return;
     if (!(await A.confirm("Empty the trash?", `${A.items(items.length)} (${formatSize(total)}) will be deleted and cannot be restored.`, "Empty trash", true))) return;
     run(async () => {
       await api.trashPurge([]);
@@ -181,7 +226,7 @@ export function TrashWindow() {
         <div className="shead">
           <Icon name="trash" size={17} />
           <b>{tt("Trash")}</b>
-          <span className="tw-sum">{items == null ? "" : items.length ? `${A.items(items.length)} · ${formatSize(total)}` : "empty"}</span>
+          <span className="tw-sum">{items == null ? "" : items.length ? `${A.items(items.length)} · ${formatSize(total)}` : partial ? "" : "empty"}</span>
           <input ref={inputRef} type="text" placeholder={tt("Filter by name or location")} value={filter} onChange={(e) => setFilter(e.target.value)} />
           <button className="icon-btn" title={tt("Reload")} onClick={() => load()}><Icon name="refresh" size={15} /></button>
         </div>
@@ -206,9 +251,10 @@ export function TrashWindow() {
           {head("deleted", "Deleted")}
           {head("size", "Size", "num")}
         </div>
+        {partial && <div className="tw-pending" role="status">{tt("Still looking on other drives…")}</div>}
         <div className="results">
           {items == null && <div className="tw-empty">{tt("Reading the trash…")}</div>}
-          {items != null && !items.length && <div className="tw-empty"><Icon name="trash" size={40} /><span>{tt("The trash is empty")}</span></div>}
+          {items != null && !items.length && !partial && <div className="tw-empty"><Icon name="trash" size={40} /><span>{tt("The trash is empty")}</span></div>}
           {items != null && items.length > 0 && !rows.length && <div className="tw-empty">Nothing matches “{filter}”</div>}
           {rows.map((r, i) => {
             const ms = r.deleted * 1000;
@@ -240,7 +286,7 @@ export function TrashWindow() {
           </button>
           <button className="btn" disabled={!picked.length || busy} title="Del" onClick={() => purge(picked)}>{tt("Delete permanently")}</button>
           <span className="tw-hint">{tt("Enter restore · Del delete · Ctrl+A all")}</span>
-          <button className="btn danger" disabled={!items?.length || busy} onClick={empty}>{tt("Empty trash")}</button>
+          <button className="btn danger" disabled={partial || !items?.length || busy} onClick={empty}>{tt("Empty trash")}</button>
         </div>
       </div>
     </div>

@@ -36,15 +36,29 @@ fn acquire_busy_guard() -> Result<BusyGuard, String> {
 /// Returns the version string this build reports as its running version.
 /// Debug builds allow `GALL_UPDATER_TEST_VERSION` so real self-update restarts can be tested.
 pub fn running_version() -> String {
+    test_version().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// The version About shows; see `build_version.rs`. Never use it to compare versions.
+pub fn display_version() -> String {
+    test_version().unwrap_or_else(|| env!("GALL_BUILD_DISPLAY_VERSION").to_string())
+}
+
+fn test_version() -> Option<String> {
     #[cfg(debug_assertions)]
     if let Ok(v) = std::env::var("GALL_UPDATER_TEST_VERSION") {
         let trimmed = v.trim();
         if !trimmed.is_empty() {
-            return trimmed.to_string();
+            return Some(trimmed.to_string());
         }
     }
-    env!("CARGO_PKG_VERSION").to_string()
+    None
 }
+
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "../build_version.rs"]
+mod build_version;
 
 pub fn effective_pubkey() -> String {
     let compiled = option_env!("GALL_UPDATER_PUBLIC_KEY")

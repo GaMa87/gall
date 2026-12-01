@@ -43,6 +43,18 @@
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
+!include x64.nsh
+
+; Gall ships only a 64-bit Windows build. A 32-bit Windows can run this installer
+; (NSIS installers are 32-bit), but not the Gall it installs, so stop here with a
+; plain explanation instead of leaving a program that never starts.
+!macro NSIS_HOOK_PREINSTALL
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP|MB_OK "This copy of Windows is 32-bit, and Gall needs 64-bit Windows.$\r$\n$\r$\nNo 32-bit version of Gall exists, so no other download will work on this computer. To check, open Settings > System > About and look at System type." /SD IDOK
+    Abort
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   Push $R0
   Push $R1

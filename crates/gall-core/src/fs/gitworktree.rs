@@ -212,7 +212,8 @@ fn token_of(path: &Path, seen: &Seen, merge_heads: Option<&[u8]>) -> Result<Stri
     }
     Ok(format!("{:016x}", hash.finish()))
 }
-/// The content of one changed path for [`token_of`].
+/// The content of one changed path for [`token_of`]. A regular file's hash is kept between
+/// tokens while the file is unchanged (see `gitcontent`).
 fn content_digest(file: &Path) -> Result<u64> {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     match file.symlink_metadata() {
@@ -222,24 +223,36 @@ fn content_digest(file: &Path) -> Result<u64> {
                 .hash(&mut hash);
         }
         Ok(metadata) if metadata.is_file() => {
-            let mut input =
-                super::open_regular(file).map_err(|e| CoreError::Other(e.to_string()))?;
-            let mut buffer = [0u8; 65536];
-            loop {
-                let n = input
-                    .read(&mut buffer)
-                    .map_err(|e| CoreError::Other(e.to_string()))?;
-                if n == 0 {
-                    break;
+            const WORKTREE_CONTENT: u8 = 3;
+            let read = || -> Result<u64> {
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                let mut input =
+                    super::open_regular(file).map_err(|e| CoreError::Other(e.to_string()))?;
+                let mut buffer = [0u8; 65536];
+                loop {
+                    let n = input
+                        .read(&mut buffer)
+                        .map_err(|e| CoreError::Other(e.to_string()))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hash.write(&buffer[..n]);
                 }
-                hash.write(&buffer[..n]);
-            }
-            metadata.len().hash(&mut hash);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                metadata.permissions().mode().hash(&mut hash);
-            }
+                metadata.len().hash(&mut hash);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    metadata.permissions().mode().hash(&mut hash);
+                }
+                Ok(hash.finish())
+            };
+            return super::gitcontent::digest(
+                file,
+                &metadata,
+                WORKTREE_CONTENT,
+                std::time::SystemTime::now(),
+                read,
+            );
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing".hash(&mut hash),
         // An untracked nested repository is listed as a folder (`dir/`).
@@ -439,7 +452,8 @@ fn index_action_now(
             super::gitprogress::report_phase("Staging changes", None);
             // Submodule pointers are not listed in the changes, so they are not staged blindly.
             let mut args = vec!["add".to_owned(), "--all".into(), "--".into(), ".".into()];
-            for line in git(root, &["ls-files", "--stage", "-z"])?.split('\0') {
+            // The listing the check above just read.
+            for line in seen.index.split('\0') {
                 if let Some((_, name)) = line
                     .strip_prefix("160000 ")
                     .and_then(|rest| rest.split_once('\t'))
@@ -459,8 +473,8 @@ fn index_action_now(
             }
         }
         IndexAction::Discard | IndexAction::Ignore | IndexAction::Exclude => {
-            let list = changes(root)?;
-            let entry = list
+            let entry = seen
+                .changes
                 .iter()
                 .find(|entry| Some(entry.path.as_str()) == file)
                 .ok_or_else(|| {
@@ -630,10 +644,7 @@ pub fn patch(path: &Path, file: &str, staged: bool) -> Result<String> {
 }
 /// The patch of `file`, one entry of the change `list` of the work tree `root`.
 fn patch_of(root: &Path, list: &[Change], file: &str, staged: bool) -> Result<String> {
-    let entry = list
-        .iter()
-        .find(|e| e.path == file)
-        .ok_or_else(|| CoreError::Other("This file is no longer in the change list".into()))?;
+    let entry = listed(list, file)?;
     if entry.index == '?' {
         use std::io::Read;
         let p = root.join(file);
@@ -667,13 +678,22 @@ fn patch_of(root: &Path, list: &[Change], file: &str, staged: bool) -> Result<St
             }
         ));
     }
+    diff_of(root, file, entry.original.as_deref(), staged)
+}
+fn listed<'a>(list: &'a [Change], file: &str) -> Result<&'a Change> {
+    list.iter()
+        .find(|e| e.path == file)
+        .ok_or_else(|| CoreError::Other("This file is no longer in the change list".into()))
+}
+/// Git's diff of the tracked `file`; staged, a rename also names the `original` path.
+fn diff_of(root: &Path, file: &str, original: Option<&str>, staged: bool) -> Result<String> {
     let spec = format!(":(literal){file}");
     let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
     if staged {
         args.push("--cached");
     }
     args.extend(["--", &spec]);
-    let original = entry.original.as_ref().map(|p| format!(":(literal){p}"));
+    let original = original.map(|p| format!(":(literal){p}"));
     if staged {
         if let Some(original) = &original {
             args.push(original);
@@ -733,7 +753,8 @@ fn selection_patch_once(path: &Path, file: &str, staged: bool) -> Result<Selecti
     let text = patch_of(&root, &seen.changes, file, staged)?;
     // What this patch is made of must not have moved while it was read: HEAD, the index
     // and the file itself. Anything else that changed meanwhile makes the token stale,
-    // and applying a selection checks the whole state again before it touches the index.
+    // and applying a selection checks the whole state again before it touches the index
+    // (see `shown_patch`).
     // (A full second look cost another status of the whole work tree per file clicked.)
     if head(&root) != seen.head
         || seen.index_file.is_none()
@@ -746,9 +767,14 @@ fn selection_patch_once(path: &Path, file: &str, staged: bool) -> Result<Selecti
     }
     let entry = seen
         .changes
-        .into_iter()
+        .iter()
         .find(|e| e.path == file)
         .ok_or_else(|| CoreError::Other("The selected file changed. Refresh the changes".into()))?;
+    let token = patch_token_of(&before, file, staged, &text);
+    Ok(parsed_patch(entry, text, token))
+}
+/// `text`, the patch of the change `entry`, split into its lines.
+fn parsed_patch(entry: &Change, text: String, token: String) -> SelectionPatch {
     let unsupported = entry.index == '?'
         || entry.original.is_some()
         || text.len() > 2_000_000
@@ -787,8 +813,33 @@ fn selection_patch_once(path: &Path, file: &str, staged: bool) -> Result<Selecti
             }
         })
         .collect();
-    Ok(SelectionPatch { token: patch_token_of(&before, file, staged, &text), text, selectable: !unsupported,
-        reason: unsupported.then(|| "Select the whole file for additions, deletions, renames, binary/mode changes, very large files or files without a final newline.".into()), lines })
+    SelectionPatch { token, text, selectable: !unsupported,
+        reason: unsupported.then(|| "Select the whole file for additions, deletions, renames, binary/mode changes, very large files or files without a final newline.".into()), lines }
+}
+/// The patch of `file` as it was shown (`expected` is its token), read again to apply a
+/// part of it. The patch is read first and the state after it, so one look at the state,
+/// the last thing before the index is written, vouches for both: all that the token holds
+/// has to be as it was shown. ([`selection_patch`] and then another look cost a second
+/// status of the whole work tree.)
+fn shown_patch(root: &Path, file: &str, staged: bool, expected: &str) -> Result<SelectionPatch> {
+    // The diff of a file that is neither new nor renamed, which only the look can tell.
+    let diff = diff_of(root, file, None, staged);
+    let (_, merge_heads) = index_root(root, true)?;
+    let seen = see(root)?;
+    let token = token_of(root, &seen, merge_heads.as_deref())?;
+    let entry = listed(&seen.changes, file)?;
+    let text = if entry.index == '?' || entry.original.is_some() {
+        patch_of(root, &seen.changes, file, staged)?
+    } else {
+        diff?
+    };
+    let token = patch_token_of(&token, file, staged, &text);
+    if token != expected {
+        return Err(CoreError::Other(
+            "The selected diff changed. Refresh and select the changes again".into(),
+        ));
+    }
+    Ok(parsed_patch(entry, text, token))
 }
 /// The line a hunk side starts at, as the position of its first line. A side without
 /// lines (`-0,0` of an empty file) names the line before it, so it is moved forward.
@@ -989,18 +1040,8 @@ pub fn apply_selection(
 ) -> Result<()> {
     let _busy = super::gitfacts::mutating();
     let (root, _) = index_root(path, true)?;
-    let patch = selection_patch(&root, file, staged)?;
-    if patch.token != expected {
-        return Err(CoreError::Other(
-            "The selected diff changed. Refresh and select the changes again".into(),
-        ));
-    }
+    let patch = shown_patch(&root, file, staged, expected)?;
     let text = selected_patch(&patch, selected, staged)?;
-    if patch_token(&root, file, staged, &patch.text)? != expected {
-        return Err(CoreError::Other(
-            "The index or working file changed while applying the selection".into(),
-        ));
-    }
     apply_cached(&root, &text, staged)
 }
 /// Discards the selected changed lines of an unstaged file from the working file. The whole state is saved first
@@ -2282,5 +2323,228 @@ mod tests {
             .index;
         apply_selection(root, "a.txt", true, &[first], &patch.token).unwrap();
         assert_eq!(git(root, &["show", ":a.txt"]).unwrap(), "first\n");
+    }
+
+    const STALE_SELECTION: &str = "The selected diff changed. Refresh and select the changes again";
+    const NOT_LISTED: &str = "This file is no longer in the change list";
+
+    fn message<T: std::fmt::Debug>(result: Result<T>) -> String {
+        match result.expect_err("the call must be refused") {
+            CoreError::Other(message) => message,
+            other => other.to_string(),
+        }
+    }
+    fn changed_lines(patch: &SelectionPatch) -> Vec<usize> {
+        patch
+            .lines
+            .iter()
+            .filter(|line| matches!(line.kind.as_str(), "added" | "deleted"))
+            .map(|line| line.index)
+            .collect()
+    }
+    fn staged_state(root: &Path) -> String {
+        git(root, &["ls-files", "--stage"]).unwrap()
+    }
+
+    #[test]
+    fn applying_a_selection_is_refused_after_any_change_since_it_was_shown() {
+        type Change = fn(&Path);
+        let changes: [(&str, Change, &str); 6] = [
+            (
+                "the selected file",
+                |root| std::fs::write(root.join("a.txt"), "ONE\nlater\n").unwrap(),
+                STALE_SELECTION,
+            ),
+            (
+                "another changed file",
+                |root| std::fs::write(root.join("other.txt"), "edited again\n").unwrap(),
+                STALE_SELECTION,
+            ),
+            (
+                "a new untracked file",
+                |root| std::fs::write(root.join("new.txt"), "new\n").unwrap(),
+                STALE_SELECTION,
+            ),
+            (
+                "the index",
+                |root| {
+                    git(root, &["add", "other.txt"]).unwrap();
+                },
+                STALE_SELECTION,
+            ),
+            (
+                "HEAD",
+                |root| {
+                    git(root, &["commit", "-qm", "other", "other.txt"]).unwrap();
+                },
+                STALE_SELECTION,
+            ),
+            (
+                "the selected file back to what is committed",
+                |root| {
+                    git(root, &["checkout", "-q", "--", "a.txt"]).unwrap();
+                },
+                NOT_LISTED,
+            ),
+        ];
+        for (what, change, expected) in changes {
+            let temp = fixture();
+            let root = temp.path();
+            std::fs::write(root.join("a.txt"), "ONE\n").unwrap();
+            std::fs::write(root.join("other.txt"), "edited\n").unwrap();
+            let patch = selection_patch(root, "a.txt", false).unwrap();
+            change(root);
+            let before = staged_state(root);
+            let refused =
+                apply_selection(root, "a.txt", false, &changed_lines(&patch), &patch.token);
+            assert_eq!(message(refused), expected, "{what}");
+            assert_eq!(staged_state(root), before, "{what}: the index was written");
+        }
+    }
+
+    #[test]
+    fn selections_that_cannot_be_applied_keep_their_reasons() {
+        const WHOLE_FILE: &str = "Select the whole file for additions, deletions, renames, binary/mode changes, very large files or files without a final newline.";
+        let temp = fixture();
+        let root = temp.path();
+        std::fs::write(root.join("a.txt"), "no newline").unwrap();
+        std::fs::write(root.join("other.txt"), b"\0binary").unwrap();
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        for file in ["a.txt", "other.txt", "new.txt"] {
+            let patch = selection_patch(root, file, false).unwrap();
+            let refused = apply_selection(root, file, false, &[0], &patch.token);
+            assert_eq!(message(refused), WHOLE_FILE, "{file}");
+            let stale = apply_selection(root, file, false, &[0], "0000000000000000");
+            assert_eq!(message(stale), STALE_SELECTION, "{file}");
+        }
+        git(root, &["checkout", "-q", "--", "a.txt", "other.txt"]).unwrap();
+        git(root, &["mv", "a.txt", "renamed.txt"]).unwrap();
+        let patch = selection_patch(root, "renamed.txt", true).unwrap();
+        let before = staged_state(root);
+        let refused = apply_selection(root, "renamed.txt", true, &[0], &patch.token);
+        assert_eq!(message(refused), WHOLE_FILE);
+        let missing = apply_selection(root, "absent.txt", false, &[0], &patch.token);
+        assert_eq!(message(missing), NOT_LISTED);
+        assert_eq!(staged_state(root), before);
+
+        git(root, &["mv", "renamed.txt", "a.txt"]).unwrap();
+        std::fs::write(root.join("other.txt"), "changed\n").unwrap();
+        let patch = selection_patch(root, "other.txt", false).unwrap();
+        let none = apply_selection(root, "other.txt", false, &[], &patch.token);
+        assert_eq!(message(none), "Select at least one changed line or hunk");
+        let header = apply_selection(root, "other.txt", false, &[0], &patch.token);
+        assert_eq!(
+            message(header),
+            "The selection includes a line that cannot be staged"
+        );
+        // A file that did not change since the last commit is not in the list.
+        let unchanged = apply_selection(root, "a.txt", false, &[0], &patch.token);
+        assert_eq!(message(unchanged), NOT_LISTED);
+        std::fs::write(root.join(".git/REVERT_HEAD"), "x\n").unwrap();
+        let during = apply_selection(root, "other.txt", false, &[0], &patch.token);
+        assert_eq!(
+            message(during),
+            "Finish or abort the current Git operation first"
+        );
+    }
+
+    #[test]
+    fn file_actions_refuse_a_stale_list_without_writing_anything() {
+        for action in [
+            IndexAction::Discard,
+            IndexAction::Ignore,
+            IndexAction::Exclude,
+            IndexAction::StageAll,
+        ] {
+            let temp = fixture();
+            let root = temp.path();
+            std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+            std::fs::write(root.join("new.txt"), "new\n").unwrap();
+            let state = workspace(root).unwrap();
+            std::fs::write(root.join("other.txt"), "changed meanwhile\n").unwrap();
+            let before = staged_state(root);
+            let exclude = std::fs::read(root.join(".git/info/exclude")).ok();
+            for file in ["a.txt", "new.txt"] {
+                let refused = index_action(root, action, Some(file), "", &state.token);
+                assert_eq!(
+                    message(refused),
+                    "The index, HEAD or working files changed. Refresh and review the changes again"
+                );
+            }
+            assert_eq!(staged_state(root), before);
+            assert_eq!(std::fs::read(root.join(".git/info/exclude")).ok(), exclude);
+            assert!(!root.join(".gitignore").exists());
+            assert_eq!(
+                std::fs::read_to_string(root.join("a.txt")).unwrap(),
+                "changed\n"
+            );
+            assert!(root.join("new.txt").exists());
+            assert!(recovery_ids(root).is_empty());
+        }
+    }
+
+    #[test]
+    fn file_actions_keep_their_refusals() {
+        let temp = fixture();
+        let root = temp.path();
+        std::fs::write(root.join("a.txt"), "staged only\n").unwrap();
+        git(root, &["add", "a.txt"]).unwrap();
+        std::fs::write(root.join("other.txt"), "changed\n").unwrap();
+        let state = workspace(root).unwrap();
+        for (action, file, expected) in [
+            (
+                IndexAction::Discard,
+                "a.txt",
+                "Unstage the file before discarding staged changes",
+            ),
+            (IndexAction::Discard, "absent.txt", NOT_LISTED),
+            (IndexAction::Ignore, "absent.txt", NOT_LISTED),
+            (
+                IndexAction::Ignore,
+                "other.txt",
+                "Only untracked files can be ignored without changing tracked history",
+            ),
+            (
+                IndexAction::Exclude,
+                "a.txt",
+                "Only untracked files can be ignored without changing tracked history",
+            ),
+        ] {
+            let refused = index_action(root, action, Some(file), "", &state.token);
+            assert_eq!(message(refused), expected, "{file}");
+        }
+        let without_file = index_action(root, IndexAction::Discard, None, "", &state.token);
+        assert_eq!(message(without_file), NOT_LISTED);
+        assert!(recovery_ids(root).is_empty());
+    }
+
+    #[test]
+    fn staging_everything_leaves_a_moved_submodule_pointer_unstaged() {
+        let temp = fixture();
+        let root = temp.path();
+        let module = root.join("module [x]");
+        std::fs::create_dir(&module).unwrap();
+        git(&module, &["init", "-q"]).unwrap();
+        git(&module, &["config", "user.name", "Test"]).unwrap();
+        git(&module, &["config", "user.email", "test@example.com"]).unwrap();
+        std::fs::write(module.join("m.txt"), "one\n").unwrap();
+        git(&module, &["add", "."]).unwrap();
+        git(&module, &["commit", "-qm", "one"]).unwrap();
+        git(root, &["add", "module [x]"]).unwrap();
+        git(root, &["commit", "-qm", "add module"]).unwrap();
+        let pointer = git(root, &["ls-files", "--stage", "--", "module [[]x]"]).unwrap();
+        assert!(pointer.starts_with("160000 "), "{pointer}");
+        std::fs::write(module.join("m.txt"), "two\n").unwrap();
+        git(&module, &["commit", "-qam", "two"]).unwrap();
+        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        let state = workspace(root).unwrap();
+        index_action(root, IndexAction::StageAll, None, "", &state.token).unwrap();
+        assert_eq!(
+            git(root, &["ls-files", "--stage", "--", "module [[]x]"]).unwrap(),
+            pointer
+        );
+        assert_eq!(git(root, &["show", ":a.txt"]).unwrap(), "changed\n");
+        assert_eq!(git(root, &["show", ":new.txt"]).unwrap(), "new\n");
     }
 }

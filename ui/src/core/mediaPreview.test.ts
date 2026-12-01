@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { api } from "../api/ipc";
 import type { VideoProbe } from "../api/types";
 import {
   LINUX_NATIVE_WARN_BYTES,
@@ -6,6 +7,7 @@ import {
   formatCodecLabel,
   formatMediaDuration,
   formatMediaMeta,
+  startVideoProbe,
   type MediaModeInput,
 } from "./mediaPreview";
 
@@ -177,5 +179,29 @@ describe("media metadata formatting", () => {
     expect(formatMediaDuration(3725)).toBe("1:02:05");
     expect(formatCodecLabel(baseProbe())).toBe("H.265 / HEVC Main 10");
     expect(formatMediaMeta(baseProbe(), 1536 * 1024 * 1024)).toContain("3840 × 2160 · H.265 / HEVC Main 10 · 1:02:05");
+  });
+});
+
+describe("startVideoProbe", () => {
+  it("cancels a running probe with its own ticket and leaves a finished one alone", async () => {
+    let finish: (probe: VideoProbe) => void = () => {};
+    const probe = vi
+      .spyOn(api, "videoProbe")
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+      .mockRejectedValueOnce(new Error("gone"));
+    const cancel = vi.spyOn(api, "videoProbeCancel").mockResolvedValue();
+
+    const stop = startVideoProbe("/a.mp4", () => {});
+    stop();
+    expect(cancel).toHaveBeenCalledWith(probe.mock.calls[0][1]);
+    finish(baseProbe());
+
+    const done = vi.fn();
+    const stopSecond = startVideoProbe("/b.mp4", done);
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith(null));
+    stopSecond();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(probe.mock.calls[1][1]).not.toBe(probe.mock.calls[0][1]);
+    vi.restoreAllMocks();
   });
 });

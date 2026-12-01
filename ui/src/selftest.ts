@@ -311,6 +311,13 @@ async function runVideoPreviewSelfTest() {
     );
     const usedFfmpeg = !!$(".details .pv-ff-player");
     log(!!ready, `video playback starts clip.mp4 (${usedFfmpeg ? "FFmpeg player" : "native <video>"})`, $(".details .preview")?.textContent?.slice(0, 120) ?? "");
+    const fitButton = $<HTMLButtonElement>(".details .pv-video-fit");
+    const fitBefore = getState().settings!.videoFit;
+    fitButton?.click();
+    await until(() => getState().settings!.videoFit !== fitBefore, 2000);
+    const fitAfter = getState().settings!.videoFit;
+    log(!!fitButton && fitAfter !== fitBefore, "fit button beside playback controls changes video preview size", `${fitBefore} → ${fitAfter}`);
+    if (fitButton) await updateSettings({ videoFit: fitBefore });
     if (usedFfmpeg) {
       const advanced = await until(() => {
         const scrub = $<HTMLInputElement>(".details .pv-ff-scrub");
@@ -340,6 +347,46 @@ async function runVideoPreviewSelfTest() {
     const audioReady = await until(() => !!$(".details .pv-audio-standby"), 10000);
     log(!!audioReady && !$(".details audio.pv-media"), "audio preview renders zero-spool standby for tone.flac", $(".details .preview")?.textContent?.slice(0, 120) ?? "");
     await shot("audio-preview-details");
+    // A tall video in every fit mode, in the details pane and the preview window, with the native
+    // player and with the FFmpeg player. The default must show the whole frame.
+    const { VIDEO_FIT_MODES, videoFitStyle } = await import("./core/mediaFit");
+    await updateSettings({ videoFit: "contain" });
+    for (const [file, player] of [["portrait.mp4", "native"], ["portrait-big.mp4", "FFmpeg"]] as const) {
+      for (const where of [".details", ".pw"] as const) {
+        const name = `${player} ${where === ".pw" ? "preview window" : "details pane"}`;
+        A.openOverlay(null);
+        await selectRow(0, "tone.flac");
+        await selectRow(0, file);
+        if (where === ".pw") A.openOverlay({ type: "previewWindow", b: 0 });
+        const overlay = await until(() => $<HTMLButtonElement>(`${where} .pv-play-overlay`), 10000);
+        overlay?.click();
+        const media = () => (player === "native" ? $<HTMLElement>(`${where} video.pv-media`) : $<HTMLElement>(`${where} .pv-ff-player canvas`));
+        const playing = await until(
+          () => (player === "native" ? ($<HTMLVideoElement>(`${where} video.pv-media`)?.readyState ?? 0) >= 2 : canvasPainted(`${where} .pv-ff-player canvas`)),
+          15000,
+        );
+        log(!!playing, `${name}: portrait video starts`, $(`${where} .preview`)?.textContent?.slice(0, 120) ?? "");
+        if (!playing) continue;
+        for (const fit of VIDEO_FIT_MODES) {
+          await updateSettings({ videoFit: fit });
+          const want = videoFitStyle(fit).objectFit;
+          await until(() => !!media() && getComputedStyle(media()!).objectFit === want, 3000);
+          await sleep(300);
+          const el = media();
+          const box = el?.getBoundingClientRect();
+          const stage = el?.parentElement?.getBoundingClientRect();
+          const detail = `object-fit=${el && getComputedStyle(el).objectFit} frame=${box && `${Math.round(box.width)}x${Math.round(box.height)}`} stage=${stage && `${Math.round(stage.width)}x${Math.round(stage.height)}`}`;
+          log(!!el && getComputedStyle(el).objectFit === want, `${name}: ${fit} is applied`, detail);
+          if (fit === "contain") {
+            const inside = !!box && !!stage && box.height > 0 && box.top >= stage.top - 1 && box.bottom <= stage.bottom + 1 && box.bottom <= window.innerHeight + 1;
+            log(inside, `${name}: the whole tall frame fits by default`, detail);
+          }
+          await shot(`portrait-${player.toLowerCase()}-${where.slice(1)}-${fit}`);
+        }
+        await updateSettings({ videoFit: "contain" });
+      }
+    }
+    A.openOverlay(null);
     log(errors.length === 0, "no unhandled preview errors", errors.join("; "));
   } catch (e) {
     log(false, "video preview integration", String(e));
@@ -4326,6 +4373,9 @@ async function runKeyboardProfilesSelfTest() {
       await close();
     }
 
+    // The function keys work across both browsers, and beside the sidebar two of them need a
+    // wider window than the 1100 px above (see WIDE_MIN in core/adaptiveLayout.ts).
+    await setWindowSize(1400, 800);
     await choose("explorer"); await close();
     await A.navigate(0, docs);
     await until(() => row(0, "file1.txt"));

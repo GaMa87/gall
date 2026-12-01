@@ -8,33 +8,52 @@ export interface SortSpec {
   foldersByName: boolean;
 }
 
-const isDigit = (c: string) => c >= "0" && c <= "9";
+/** ASCII digits only, by UTF-16 code unit. */
+const isDigit = (c: number) => c >= 48 && c <= 57;
+/** The lower case of an ASCII code unit. */
+const lowerAscii = (c: number) => (c >= 65 && c <= 90 ? c + 32 : c);
 
-/** Natural, case-insensitive comparison: "file2" < "file10". */
+/** Natural, case-insensitive comparison: "file2" < "file10". Only the sign of the result counts.
+ *  A big folder calls this about a million times on the UI thread, so it works on code units and
+ *  creates no strings while both characters are ASCII. */
 export function naturalCmp(a: string, b: string): number {
   let i = 0;
   let j = 0;
   while (i < a.length && j < b.length) {
-    const x = a[i];
-    const y = b[j];
+    const x = a.charCodeAt(i);
+    const y = b.charCodeAt(j);
     if (isDigit(x) && isDigit(y)) {
-      let ei = i;
-      while (ei < a.length && isDigit(a[ei])) ei++;
-      let ej = j;
-      while (ej < b.length && isDigit(b[ej])) ej++;
-      const na = a.slice(i, ei);
-      const nb = b.slice(j, ej);
-      const ta = na.replace(/^0+/, "");
-      const tb = nb.replace(/^0+/, "");
-      if (ta.length !== tb.length) return ta.length - tb.length;
-      if (ta !== tb) return ta < tb ? -1 : 1;
-      if (na.length !== nb.length) return na.length - nb.length;
+      let ei = i + 1;
+      while (ei < a.length && isDigit(a.charCodeAt(ei))) ei++;
+      let ej = j + 1;
+      while (ej < b.length && isDigit(b.charCodeAt(ej))) ej++;
+      // Without leading zeros the longer number is the larger one.
+      let si = i;
+      while (si < ei && a.charCodeAt(si) === 48) si++;
+      let sj = j;
+      while (sj < ej && b.charCodeAt(sj) === 48) sj++;
+      const digits = ei - si - (ej - sj);
+      if (digits !== 0) return digits;
+      for (let k = 0; k < ei - si; k++) {
+        const d = a.charCodeAt(si + k) - b.charCodeAt(sj + k);
+        if (d !== 0) return d;
+      }
+      // The same value: the one with fewer leading zeros first.
+      const zeros = ei - i - (ej - j);
+      if (zeros !== 0) return zeros;
       i = ei;
       j = ej;
     } else {
-      const lx = x.toLowerCase();
-      const ly = y.toLowerCase();
-      if (lx !== ly) return lx < ly ? -1 : 1;
+      if (x !== y) {
+        if (x < 128 && y < 128) {
+          const d = lowerAscii(x) - lowerAscii(y);
+          if (d !== 0) return d;
+        } else {
+          const lx = a[i].toLowerCase();
+          const ly = b[j].toLowerCase();
+          if (lx !== ly) return lx < ly ? -1 : 1;
+        }
+      }
       i++;
       j++;
     }

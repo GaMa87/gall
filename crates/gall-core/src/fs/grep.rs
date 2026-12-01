@@ -153,7 +153,8 @@ pub fn grep(
                     && (everything || !super::ignorefile::skip_cache(e))
             }
         })
-        .max_filesize(Some(opts.max_filesize))
+        // `max_filesize` is checked by the visitor below, with the one stat it takes of
+        // each file anyway (the walker's own option took another).
         .threads(
             std::thread::available_parallelism()
                 .map(|n| n.get())
@@ -240,13 +241,17 @@ pub fn grep(
             {
                 return WalkState::Continue;
             }
-            if cfg!(any(windows, target_os = "macos"))
-                && entry
-                    .metadata()
-                    .is_ok_and(|m| super::entry::is_cloud_only(&m))
-            {
-                cloud_only.fetch_add(1, Ordering::Relaxed);
-                return WalkState::Continue;
+            // One stat per file gives its size (a larger file than `max_filesize` is left
+            // out) and, on Windows and macOS, whether it is only in the cloud. A file that
+            // cannot be stat-ed is searched all the same.
+            if let Ok(meta) = entry.metadata() {
+                if meta.len() > opts.max_filesize {
+                    return WalkState::Continue;
+                }
+                if cfg!(any(windows, target_os = "macos")) && super::entry::is_cloud_only(&meta) {
+                    cloud_only.fetch_add(1, Ordering::Relaxed);
+                    return WalkState::Continue;
+                }
             }
             searched.fetch_add(1, Ordering::Relaxed);
             let mut found: Vec<LineMatch> = Vec::new();
@@ -646,6 +651,23 @@ mod tests {
         };
         let (_, st) = run(d.path(), "foo", o);
         assert!(st.truncated);
+    }
+
+    /// A file of exactly `max_filesize` bytes is searched, a larger one is left out and
+    /// not counted as searched (the limit the walker used to apply).
+    #[test]
+    fn files_above_the_size_limit_are_left_out() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("at.txt"), "needle\n").unwrap();
+        std::fs::write(d.path().join("over.txt"), "needle\nx\n").unwrap();
+        let o = GrepOptions {
+            max_filesize: "needle\n".len() as u64,
+            ..Default::default()
+        };
+        let (files, st) = run(d.path(), "needle", o);
+        assert_eq!(files.len(), 1);
+        assert!(files[0].path.ends_with("at.txt"));
+        assert_eq!((st.searched, st.cloud_only), (1, 0));
     }
 
     #[test]

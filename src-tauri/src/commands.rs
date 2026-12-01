@@ -40,6 +40,8 @@ fn mutation_guard() -> std::sync::MutexGuard<'static, ()> {
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     version: String,
+    /// For About only: carries commit details unless this is a release build.
+    display_version: String,
     platform: String,
     home: String,
     separator: String,
@@ -62,6 +64,8 @@ pub struct AppInfo {
     /// macOS: whether `~/.Trash` can be listed directly (Full Disk Access granted).
     #[serde(skip_serializing_if = "Option::is_none")]
     macos_full_disk_access: Option<bool>,
+    /// The running build was made for another processor than the host's (Rosetta 2, emulation).
+    build_mismatch: Option<gall_core::updater::build_match::BuildMismatch>,
 }
 
 #[tauri::command]
@@ -76,8 +80,17 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     #[cfg(not(target_os = "macos"))]
     let macos_full_disk_access = None;
     let cap = crate::updates::build_capability(&state.dirs);
+    let build_mismatch = gall_core::updater::build_match::build_mismatch(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        gall_core::updater::build_match::host_arch(),
+        &crate::updates::running_version(),
+        cap.install_kind,
+        gall_core::updater::build_match::linux_package_family(),
+    );
     AppInfo {
         version: crate::updates::running_version(),
+        display_version: crate::updates::display_version(),
         platform: std::env::consts::OS.into(),
         home: crate::state::home(),
         separator: std::path::MAIN_SEPARATOR.to_string(),
@@ -96,6 +109,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         running_overlay: cap.running_overlay,
         tiling_wm: crate::omarchy::is_tiling_wm(),
         macos_full_disk_access,
+        build_mismatch,
     }
 }
 
@@ -2253,14 +2267,18 @@ pub async fn preview_info(state: State<'_, AppState>, path: String) -> R<Preview
     .map_err(e)?
 }
 
-fn video_probe_guarded(path: &Path, cache: &Path) -> preview::video::VideoProbe {
+fn video_probe_guarded(
+    path: &Path,
+    cache: &Path,
+    cancel: &AtomicBool,
+) -> preview::video::VideoProbe {
     if gall_core::fs::gvfs::is_slow_or_gvfs_mount(path) {
         return preview::video::VideoProbe {
             platform: std::env::consts::OS.into(),
             ..Default::default()
         };
     }
-    preview::video::probe(path, cache)
+    preview::video::probe(path, cache, cancel)
 }
 
 fn excerpts_guarded(paths: &[String], lines: usize) -> Vec<Option<String>> {
@@ -2277,16 +2295,68 @@ fn excerpts_guarded(paths: &[String], lines: usize) -> Vec<Option<String>> {
         .collect()
 }
 
+/// Running media probes by (window, ticket): every window numbers its own tickets.
+static PROBE_JOBS: std::sync::LazyLock<ProbeJobs> = std::sync::LazyLock::new(Default::default);
+
+#[derive(Default)]
+struct ProbeJobs(std::sync::Mutex<ProbeJobList>);
+
+#[derive(Default)]
+struct ProbeJobList {
+    running: Vec<((String, u64), Arc<AtomicBool>)>,
+    /// The latest cancelled probes, for calls that start after their cancel.
+    cancelled: std::collections::VecDeque<(String, u64)>,
+}
+
+impl ProbeJobs {
+    /// The cancel flag of a starting probe, already set when its cancel came first.
+    fn start(&self, id: (String, u64)) -> Arc<AtomicBool> {
+        let mut jobs = self.0.lock().unwrap();
+        let cancel = Arc::new(AtomicBool::new(jobs.cancelled.contains(&id)));
+        jobs.running.push((id, cancel.clone()));
+        cancel
+    }
+
+    fn finish(&self, id: &(String, u64)) {
+        self.0.lock().unwrap().running.retain(|(i, _)| i != id);
+    }
+
+    fn cancel(&self, id: (String, u64)) {
+        let mut jobs = self.0.lock().unwrap();
+        for (_, flag) in jobs.running.iter().filter(|(i, _)| *i == id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if jobs.cancelled.len() >= 64 {
+            jobs.cancelled.pop_front();
+        }
+        jobs.cancelled.push_back(id);
+    }
+}
+
 /// Codec and a still frame for a video the built-in player could not play (needs FFmpeg).
+/// [`video_probe_cancel`] with the same `ticket` kills the running tool.
 #[tauri::command]
 pub async fn video_probe(
+    window: tauri::Window,
     state: State<'_, AppState>,
     path: String,
+    ticket: u64,
 ) -> R<preview::video::VideoProbe> {
     let cache = state.dirs.data.join("cache").join("posters");
-    tauri::async_runtime::spawn_blocking(move || video_probe_guarded(Path::new(&path), &cache))
-        .await
-        .map_err(e)
+    let id = (window.label().to_string(), ticket);
+    let cancel = PROBE_JOBS.start(id.clone());
+    let probe = tauri::async_runtime::spawn_blocking(move || {
+        video_probe_guarded(Path::new(&path), &cache, &cancel)
+    })
+    .await
+    .map_err(e);
+    PROBE_JOBS.finish(&id);
+    probe
+}
+
+#[tauri::command]
+pub fn video_probe_cancel(window: tauri::Window, ticket: u64) {
+    PROBE_JOBS.cancel((window.label().to_string(), ticket));
 }
 
 #[tauri::command]
@@ -2970,6 +3040,15 @@ pub async fn trash_list() -> R<Vec<gall_core::fs::trashbin::TrashEntry>> {
     tauri::async_runtime::spawn_blocking(gall_core::fs::trashbin::list)
         .await
         .map_err(e)?
+        .map_err(e)
+}
+
+/// The trash items on local drives, to show while [`trash_list`] waits for the other mounts;
+/// null when there is nothing to wait for.
+#[tauri::command]
+pub async fn trash_list_local() -> R<Option<Vec<gall_core::fs::trashbin::TrashEntry>>> {
+    tauri::async_runtime::spawn_blocking(gall_core::fs::trashbin::list_local)
+        .await
         .map_err(e)
 }
 
@@ -5879,6 +5958,23 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn media_probe_cancel_reaches_one_window_and_may_arrive_first() {
+        let jobs = super::ProbeJobs::default();
+        let main = ("main".to_string(), 1);
+        let preview = ("preview".to_string(), 1);
+        let first = jobs.start(main.clone());
+        let other = jobs.start(preview);
+        jobs.cancel(main.clone());
+        assert!(first.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!other.load(std::sync::atomic::Ordering::Relaxed));
+        jobs.finish(&main);
+        jobs.cancel(("main".to_string(), 2));
+        assert!(jobs
+            .start(("main".to_string(), 2))
+            .load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
     fn gvfs_slow_mount_guards_skip_probes_and_excerpts() {
         use super::{excerpts_guarded, video_probe_guarded};
         use std::path::Path;
@@ -5886,7 +5982,7 @@ mod tests {
         let gvfs_file = Path::new("/run/user/1000/gvfs/smb-share:server=nas,share=media/video.mp4");
         assert!(gall_core::fs::gvfs::is_slow_or_gvfs_mount(gvfs_file));
 
-        let probe = video_probe_guarded(gvfs_file, Path::new("/tmp"));
+        let probe = video_probe_guarded(gvfs_file, Path::new("/tmp"), &Default::default());
         assert!(!probe.ffmpeg);
         assert!(probe.codec.is_none());
 
@@ -7336,6 +7432,40 @@ pub fn git_network_cancel(id: String) {
     {
         cancel.store(true, Ordering::Relaxed);
     }
+}
+
+/// Background fetch of the Git workspace: looks for new commits on the remotes and downloads
+/// them without moving any reference (`gitautofetch`). Cancel with `git_network_cancel(id)`.
+#[tauri::command]
+pub async fn git_auto_fetch(
+    path: PathBuf,
+    id: String,
+    force: bool,
+) -> R<gall_core::fs::gitautofetch::Incoming> {
+    let (registration, cancel) = JobGuard::register(&id, "Remote operation ID is already active")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let registration = registration;
+        registration.started();
+        gall_core::fs::gitautofetch::fetch(&path, force, &cancel)
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
+}
+
+/// Moves the remote-tracking references downloaded by `git_auto_fetch`, all or none.
+#[tauri::command]
+pub async fn git_auto_fetch_apply(
+    path: PathBuf,
+    updates: Vec<gall_core::fs::gitautofetch::RefUpdate>,
+) -> R<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _gate = mutation_guard();
+        gall_core::fs::gitautofetch::apply(&path, &updates)
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
 }
 
 #[tauri::command]

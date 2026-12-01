@@ -1,11 +1,12 @@
-//! Search through the whole history: one cancellable `git log` whose matches are passed on as
-//! they are found. Read-only.
+//! Search through the whole history: a cancellable `git log` whose matches are passed on as
+//! they are found (with a path, [`walk`] may hand it over to a faster one). Read-only.
 use super::gitgraph::root;
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -49,10 +50,15 @@ fn checked(text: &str) -> Result<&str> {
     Ok(text)
 }
 
+/// The path text as Git writes paths.
+fn path_text(text: &str) -> String {
+    text.replace('\\', "/").trim_matches('/').to_owned()
+}
+
 /// Pathspecs for "the path contains this": files, and everything in folders, that do.
 fn path_specs(text: &str) -> [String; 2] {
     let mut literal = String::new();
-    for c in text.replace('\\', "/").trim_matches('/').chars() {
+    for c in path_text(text).chars() {
         if matches!(c, '*' | '?' | '[' | ']') {
             literal.push('\\');
         }
@@ -112,6 +118,14 @@ fn log_args(
     stash: bool,
 ) -> Result<Vec<String>> {
     let mut args = base_args(query)?;
+    args.extend(walk_revisions(reflog, reference, stash)?);
+    args.extend(path_args(query)?);
+    Ok(args)
+}
+
+/// Where the walk of [`log_args`] starts.
+fn walk_revisions(reflog: bool, reference: Option<&str>, stash: bool) -> Result<Vec<String>> {
+    let mut args = Vec::new();
     match reference.filter(|name| !name.is_empty()) {
         // A full name only, so that a search cannot pass an option or a range.
         Some(name) if name.starts_with("refs/") && !name.contains("..") => args.push(name.into()),
@@ -132,7 +146,6 @@ fn log_args(
             ]);
         }
     }
-    args.extend(path_args(query)?);
     Ok(args)
 }
 
@@ -146,11 +159,163 @@ fn stash_args(query: &CommitQuery, ids: impl Iterator<Item = String>) -> Result<
     Ok(args)
 }
 
+/// The most files, and bytes of their names, that a search names one by one.
+const MAX_NAMED: usize = 32;
+const MAX_NAMED_BYTES: usize = 8000;
+
+/// Every path in the history of `revisions` that the path filter `text` (see [`path_specs`])
+/// matches, if there are few of them: those that contain it, ignoring ASCII case as Git's
+/// `icase` does. A commit's tree holds only paths that some commit added, compared with
+/// its first parent. `None` when there are too many, a name cannot be passed back as it
+/// is, Git fails or `cancelled` says so.
+fn named_paths(
+    root: &Path,
+    revisions: &[String],
+    text: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Vec<String>> {
+    let needle = path_text(text).to_ascii_lowercase().into_bytes();
+    if needle.is_empty() {
+        return None;
+    }
+    let mut args: Vec<String> = [
+        "log",
+        "--format=",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--diff-filter=A",
+        "--root",
+        "--diff-merges=first-parent",
+        "--ignore-submodules=none",
+        "--no-color",
+        "--no-show-signature",
+    ]
+    .map(String::from)
+    .to_vec();
+    args.extend_from_slice(revisions);
+    args.push("--".into());
+    let mut named = std::collections::BTreeSet::new();
+    let mut bytes = 0;
+    let done = stream_records(root, &args, b'\0', cancelled, |records| {
+        for name in records.split(|byte| *byte == 0) {
+            if !name
+                .to_ascii_lowercase()
+                .windows(needle.len())
+                .any(|part| part == needle)
+            {
+                continue;
+            }
+            let Ok(name) = std::str::from_utf8(name) else {
+                return false;
+            };
+            // Git for macOS may compose the characters of an argument.
+            if cfg!(target_os = "macos") && !name.is_ascii() {
+                return false;
+            }
+            if named.insert(name.to_owned()) {
+                bytes += name.len() + 1;
+                if named.len() > MAX_NAMED || bytes > MAX_NAMED_BYTES {
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    matches!(done, Ok(true)).then(|| named.into_iter().collect())
+}
+
+/// The walk of a search: `args` from [`log_args`], whose lines go to `lines` once each.
+///
+/// With a path Git checks the pattern against every entry of every tree it compares, which
+/// takes most of the time of the walk (20 000 commits: 2.6 s). So while that walk runs,
+/// [`named_paths`] collects the files the pattern can match (0.8 s). If they are few, the
+/// walk starts again with those names, which Git looks up directly (and with the
+/// changed-path filters of the commit-graph). It walks the same commits in the same way,
+/// so it finds the same ones in the same order; those already passed on are left out.
+fn walk(
+    root: &Path,
+    args: &[String],
+    path: &str,
+    revisions: &[String],
+    cancelled: &dyn Fn() -> bool,
+    mut lines: impl FnMut(&[&str]) -> bool,
+) -> Result<()> {
+    let mut passed = std::collections::HashSet::new();
+    let mut pass = |bytes: Vec<u8>| {
+        let text = String::from_utf8_lossy(&bytes);
+        let new: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.is_empty())
+            .filter(|line| passed.insert(line.split('\0').next().unwrap_or("").to_owned()))
+            .collect();
+        lines(&new)
+    };
+    if path_text(path).is_empty() {
+        stream(root, args, cancelled, pass)?;
+        return Ok(());
+    }
+    let over = AtomicBool::new(false);
+    let named = std::cell::RefCell::new(None);
+    std::thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        let over = &over;
+        scope.spawn(move || {
+            let found = named_paths(root, revisions, path, &|| over.load(Ordering::Relaxed));
+            let _ = send.send(found);
+        });
+        let hand_over = || {
+            if let Ok(Some(found)) = receive.try_recv() {
+                *named.borrow_mut() = Some(found);
+            }
+            named.borrow().is_some() || cancelled()
+        };
+        let walked = stream(root, args, &hand_over, &mut pass);
+        over.store(true, Ordering::Relaxed);
+        walked
+    })?;
+    // Handed over: no file at all means no commit either, and no walk without a path.
+    match named.into_inner() {
+        Some(named) if !named.is_empty() && !cancelled() => {
+            stream(root, &named_args(args, named), cancelled, pass)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `args` with the files `named` in place of the patterns after `--`.
+fn named_args(args: &[String], named: Vec<String>) -> Vec<String> {
+    let paths = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    // With one path `log.follow` would follow renames.
+    let mut out = ["--literal-pathspecs", "-c", "log.follow=false"]
+        .map(String::from)
+        .to_vec();
+    out.extend_from_slice(&args[..paths]);
+    out.push("--".into());
+    out.extend(named);
+    out
+}
+
 /// Runs Git and passes complete lines on. Ends early when `cancelled` says so or `hit` returns
 /// false (enough matches).
 pub(super) fn stream(
     root: &Path,
     args: &[String],
+    cancelled: &dyn Fn() -> bool,
+    hit: impl FnMut(Vec<u8>) -> bool,
+) -> Result<bool> {
+    stream_records(root, args, b'\n', cancelled, hit)
+}
+
+/// [`stream`] for output whose records end with `end`.
+fn stream_records(
+    root: &Path,
+    args: &[String],
+    end: u8,
     cancelled: &dyn Fn() -> bool,
     mut hit: impl FnMut(Vec<u8>) -> bool,
 ) -> Result<bool> {
@@ -194,10 +359,10 @@ pub(super) fn stream(
         match receive.recv_timeout(Duration::from_millis(20)) {
             Ok(chunk) => {
                 rest.extend(chunk);
-                let Some(end) = rest.iter().rposition(|b| *b == b'\n') else {
+                let Some(last) = rest.iter().rposition(|b| *b == end) else {
                     continue;
                 };
-                let tail = rest.split_off(end + 1);
+                let tail = rest.split_off(last + 1);
                 if !hit(std::mem::replace(&mut rest, tail)) {
                     stopped = true;
                     break;
@@ -282,11 +447,12 @@ pub fn search(
         .flat_map(|row| std::iter::once(row.id.clone()).chain(row.helpers.iter().cloned()))
         .collect();
     let args = log_args(query, reflog, reference, !stack.is_empty())?;
-    stream(&root, &args, cancelled, |bytes| {
+    let revisions = walk_revisions(reflog, reference, !stack.is_empty())?;
+    walk(&root, &args, &query.path, &revisions, cancelled, |walked| {
         let mut lines = String::new();
-        for line in String::from_utf8_lossy(&bytes).lines() {
+        for line in walked {
             // Found by its hash already.
-            if line.is_empty() || (!by_hash.is_empty() && line.starts_with(&by_hash)) {
+            if !by_hash.is_empty() && line.starts_with(&by_hash) {
                 continue;
             }
             // Reflog mode walks the stash commits too; they come back below as rows.
@@ -404,6 +570,234 @@ mod tests {
         );
         git(p, &["switch", "-q", "main"]).unwrap();
         d
+    }
+
+    /// A history in which the way Git simplifies it for a path matters: sides thrown away
+    /// by a merge, a file only a merge adds, a path that is a file and later a folder,
+    /// renames, a submodule entry, removed branches that only the reflog knows.
+    fn tangled() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let run = |args: &[&str]| git(p, args).unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "Test User"),
+            ("user.email", "test@example.com"),
+            ("core.autocrlf", "false"),
+            // Follows renames when one path is given, unless the search says no.
+            ("log.follow", "true"),
+        ] {
+            run(&["config", key, value]);
+        }
+        let write = |file: &str, text: &str| {
+            let file = p.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let commit = |message: &str| {
+            run(&["add", "--all"]);
+            run(&["commit", "-qm", message, "--allow-empty"]);
+        };
+        write("src/Target.rs", "one\n");
+        write("other.txt", "one\n");
+        write("thing", "a file\n");
+        write("Čas.txt", "one\n");
+        commit("start");
+        run(&["switch", "-qc", "dropped"]);
+        write("src/Target.rs", "dropped side\n");
+        write("only-on-side/side-note", "x\n");
+        commit("on a side that a merge throws away");
+        run(&["switch", "-q", "main"]);
+        write("other.txt", "two\n");
+        commit("unrelated");
+        run(&["merge", "-q", "-s", "ours", "-m", "keep ours", "dropped"]);
+        run(&["switch", "-qc", "taken"]);
+        write("src/Target.rs", "taken side\n");
+        commit("on a side that is merged");
+        run(&["switch", "-q", "main"]);
+        write("other.txt", "three\n");
+        commit("unrelated again");
+        run(&["merge", "-q", "--no-ff", "-m", "ordinary merge", "taken"]);
+        run(&["switch", "-qc", "evil"]);
+        write("other.txt", "evil side\n");
+        commit("side of the evil merge");
+        run(&["switch", "-q", "main"]);
+        run(&["merge", "-q", "--no-ff", "--no-commit", "evil"]);
+        write("added-by-merge.cfg", "only in the merge\n");
+        commit("evil merge");
+        write("added-by-merge.cfg", "changed\n");
+        commit("change after the merge");
+        run(&["mv", "src/Target.rs", "src/renamed.rs"]);
+        commit("rename");
+        std::fs::remove_file(p.join("thing")).unwrap();
+        write("thing/inside", "now a folder\n");
+        commit("a file becomes a folder");
+        // Windows refuses `*` in a file name.
+        let odd = if cfg!(windows) {
+            "čas [1].txt"
+        } else {
+            "čas [1]*.txt"
+        };
+        run(&["mv", "Čas.txt", odd]);
+        commit("odd names");
+        let head = run(&["rev-parse", "HEAD"]);
+        let module = format!("160000,{},vendor/module", head.trim());
+        run(&["update-index", "--add", "--cacheinfo", &module]);
+        run(&["commit", "-qm", "a submodule entry"]);
+        run(&["switch", "-qc", "gone"]);
+        write("forgotten/Target.old", "x\n");
+        commit("only the reflog keeps this");
+        run(&["switch", "-q", "main"]);
+        run(&["branch", "-qD", "gone"]);
+        write("other.txt", "stashed\n");
+        run(&["stash", "push", "-q"]);
+        run(&["commit-graph", "write", "--reachable", "--changed-paths"]);
+        d
+    }
+
+    /// The walk that names the files finds what the walk with the patterns finds, in the
+    /// same order.
+    #[test]
+    fn the_walk_by_names_finds_what_the_walk_by_pattern_finds() {
+        let d = tangled();
+        let root = d.path();
+        let never = || false;
+        let output = |args: &[String]| {
+            let mut all = Vec::new();
+            assert!(stream(root, args, &never, |bytes| {
+                all.extend(bytes);
+                true
+            })
+            .unwrap());
+            String::from_utf8(all).unwrap()
+        };
+        let texts = [
+            "target",
+            "TARGET.RS",
+            "src/tar",
+            "c/ren",
+            "/src/",
+            "src\\Target",
+            "side-note",
+            "only-on",
+            "merge",
+            "added-by",
+            "thing",
+            "thing/in",
+            "inside",
+            "other",
+            "module",
+            "vendor",
+            "čas",
+            "Čas",
+            "as [1]*",
+            "[1]",
+            "*",
+            ".",
+            "nowhere",
+        ];
+        // Whether a file name anywhere in the history that `text` matches (as `named_paths`
+        // matches) is not ASCII.
+        let names = git(
+            root,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "log",
+                "--all",
+                "--format=",
+                "--name-only",
+                "-z",
+            ],
+        )
+        .unwrap();
+        let matches_non_ascii = |text: &str| {
+            let needle = path_text(text).to_ascii_lowercase();
+            names
+                .split('\0')
+                .any(|name| !name.is_ascii() && name.to_ascii_lowercase().contains(needle.as_str()))
+        };
+        let mut compared = 0;
+        for (reflog, reference) in [
+            (false, None),
+            (true, None),
+            (false, Some("refs/heads/main")),
+            (false, Some("refs/heads/taken")),
+        ] {
+            for text in texts {
+                for author in ["", "test"] {
+                    let query = CommitQuery {
+                        path: text.into(),
+                        author: author.into(),
+                        ..Default::default()
+                    };
+                    let args = log_args(&query, reflog, reference, true).unwrap();
+                    let revisions = walk_revisions(reflog, reference, true).unwrap();
+                    let named = named_paths(root, &revisions, text, &never);
+                    // On macOS a non-ASCII name is never passed back (Git there may compose
+                    // the characters of an argument), so the walk by pattern stays.
+                    if cfg!(target_os = "macos") && named.is_none() && matches_non_ascii(text) {
+                        continue;
+                    }
+                    let named = named.unwrap_or_else(|| panic!("{text}: few files"));
+                    let expected = output(&args);
+                    let got = if named.is_empty() {
+                        String::new()
+                    } else {
+                        compared += 1;
+                        output(&named_args(&args, named))
+                    };
+                    assert_eq!(got, expected, "{text} {reflog} {reference:?}");
+                }
+            }
+        }
+        assert!(compared > 100, "{compared}");
+        // A name that is not ASCII is found either way, also where it is left to the pattern.
+        // Case is ignored only for ASCII letters, as Git does: `Čas.txt` was added in one
+        // commit and renamed to `čas [1]….txt` in another.
+        for (text, found) in [("Čas", 2), ("čas", 1), ("as [1]", 1)] {
+            let query = CommitQuery {
+                path: text.into(),
+                ..Default::default()
+            };
+            assert_eq!(ids(root, query).len(), found, "{text}");
+        }
+        // Where it counts, the simplification really left commits out.
+        let query = CommitQuery {
+            path: "side-note".into(),
+            ..Default::default()
+        };
+        assert_eq!(ids(root, query).len(), 1);
+    }
+
+    #[test]
+    fn too_many_files_leave_the_search_to_the_pattern() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        git(p, &["init", "-q", "-b", "main"]).unwrap();
+        for i in 0..=MAX_NAMED {
+            std::fs::write(p.join(format!("many-{i}")), "x").unwrap();
+        }
+        git(p, &["add", "--all"]).unwrap();
+        let commit = [
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@x",
+            "commit",
+            "-qm",
+            "many",
+        ];
+        git(p, &commit).unwrap();
+        let revisions = ["--all".to_owned()];
+        assert_eq!(named_paths(p, &revisions, "many", &|| false), None);
+        let one = named_paths(p, &revisions, "many-7", &|| false);
+        assert_eq!(one, Some(vec!["many-7".to_owned()]));
+        let query = CommitQuery {
+            path: "many".into(),
+            ..Default::default()
+        };
+        assert_eq!(ids(p, query).len(), 1);
     }
 
     fn ids(path: &Path, query: CommitQuery) -> Vec<String> {

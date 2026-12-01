@@ -70,13 +70,14 @@ pub(super) fn git_dir(root: &Path) -> Option<PathBuf> {
 }
 
 /// Files and folders Git keeps in the per-worktree Git directory while an operation runs.
-const PER_WORKTREE: [&str; 9] = [
+const PER_WORKTREE: [&str; 10] = [
     "MERGE_HEAD",
     "MERGE_MSG",
     "CHERRY_PICK_HEAD",
     "REVERT_HEAD",
     "REBASE_HEAD",
     "BISECT_START",
+    "BISECT_HEAD",
     "rebase-merge",
     "rebase-apply",
     "sequencer",
@@ -697,7 +698,19 @@ pub(super) type Filters = Arc<Vec<(String, String)>>;
 /// included files and the system configuration are not among them.
 const FILTERS_FOR: Duration = Duration::from_secs(10);
 
-type FilterCache = HashMap<PathBuf, (Fingerprint, Instant, Filters)>;
+/// What one `config` query tells.
+#[derive(Clone)]
+struct Checkout {
+    filters: Filters,
+    /// Whether `checkout.workers` is set (Gall then leaves it alone).
+    workers: bool,
+    /// Whether Git escapes non-ASCII bytes in printed paths (`core.quotePath`).
+    quote: bool,
+    /// Whether `protocol.file.allow` is `always`.
+    file_protocol: bool,
+}
+
+type FilterCache = HashMap<PathBuf, (Fingerprint, Instant, Checkout)>;
 static FILTERS: Mutex<Option<FilterCache>> = Mutex::new(None);
 
 /// The content filters in the effective configuration of the repository at `root`. Git is
@@ -709,11 +722,33 @@ static FILTERS: Mutex<Option<FilterCache>> = Mutex::new(None);
 /// repository's configuration and reports no filters; keeping that answer would let the
 /// filters run in the first status after the repository is trusted.
 pub(super) fn filters(root: &Path) -> Filters {
+    checkout_settings(root).filters
+}
+
+/// Whether the effective configuration of the repository at `root` sets
+/// `checkout.workers`; asked and kept together with [`filters`].
+pub(super) fn sets_checkout_workers(root: &Path) -> bool {
+    checkout_settings(root).workers
+}
+
+/// Whether Git escapes non-ASCII bytes in printed paths (`core.quotePath`, on by default);
+/// asked and kept together with [`filters`], which a view has usually just asked for.
+pub(super) fn quotes_non_ascii(root: &Path) -> bool {
+    checkout_settings(root).quote
+}
+
+/// Whether `protocol.file.allow` is `always` (what `git config --get` prints last); asked and
+/// kept together with [`filters`].
+pub(super) fn allows_file_protocol(root: &Path) -> bool {
+    checkout_settings(root).file_protocol
+}
+
+fn checkout_settings(root: &Path) -> Checkout {
     let print = config_fingerprint(root);
     if let Ok(cache) = FILTERS.lock() {
-        if let Some((known, at, filters)) = cache.as_ref().and_then(|c| c.get(root)) {
+        if let Some((known, at, found)) = cache.as_ref().and_then(|c| c.get(root)) {
             if *known == print && at.elapsed() < FILTERS_FOR {
-                return filters.clone();
+                return found.clone();
             }
         }
     }
@@ -724,20 +759,79 @@ pub(super) fn filters(root: &Path) -> Filters {
             "config",
             "-z",
             "--get-regexp",
-            r"^filter\..*\.(clean|smudge|process)$",
+            r"^(filter\..*\.(clean|smudge|process)|checkout\.workers|core\.quotepath|protocol\.file\.allow)$",
         ],
     );
-    let filters: Filters = Arc::new(parse_filters(&out.unwrap_or_default()));
+    let found = parse_checkout_settings(&out.unwrap_or_default());
     if super::gitstatus::accepted(root) {
         if let Ok(mut cache) = FILTERS.lock() {
             let cache = cache.get_or_insert_with(HashMap::new);
             if cache.len() >= CAPACITY {
                 cache.clear();
             }
-            cache.insert(root.to_path_buf(), (print, asked, filters.clone()));
+            cache.insert(root.to_path_buf(), (print, asked, found.clone()));
         }
     }
-    filters
+    found
+}
+
+/// The settings of one `config` query. Of `core.quotePath` and `protocol.file.allow` the last
+/// one counts, as `git config --get` prints it; a missing or invalid `core.quotePath` escapes,
+/// as when Git's own boolean lookup fails.
+fn parse_checkout_settings(out: &str) -> Checkout {
+    let last = |name: &str| {
+        out.split('\0')
+            .filter_map(|record| {
+                let (key, value) = match record.split_once('\n') {
+                    Some((key, value)) => (key, Some(value)),
+                    None => (record, None),
+                };
+                (key == name).then_some(value)
+            })
+            .next_back()
+    };
+    let quote = last("core.quotepath").is_none_or(|value| git_bool(value).unwrap_or(true));
+    let file_protocol = last("protocol.file.allow").flatten().map(str::trim) == Some("always");
+    let (workers, filters): (Vec<_>, Vec<_>) = parse_filters(out)
+        .into_iter()
+        .filter(|(key, _)| key.starts_with("filter.") || key == "checkout.workers")
+        .partition(|(key, _)| key == "checkout.workers");
+    Checkout {
+        filters: Arc::new(filters),
+        workers: !workers.is_empty(),
+        quote,
+        file_protocol,
+    }
+}
+
+/// A boolean configuration value as Git reads it: a key without `=` is true; empty, `false`,
+/// `no`, `off` and zero are false; `true`, `yes`, `on` and other numbers (with an optional
+/// `k`, `m` or `g`) are true. Anything else is not a boolean.
+fn git_bool(value: Option<&str>) -> Option<bool> {
+    let Some(value) = value else {
+        return Some(true);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "" | "false" | "no" | "off" => return Some(false),
+        "true" | "yes" | "on" => return Some(true),
+        _ => {}
+    }
+    let number = value.trim_start();
+    let number = number
+        .strip_suffix(['k', 'K', 'm', 'M', 'g', 'G'])
+        .unwrap_or(number);
+    let number = number.strip_prefix(['+', '-']).unwrap_or(number);
+    let parsed = if let Some(hex) = number
+        .strip_prefix("0x")
+        .or_else(|| number.strip_prefix("0X"))
+    {
+        u128::from_str_radix(hex, 16)
+    } else if number.len() > 1 && number.starts_with('0') {
+        u128::from_str_radix(&number[1..], 8)
+    } else {
+        number.parse::<u128>()
+    };
+    parsed.ok().map(|n| n != 0)
 }
 
 /// `git config -z --get-regexp` output: `key\nvalue\0` per setting.
@@ -754,6 +848,47 @@ fn parse_filters(out: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checkout_workers_setting_is_not_taken_for_a_filter() {
+        let Checkout {
+            filters, workers, ..
+        } = parse_checkout_settings("checkout.workers\n1\0filter.x.smudge\ncat\0");
+        assert!(workers);
+        assert_eq!(
+            *filters,
+            vec![("filter.x.smudge".to_owned(), "cat".to_owned())]
+        );
+        let found = parse_checkout_settings("");
+        assert!(found.filters.is_empty() && !found.workers && found.quote && !found.file_protocol);
+    }
+
+    #[test]
+    fn quote_path_is_read_as_git_reads_a_boolean() {
+        let quote = |out: &str| parse_checkout_settings(out).quote;
+        for off in ["false", "No", "OFF", "0", "00", "0x0", "0k", ""] {
+            assert!(!quote(&format!("core.quotepath\n{off}\0")), "{off:?}");
+        }
+        for on in ["true", "yes", "on", "1", "2k", "nonsense", " false"] {
+            assert!(quote(&format!("core.quotepath\n{on}\0")), "{on:?}");
+        }
+        // A key without a value is true; the last setting counts and is not a filter.
+        assert!(quote("core.quotepath\n0\0core.quotepath\0"));
+        let found = parse_checkout_settings("core.quotepath\ntrue\0core.quotepath\noff\0");
+        assert!(found.filters.is_empty() && !found.quote);
+    }
+
+    #[test]
+    fn the_last_file_protocol_setting_counts() {
+        let allows = |out: &str| parse_checkout_settings(out).file_protocol;
+        assert!(allows("protocol.file.allow\nalways\0"));
+        assert!(!allows(
+            "protocol.file.allow\nalways\0protocol.file.allow\nuser\0"
+        ));
+        assert!(!allows("protocol.file.allow\0"));
+        let found = parse_checkout_settings("protocol.file.allow\nalways\0filter.x.clean\ncat\0");
+        assert_eq!(found.filters.len(), 1);
+    }
 
     #[test]
     fn filter_records_are_split_into_key_and_value() {

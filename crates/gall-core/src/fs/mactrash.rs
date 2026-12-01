@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Item {
     pub original: PathBuf,
     pub trashed: PathBuf,
@@ -102,8 +102,35 @@ pub fn trash_folder_accessible() -> bool {
         .is_some_and(|p| std::fs::read_dir(p).is_ok())
 }
 
+/// The index is written at most this often while many items are trashed (and always once
+/// they are all done or one fails): it used to be written again after every item, so
+/// trashing N items with a long index wrote N times the whole index.
+const SAVE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Moves the items to the Trash and records where each one went.
 pub fn trash(paths: &[PathBuf]) -> Result<()> {
+    let mut unsaved = false;
+    let mut saved_at = std::time::Instant::now();
+    let result = trash_each(paths, |item| {
+        let mut g = lock();
+        g.items.retain(|i| i.trashed != item.trashed);
+        g.items.push(item);
+        unsaved = true;
+        if saved_at.elapsed() >= SAVE_EVERY {
+            save(&g);
+            unsaved = false;
+            saved_at = std::time::Instant::now();
+        }
+    });
+    if unsaved {
+        save(&lock());
+    }
+    result
+}
+
+/// Trashes `paths` one after another, handing each item that went to a known place to
+/// `record`; stops at the first that cannot be trashed.
+fn trash_each(paths: &[PathBuf], mut record: impl FnMut(Item)) -> Result<()> {
     let mgr = NSFileManager::defaultManager();
     for p in paths {
         let Some(s) = p.to_str() else {
@@ -137,14 +164,11 @@ pub fn trash(paths: &[PathBuf]) -> Result<()> {
             );
         }
         if let Some(trashed) = trashed {
-            let mut g = lock();
-            g.items.retain(|i| i.trashed != trashed);
-            g.items.push(Item {
+            record(Item {
                 original: p.clone(),
                 trashed,
                 time_ms: now_ms(),
             });
-            save(&g);
         }
     }
     Ok(())
@@ -164,9 +188,16 @@ pub fn items() -> Vec<Item> {
     g.items.clone()
 }
 
+/// Drops `items` from the index, written once for all of them. An item restored or
+/// deleted before an interruption that kept this from running is dropped by [`items`]
+/// all the same, since its place in the Trash is empty.
 fn forget(items: &[Item]) {
+    if items.is_empty() {
+        return;
+    }
+    let gone: std::collections::HashSet<&Item> = items.iter().collect();
     let mut g = lock();
-    g.items.retain(|i| !items.contains(i));
+    g.items.retain(|i| !gone.contains(i));
     save(&g);
 }
 
@@ -174,6 +205,7 @@ fn forget(items: &[Item]) {
 /// place is taken stays in the Trash and is named in the error.
 pub fn restore(items: Vec<Item>) -> Result<()> {
     let mut first_err = None;
+    let mut done = Vec::new();
     for it in items {
         let r = (|| {
             if exists(&it.original) {
@@ -197,18 +229,20 @@ pub fn restore(items: Vec<Item>) -> Result<()> {
                 .map_err(|e| CoreError::Trash(format!("{}: {e}", it.original.display())))
         })();
         match r {
-            Ok(()) => forget(std::slice::from_ref(&it)),
+            Ok(()) => done.push(it),
             Err(e) => {
                 first_err.get_or_insert(e);
             }
         }
     }
+    forget(&done);
     first_err.map_or(Ok(()), Err)
 }
 
 /// Deletes the items for good.
 pub fn purge(items: &[Item]) -> Result<()> {
     let mut first_err = None;
+    let mut done = Vec::new();
     for it in items {
         let r = match std::fs::symlink_metadata(&it.trashed) {
             Ok(m) if m.is_dir() => std::fs::remove_dir_all(&it.trashed),
@@ -216,12 +250,13 @@ pub fn purge(items: &[Item]) -> Result<()> {
             Err(_) => Ok(()),
         };
         match r {
-            Ok(()) => forget(std::slice::from_ref(it)),
+            Ok(()) => done.push(it.clone()),
             Err(e) => {
                 first_err.get_or_insert(CoreError::Trash(format!("{}: {e}", it.trashed.display())));
             }
         }
     }
+    forget(&done);
     first_err.map_or(Ok(()), Err)
 }
 

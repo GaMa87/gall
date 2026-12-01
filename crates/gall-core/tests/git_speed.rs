@@ -648,8 +648,9 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
         // The Git workspace. The budgets of the graph, history, search and line-selection views include one process more
         // than before WN-100: the fixture has stashes, and the rows of all of them are read by a single `git stash show`
         // (found once by a repository-wide search; none runs when there is no stash). In WSL, where Git's files are not
-        // read, that same process also tells the stack. Measured on Linux 2026-11-25:
-        // graph 8, history query 6, search by author or message 2, search by file 3, stage 8, discard 10, submodule graph 8,
+        // read, that same process also tells the stack. Measured on Linux 2026-11-25
+        // (search by file on 2026-11-30):
+        // graph 8, history query 6, search by author or message 2, search by file 5, stage 8, discard 10, submodule graph 8,
         // linked worktree graph 9.
         (
             "repository snapshot",
@@ -658,22 +659,22 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
         ),
         (
             "graph view, 200 commits",
-            n(8, 18, 1),
+            n(7, 17, 1),
             view!(gitrepository::graph_view(root, false, false, 200, None).is_ok()),
         ),
         (
             "graph view, 2000 commits",
-            n(8, 18, 1),
+            n(7, 17, 1),
             view!(gitrepository::graph_view(root, false, false, 2000, None).is_ok()),
         ),
         (
             "graph view with the reflog",
-            n(8, 18, 1),
+            n(7, 17, 1),
             view!(gitrepository::graph_view(root, false, true, 200, None).is_ok()),
         ),
         (
             "history query",
-            n(6, 7, 1),
+            n(5, 6, 1),
             view!(gitgraph::query_history(root, false, false, 200, None).is_ok()),
         ),
         (
@@ -732,7 +733,9 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
         ),
         (
             "search: file in the whole history",
-            3,
+            // The walk by pattern, the walk that collects the file names and, with them,
+            // the walk that takes over.
+            5,
             search(gitsearch::CommitQuery {
                 path: "file000001".into(),
                 ..Default::default()
@@ -825,13 +828,45 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
         // Line selections: every changed line of the edited file staged, or discarded (the file is put back afterwards).
         (
             "stage selected lines",
-            n(8, 12, 1),
+            n(5, 9, 1),
             Box::new(move || selection_action(root, edited, false)),
         ),
         (
             "discard selected lines",
             n(10, 14, 1),
             Box::new(move || selection_action(root, edited, true)),
+        ),
+        // Whole-file actions that change something a later view would see: each is put back.
+        (
+            "discard a file",
+            n(9, 15, 1),
+            Box::new(move || {
+                restoring(&root.join(edited), || {
+                    index_action(root, gitworktree::IndexAction::Discard, edited)
+                })
+            }),
+        ),
+        (
+            "exclude an untracked file",
+            n(4, 8, 1),
+            Box::new(move || {
+                restoring(&root.join(".git/info/exclude"), || {
+                    index_action(
+                        root,
+                        gitworktree::IndexAction::Exclude,
+                        "untracked/d1/n1.txt",
+                    )
+                })
+            }),
+        ),
+        (
+            "stage all changes",
+            n(4, 7, 1),
+            Box::new(move || {
+                restoring(&root.join(".git/index"), || {
+                    timed_index_action(root, gitworktree::IndexAction::StageAll, None)
+                })
+            }),
         ),
         // Submodules: a folder of them, and a large one opened as a repository.
         (
@@ -851,7 +886,7 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
         ),
         (
             "submodule: graph view",
-            n(8, 18, 1),
+            n(7, 17, 1),
             view!(
                 gitrepository::graph_view(&root.join("vendor/big"), false, false, 200, None)
                     .is_ok()
@@ -871,7 +906,7 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
         ("linked worktree: status badges", 1, status("../wt-feature")),
         (
             "linked worktree: graph view",
-            n(9, 19, 1),
+            n(8, 18, 1),
             view!(
                 gitrepository::graph_view(&root.join("../wt-feature"), false, false, 200, None)
                     .is_ok()
@@ -1024,13 +1059,14 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
         ),
         (
             "create a worktree in the preset folder",
-            // 4, and the background `ls-files` and `status` that settle the index of the new worktree.
-            6,
+            // 3. The `status` that settles the index of the new worktree starts a second later, after
+            // the measured part (on Windows after an `ls-files`); 2 are allowed for them.
+            5,
             Box::new(move || quick_worktree(place, true)),
         ),
         (
             "create a worktree with linked folders",
-            10,
+            9,
             Box::new(move || quick_worktree_with_links(place, true)),
         ),
         (
@@ -1180,6 +1216,19 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
                 network(&root.join("../wt-feature"), gitnetwork::NetworkAction::Push)
             }),
         ),
+        // Bisect in the second repository over its last eight commits; the bisect is reset
+        // afterwards, outside the measured time. Last, because each row takes longer than the
+        // configuration cache lasts, which would leave the next row to ask Git again.
+        (
+            "start a bisect",
+            n(14, 32, 1),
+            Box::new(move || bisect_action(place, false)),
+        ),
+        (
+            "mark a bisect step good",
+            n(14, 31, 1),
+            Box::new(move || bisect_action(place, true)),
+        ),
     ]
 }
 
@@ -1209,6 +1258,40 @@ fn in_worktree(place: &Place, request: impl FnOnce(String) -> gitrepository::Req
     let side = place.git("../plain", &["rev-parse", "speed/side"], &[], b"");
     let done = repository_action(&plain, request(side));
     place.git("../plain", &["reset", "-q", "--hard", &before], &[], b"");
+    done
+}
+
+/// Starts a bisect between `feature/b001~8` and `feature/b001` in the second repository, and
+/// with `step` marks the first test revision good; each with the token of a fresh advanced
+/// snapshot. Only the start, or the step, counts. The bisect is reset afterwards.
+fn bisect_action(place: &Place, step: bool) -> Sample {
+    let plain = place.dir.join("../plain");
+    let act = |request: gitadvanced::Request| {
+        let Ok(seen) = gitadvanced::snapshot(&plain, None) else {
+            return FAILED;
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        timed(|| {
+            gitadvanced::execute(&plain, request, &seen.token, &cancel, |_| {})
+                .inspect_err(|e| eprintln!("  refused in {}: {e}", plain.display()))
+                .is_ok()
+        })
+    };
+    let good = place.git("../plain", &["rev-parse", "feature/b001~8"], &[], b"");
+    let bad = place.git("../plain", &["rev-parse", "feature/b001"], &[], b"");
+    let started = act(gitadvanced::Request::BisectStart { good, bad });
+    let done = if step && started.ok {
+        act(gitadvanced::Request::BisectGood)
+    } else {
+        started
+    };
+    place.git("../plain", &["bisect", "reset"], &[], b"");
+    // As after a checkout: settle the files the bisect wrote so the next row's status does
+    // not hash them.
+    if place.wsl.is_none() {
+        gitadvanced::warm_racy_files(&plain);
+    }
+    place.git("../plain", &["update-index", "-q", "--refresh"], &[], b"");
     done
 }
 
@@ -1373,10 +1456,25 @@ fn quick_worktree_mode(place: &Place, measure_create: bool, links_enabled: bool)
 
 /// An index action with the token of a fresh look at the changes; only the action counts.
 fn index_action(root: &Path, action: gitworktree::IndexAction, file: &str) -> Sample {
+    timed_index_action(root, action, Some(file))
+}
+
+fn timed_index_action(root: &Path, action: gitworktree::IndexAction, file: Option<&str>) -> Sample {
     let Ok(seen) = gitworktree::workspace(root) else {
         return FAILED;
     };
-    timed(|| gitworktree::index_action(root, action, Some(file), "", &seen.token).is_ok())
+    timed(|| gitworktree::index_action(root, action, file, "", &seen.token).is_ok())
+}
+
+/// Runs `action` and puts the content of `file` back, so the views measured later see the
+/// same repository.
+fn restoring(file: &Path, action: impl FnOnce() -> Sample) -> Sample {
+    let Ok(before) = std::fs::read(file) else {
+        return FAILED;
+    };
+    let mut sample = action();
+    sample.ok &= std::fs::write(file, before).is_ok();
+    sample
 }
 
 /// Stages or discards every changed line of one file through the line-selection calls; only that call is timed.

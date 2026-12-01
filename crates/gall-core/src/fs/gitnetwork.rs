@@ -57,27 +57,37 @@ pub fn remote_tags(path: &Path, remote: &str, cancel: &AtomicBool) -> Result<Vec
         return Err(failure("Remote operation cancelled before starting."));
     }
     super::gitprogress::report_phase("Listing remote tags", Some(remote.to_owned()));
+    parse_remote_tags(&ls_remote(
+        &root,
+        &["ls-remote", "--tags", "--", remote],
+        cancel,
+    )?)
+}
+
+/// Runs `git ls-remote` with `args` without ever asking for credentials, bounded to 30
+/// seconds and cancellable, and returns its output (at most 8 MiB).
+pub(super) fn ls_remote(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>> {
     // Stopping wsl.exe does not stop Git and SSH inside the distribution, so there the
     // lookup runs as its own bounded process group that Gall can end (see `WslLookup`).
     #[cfg(windows)]
-    let wsl = super::gitexec::place(&root).map(|place| WslLookup::new(place.distro));
+    let wsl = super::gitexec::place(root).map(|place| WslLookup::new(place.distro));
     #[cfg(windows)]
     let mut command = match &wsl {
-        Some(lookup) => super::gitexec::wsl_command(&root, &lookup.prefix())
-            .ok_or_else(|| failure("Remote tag lookup is unavailable."))?,
-        None => super::gitexec::command(&root, super::gitstatus::program()),
+        Some(lookup) => super::gitexec::wsl_command(root, &lookup.prefix())
+            .ok_or_else(|| failure("Remote lookup is unavailable."))?,
+        None => super::gitexec::command(root, super::gitstatus::program()),
     };
     #[cfg(not(windows))]
-    let mut command = super::gitexec::command(&root, super::gitstatus::program());
+    let mut command = super::gitexec::command(root, super::gitstatus::program());
     command
         .args(["-c", "core.fsmonitor=false", "-c"])
         .arg(format!(
             "core.hooksPath={}",
-            super::gitexec::null_device(&root)
+            super::gitexec::null_device(root)
         ))
         .args(["-c", "protocol.ext.allow=never", "-C"])
-        .arg(super::gitexec::dir_arg(&root))
-        .args(["ls-remote", "--tags", "--", remote])
+        .arg(super::gitexec::dir_arg(root))
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -85,7 +95,7 @@ pub fn remote_tags(path: &Path, remote: &str, cancel: &AtomicBool) -> Result<Vec
         .env("GCM_INTERACTIVE", "never")
         .env(
             "GIT_ASKPASS",
-            if cfg!(windows) && super::gitexec::place(&root).is_none() {
+            if cfg!(windows) && super::gitexec::place(root).is_none() {
                 ""
             } else {
                 "/bin/false"
@@ -143,7 +153,7 @@ pub fn remote_tags(path: &Path, remote: &str, cancel: &AtomicBool) -> Result<Vec
     loop {
         if cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(30) {
             stop(&mut child);
-            return Err(failure("Remote tag lookup cancelled or timed out."));
+            return Err(failure("Remote lookup cancelled or timed out."));
         }
         let status = match child.try_wait() {
             Ok(status) => status,
@@ -154,16 +164,16 @@ pub fn remote_tags(path: &Path, remote: &str, cancel: &AtomicBool) -> Result<Vec
         };
         if let Some(status) = status {
             if !status.success() {
-                return Err(failure("Remote tag lookup failed."));
+                return Err(failure("Remote lookup failed."));
             }
             let bytes = rx
                 .recv_timeout(Duration::from_secs(1))
-                .map_err(|_| failure("Remote tag output did not close."))?
+                .map_err(|_| failure("Remote output did not close."))?
                 .map_err(|error| failure(error.to_string()))?;
             if bytes.len() as u64 > MAX_BYTES {
-                return Err(failure("Remote tag list exceeds the size limit."));
+                return Err(failure("Remote list exceeds the size limit."));
             }
-            return parse_remote_tags(&bytes);
+            return Ok(bytes);
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -541,18 +551,144 @@ fn run_now(
             ]);
         }
     }
+    let (success, mut output) = transfer(&root, &args, cancel, &progress)?;
+    if !success {
+        return Err(failure(output.trim().to_owned()));
+    }
+    if let Some(target) = &pull_target {
+        let latest = super::gitrepository::snapshot(&root)?;
+        if latest.head != state.head
+            || latest.branch != state.branch
+            || latest.operation.is_some()
+            || latest.bisect_active
+            || git(&root, &["status", "--porcelain", "--untracked-files=no"])? != status_before
+        {
+            return Err(failure("Fetch completed, but the working repository changed. Review it before fast-forwarding."));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(failure("Fetch completed; fast-forward cancelled."));
+        }
+        let id = git(
+            &root,
+            &["rev-parse", "--verify", &format!("{target}^{{commit}}")],
+        )?;
+        let config = |key: &str| git(&root, &["config", "--get", key]).unwrap_or_default();
+        let ff = config("pull.ff");
+        // Diverged: HEAD is neither behind nor level with the fetched commit. Like `git pull`,
+        // follow the configured strategy; with none, say how to go on in the app.
+        let head_id = git(&root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let base = git(&root, &["merge-base", head_id.trim(), id.trim()])?;
+        if base.trim() != head_id.trim() && base.trim() != id.trim() {
+            let strategy = match action {
+                NetworkAction::PullMerge => "false".to_owned(),
+                NetworkAction::PullRebase => "true".to_owned(),
+                _ if ff.trim() == "only" => String::new(),
+                _ => state
+                    .branch
+                    .as_ref()
+                    .map(|branch| config(&format!("branch.{branch}.rebase")))
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| config("pull.rebase")),
+            };
+            if matches!(strategy.trim(), "true" | "yes" | "on" | "1") {
+                super::gitprogress::report_phase("Rebasing", None);
+                output.push_str(&super::gitrepository::execute(
+                    &root,
+                    super::gitrepository::Request::Rebase {
+                        target: id.trim().into(),
+                    },
+                    &latest.token,
+                )?);
+                output.push_str(&super::gitrewrite::submodule_note(&root));
+                return Ok(output);
+            }
+            if !matches!(strategy.trim(), "false" | "no" | "off" | "0") {
+                return Err(failure(format!(
+                                "Fetch completed, but {current} and {target} have diverged. Choose Merge or Rebase in the Pull dialog.",
+                                current = state.branch.as_deref().unwrap_or("HEAD"),
+                                target = target.trim_start_matches("refs/remotes/"),
+                            )));
+            }
+            // An untracked file (an ignored one too) at a path the merge writes is refused by name and keeps
+            // its bytes: Git's own `--no-overwrite-ignore` is not honoured by every merge strategy.
+            super::gitrepository::protect_untracked(&root, &[id.trim()], None)?;
+            super::gitprogress::report_phase("Merging", None);
+            let mut merge_args = vec![
+                "-c",
+                "submodule.recurse=false",
+                "merge",
+                if ff.trim() == "false" {
+                    "--no-ff"
+                } else {
+                    "--ff"
+                },
+                "--no-edit",
+                "--no-autostash",
+                "--no-overwrite-ignore",
+            ];
+            if super::gitprogress::is_active() {
+                merge_args.push("--progress");
+            }
+            merge_args.push(id.trim());
+            output.push_str(&git(&root, &merge_args)?);
+            output.push_str(&super::gitrewrite::submodule_note(&root));
+            return Ok(output);
+        }
+        let ff_mode = if matches!(action, NetworkAction::Pull | NetworkAction::PullMerge)
+            && matches!(ff.trim(), "false" | "no" | "off" | "0")
+        {
+            "--no-ff"
+        } else {
+            "--ff-only"
+        };
+        super::gitrepository::protect_untracked(&root, &[id.trim()], None)?;
+        super::gitprogress::report_phase("Merging", None);
+        let mut ff_args = vec![
+            "-c",
+            "merge.autoStash=false",
+            "-c",
+            "submodule.recurse=false",
+            "merge",
+            ff_mode,
+            "--no-edit",
+            "--no-overwrite-ignore",
+            "--no-autostash",
+        ];
+        if super::gitprogress::is_active() {
+            ff_args.push("--progress");
+        }
+        ff_args.push(id.trim());
+        output.push_str(&git(&root, &ff_args)?);
+        output.push_str(&super::gitrewrite::submodule_note(&root));
+    }
+    Ok(if output.trim().is_empty() {
+        "Remote operation completed.".into()
+    } else {
+        output
+    })
+}
+
+/// Runs a network Git command (`args` after `git -C <root>`) without ever asking for
+/// credentials, until it ends, `cancel` is set or it shows no progress for five minutes.
+/// Returns whether it succeeded and what it printed.
+pub(super) fn transfer(
+    root: &Path,
+    args: &[String],
+    cancel: &AtomicBool,
+    progress: &impl Fn(String),
+) -> Result<(bool, String)> {
     // For a repository in WSL this runs the Git (and the credentials and SSH keys) of the
     // distribution, as in a terminal there.
-    let mut command = super::gitexec::command(&root, super::gitstatus::program());
+    let mut command = super::gitexec::command(root, super::gitstatus::program());
     command
         .args(["-c", "core.fsmonitor=false", "-c"])
         .arg(format!(
             "core.hooksPath={}",
-            super::gitexec::null_device(&root)
+            super::gitexec::null_device(root)
         ))
         .args(["-c", "protocol.ext.allow=never", "-C"])
-        .arg(super::gitexec::dir_arg(&root))
-        .args(&args)
+        .arg(super::gitexec::dir_arg(root))
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -560,7 +696,7 @@ fn run_now(
         .env("GCM_INTERACTIVE", "never")
         .env(
             "GIT_ASKPASS",
-            if cfg!(windows) && super::gitexec::place(&root).is_none() {
+            if cfg!(windows) && super::gitexec::place(root).is_none() {
                 ""
             } else {
                 "/bin/false"
@@ -649,124 +785,7 @@ fn run_now(
                     Err(_) => {}
                 }
             }
-            return if status.success() {
-                if let Some(target) = &pull_target {
-                    let latest = super::gitrepository::snapshot(&root)?;
-                    if latest.head != state.head
-                        || latest.branch != state.branch
-                        || latest.operation.is_some()
-                        || latest.bisect_active
-                        || git(&root, &["status", "--porcelain", "--untracked-files=no"])?
-                            != status_before
-                    {
-                        return Err(failure("Fetch completed, but the working repository changed. Review it before fast-forwarding."));
-                    }
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(failure("Fetch completed; fast-forward cancelled."));
-                    }
-                    let id = git(
-                        &root,
-                        &["rev-parse", "--verify", &format!("{target}^{{commit}}")],
-                    )?;
-                    let config =
-                        |key: &str| git(&root, &["config", "--get", key]).unwrap_or_default();
-                    let ff = config("pull.ff");
-                    // Diverged: HEAD is neither behind nor level with the fetched commit. Like `git pull`,
-                    // follow the configured strategy; with none, say how to go on in the app.
-                    let head_id = git(&root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-                    let base = git(&root, &["merge-base", head_id.trim(), id.trim()])?;
-                    if base.trim() != head_id.trim() && base.trim() != id.trim() {
-                        let strategy = match action {
-                            NetworkAction::PullMerge => "false".to_owned(),
-                            NetworkAction::PullRebase => "true".to_owned(),
-                            _ if ff.trim() == "only" => String::new(),
-                            _ => state
-                                .branch
-                                .as_ref()
-                                .map(|branch| config(&format!("branch.{branch}.rebase")))
-                                .filter(|value| !value.trim().is_empty())
-                                .unwrap_or_else(|| config("pull.rebase")),
-                        };
-                        if matches!(strategy.trim(), "true" | "yes" | "on" | "1") {
-                            super::gitprogress::report_phase("Rebasing", None);
-                            output.push_str(&super::gitrepository::execute(
-                                &root,
-                                super::gitrepository::Request::Rebase {
-                                    target: id.trim().into(),
-                                },
-                                &latest.token,
-                            )?);
-                            output.push_str(&super::gitrewrite::submodule_note(&root));
-                            return Ok(output);
-                        }
-                        if !matches!(strategy.trim(), "false" | "no" | "off" | "0") {
-                            return Err(failure(format!(
-                                "Fetch completed, but {current} and {target} have diverged. Choose Merge or Rebase in the Pull dialog.",
-                                current = state.branch.as_deref().unwrap_or("HEAD"),
-                                target = target.trim_start_matches("refs/remotes/"),
-                            )));
-                        }
-                        // An untracked file (an ignored one too) at a path the merge writes is refused by name and keeps
-                        // its bytes: Git's own `--no-overwrite-ignore` is not honoured by every merge strategy.
-                        super::gitrepository::protect_untracked(&root, &[id.trim()], None)?;
-                        super::gitprogress::report_phase("Merging", None);
-                        let mut merge_args = vec![
-                            "-c",
-                            "submodule.recurse=false",
-                            "merge",
-                            if ff.trim() == "false" {
-                                "--no-ff"
-                            } else {
-                                "--ff"
-                            },
-                            "--no-edit",
-                            "--no-autostash",
-                            "--no-overwrite-ignore",
-                        ];
-                        if super::gitprogress::is_active() {
-                            merge_args.push("--progress");
-                        }
-                        merge_args.push(id.trim());
-                        output.push_str(&git(&root, &merge_args)?);
-                        output.push_str(&super::gitrewrite::submodule_note(&root));
-                        return Ok(output);
-                    }
-                    let ff_mode =
-                        if matches!(action, NetworkAction::Pull | NetworkAction::PullMerge)
-                            && matches!(ff.trim(), "false" | "no" | "off" | "0")
-                        {
-                            "--no-ff"
-                        } else {
-                            "--ff-only"
-                        };
-                    super::gitrepository::protect_untracked(&root, &[id.trim()], None)?;
-                    super::gitprogress::report_phase("Merging", None);
-                    let mut ff_args = vec![
-                        "-c",
-                        "merge.autoStash=false",
-                        "-c",
-                        "submodule.recurse=false",
-                        "merge",
-                        ff_mode,
-                        "--no-edit",
-                        "--no-overwrite-ignore",
-                        "--no-autostash",
-                    ];
-                    if super::gitprogress::is_active() {
-                        ff_args.push("--progress");
-                    }
-                    ff_args.push(id.trim());
-                    output.push_str(&git(&root, &ff_args)?);
-                    output.push_str(&super::gitrewrite::submodule_note(&root));
-                }
-                Ok(if output.trim().is_empty() {
-                    "Remote operation completed.".into()
-                } else {
-                    output
-                })
-            } else {
-                Err(failure(output.trim().to_owned()))
-            };
+            return Ok((status.success(), output));
         }
         // Once both pipes are closed Git is ending: look for its exit often, still minding
         // cancel. Until then wake for output right away, otherwise to look at cancel.

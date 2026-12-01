@@ -380,6 +380,7 @@ export interface Settings {
   gitForecastBranches: number;
   worktreeLocations: Record<string, string>;
   gitBranchWip: boolean;
+  gitAutoFetch: boolean;
   gitCommands: import("../core/gitCustom").GitCommandDef[];
   worktreeCommands: Record<string, string[]>;
   worktreeLinks: Record<string, boolean>;
@@ -418,6 +419,7 @@ export interface Settings {
   recentDestinations: number;
   previewTextLimit: number;
   autoplayMedia: boolean;
+  videoFit: "contain" | "cover" | "width" | "actual";
   videoSeek: "seconds" | "fraction";
   videoSeekSeconds: number;
   videoSeekFraction: number;
@@ -592,6 +594,8 @@ export interface PreviewInfo {
   localPath?: string | null;
   /** Linux: GStreamer lacks plugins for this media file and FFmpeg is available. */
   useFfmpeg?: boolean;
+  /** Size of the media file the webview loads; for an archive member, of the extracted copy. */
+  mediaBytes?: number;
 }
 
 /** "Always open … with …" (Open with › Ctrl+Enter). target: "ext:md" or "path:<file>"; dir limits it to a folder. */
@@ -683,6 +687,8 @@ export interface Tagged {
 
 export interface AppInfo {
   version: string;
+  /** For About: `version`, plus commit details unless this is a release build. */
+  displayVersion: string;
   platform: string;
   home: string;
   separator: string;
@@ -703,6 +709,23 @@ export interface AppInfo {
   runningOverlay: boolean;
   /** macOS: whether ~/.Trash can be listed directly (Full Disk Access granted). */
   macosFullDiskAccess?: boolean | null;
+  /** The running build was made for another processor than the computer's (Rosetta 2, emulation). */
+  buildMismatch?: BuildMismatch | null;
+}
+
+/** A build made for another processor than the computer's; see `build_match.rs`. */
+export interface BuildMismatch {
+  os: string;
+  buildArch: string;
+  hostArch: string;
+  /** Exact release package to install instead, when Gall can tell which. */
+  asset: string | null;
+  assetUrl: string | null;
+  releaseUrl: string;
+  /** Installed by a package manager or store, which should install the right build. */
+  managed: boolean;
+  /** The next in-app update installs the native build by itself. */
+  updateSwitches: boolean;
 }
 
 export type DefaultFileManagerUnavailableReason =

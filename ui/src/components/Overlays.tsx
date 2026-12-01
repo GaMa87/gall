@@ -27,6 +27,7 @@ import { AboutInfo } from "./AboutInfo";
 import { BatchRename } from "./BatchRename";
 import { FolderLink } from "./FolderLink";
 import { Welcome } from "./Welcome";
+import { WrongBuild } from "./WrongBuild";
 import { FavoritesImportDialog } from "./FavoritesImport";
 import { getState, setState, useStore, type DialogSpec, type MenuItem, type NoteKind, type Overlay } from "../state/store";
 import { FileIcon, Icon, TAG_COLORS } from "./Icon";
@@ -730,6 +731,7 @@ function PreviewHints({ kind, vim }: { kind: string | null; vim: boolean }) {
   }
   if (kind === "pdf") hints.push([["←", "→"], "page"]);
   if (kind === "video" || kind === "audio") hints.push([["←", "→"], "seek"], [["[", "]"], "frame"], [["k"], "play / pause"]);
+  if (kind === "video") hints.push([["f"], "fit"]);
   if (kind === "model") hints.push([["drag"], "rotate"], [["wheel"], "zoom"], [["double-click"], "reset"]);
   hints.push([["Esc", "q"], "close"]);
   return (
@@ -816,6 +818,7 @@ function OverlayWindow({ o }: { o: Overlay }) {
     case "settings": return <SettingsDialog section={o.section} />;
     case "about": return <About />;
     case "welcome": return <Welcome />;
+    case "wrongBuild": return <WrongBuild back={o.back} />;
     case "favoritesImport": return <FavoritesImportDialog />;
     // Keyed by its sources: DiffView keeps them in state, so a new pair needs a fresh instance.
     case "diff": return <DiffView key={JSON.stringify([o.a, o.b, o.wait])} a={o.a} b={o.b} back={o.back} wait={o.wait} />;

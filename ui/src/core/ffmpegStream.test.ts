@@ -61,6 +61,18 @@ describe("ffmpegStream", () => {
     expect(Array.from(got[1])).toEqual(Array.from(f2));
   });
 
+  it("keeps every frame when one chunk carries far more than the buffer cap", () => {
+    const payload = new Uint8Array(100_000).fill(7);
+    const part = mpjpegPart(payload, true);
+    const count = 150;
+    const stream = new Uint8Array(part.length * count);
+    for (let i = 0; i < count; i++) stream.set(part, i * part.length);
+    expect(stream.length).toBeGreaterThan(12 * 1024 * 1024);
+
+    const got = new MjpegFrameParser().push(stream);
+    expect(got).toHaveLength(count);
+  });
+
   it("extracts frames delimited by boundary when Content-Length is absent", () => {
     const f1 = new Uint8Array([0xff, 0xd8, 42, 0xff, 0xd9]);
     const f2 = new Uint8Array([0xff, 0xd8, 99, 0xff, 0xd9]);

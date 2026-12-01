@@ -57,30 +57,62 @@ pub(super) fn reads_only(args: &[&str]) -> bool {
     }
 }
 
+/// The workers of a parallel checkout.
+fn workers_setting() -> String {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    format!("checkout.workers={workers}")
+}
+
+/// Parallel checkout for a new worktree on Linux, where it writes every file (50 000
+/// files on an SSD: 1.54 -> 1.0 s). Only when the repository and the new folder are on
+/// solid-state storage, since Git notes that one worker is often faster on a spinning
+/// disk, and never over a `checkout.workers` of the user's own.
+pub(super) fn new_worktree_workers(root: &Path, destination: &Path) -> Option<String> {
+    (cfg!(target_os = "linux")
+        && super::diskkind::solid_state(root)
+        && super::diskkind::solid_state(destination)
+        && !super::gitfacts::sets_checkout_workers(root))
+    .then(workers_setting)
+}
+
 /// Parallel checkout for Git for Windows on a Windows folder: writing the files is most of
 /// a branch switch there, and Git writes them one after the other by default (a switch that
 /// changes 800 files of a 50 000-file work tree took 400 ms instead of 310 ms). Git uses
 /// the workers only for 100 files or more (`checkout.thresholdForParallelism`), and the
-/// files written are the same; commands that write no files ignore the setting. Not for
-/// other systems, where it was not measured.
+/// files written are the same; commands that write no files ignore the setting. For other
+/// systems see [`new_worktree_workers`].
 pub(super) fn checkout_workers(root: &Path) -> Option<String> {
-    (cfg!(windows) && super::gitexec::place(root).is_none()).then(|| {
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-        format!("checkout.workers={workers}")
-    })
+    (cfg!(windows) && super::gitexec::place(root).is_none()).then(workers_setting)
 }
 
 pub(super) fn git(root: &Path, args: &[&str]) -> Result<String> {
     git_with_index(root, args, None)
 }
 
+/// A `status` that writes what it learned back into the index. Every other call runs without
+/// optional locks, which also keeps `status` from saving the refreshed file times.
+pub(super) fn refresh_index(root: &Path) -> Result<String> {
+    git_with_options(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+        ],
+        None,
+        None,
+        true,
+    )
+}
+
 pub(super) fn git_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
-    git_with_options(root, args, index, None)
+    git_with_options(root, args, index, None, false)
 }
 
 /// Use a pinned tree for attribute lookup without changing the index or working tree.
 pub(super) fn git_with_attr_source(root: &Path, args: &[&str], source: &str) -> Result<String> {
-    git_with_options(root, args, None, Some(source))
+    git_with_options(root, args, None, Some(source), false)
 }
 
 fn git_with_options(
@@ -88,6 +120,7 @@ fn git_with_options(
     args: &[&str],
     index: Option<&Path>,
     source: Option<&str>,
+    optional_locks: bool,
 ) -> Result<String> {
     let mut cmd =
         super::gitexec::command_with_options(root, super::gitstatus::program(), index, source);
@@ -109,7 +142,7 @@ fn git_with_options(
         .arg(super::gitexec::dir_arg(root))
         .args(args)
         .stdin(Stdio::null())
-        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_OPTIONAL_LOCKS", if optional_locks { "1" } else { "0" })
         .env("GIT_TERMINAL_PROMPT", "0")
         // Non-interactive Git calls must never launch or fail on an inherited GIT_EDITOR
         // (GIT_EDITOR takes precedence over `-c core.editor=true`).
@@ -313,8 +346,7 @@ pub(super) fn status_entries(z: &str) -> Vec<StatusEntry<'_>> {
 
 /// Whether Git escapes non-ASCII bytes in printed paths (`core.quotePath`, on by default).
 pub(super) fn quote_non_ascii(root: &Path) -> bool {
-    git(root, &["config", "--type=bool", "--get", "core.quotePath"])
-        .map_or(true, |v| v.trim() != "false")
+    super::gitfacts::quotes_non_ascii(root)
 }
 
 /// A path as `git status --porcelain` prints it: wrapped in double quotes, with C escapes and

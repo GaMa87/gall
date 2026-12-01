@@ -61,18 +61,28 @@ If you add a dependency, run `python3 scripts/third_party_notices.py`. Licences 
 
 ## Releases (maintainers)
 
-Bump the version in `Cargo.toml`, `package.json` and `ui/package.json` (Tauri inherits the Rust package version),
-move *Unreleased* in `CHANGELOG.md` under the new version. Then check the release without tagging:
+Bump the version in `Cargo.toml`, `package.json`, `ui/package.json` and their
+lockfiles. Tauri inherits the Rust package version. Move *Unreleased* in
+`CHANGELOG.md` under the new version and update the AppStream metadata.
 
-1. `scripts/release-dryrun.sh` builds the Linux packages in a container with a throwaway signing key
-   and checks the workflow, keys and desktop file (needs podman or docker; `--quick` skips the build).
-2. Run the *Release* workflow manually on `main` with **dry_run** ticked
-   (`gh workflow run release.yml --ref main -f dry_run=true`). It builds and signs Linux, Windows and
-   macOS but creates no release; the packages stay as workflow artifacts.
-
-Only then tag: `git tag v0.2.0 && git push --tags`.
-The *Release* workflow builds installers and creates a draft release.
-
+1. On a clean release candidate, run `npm --prefix ui run build && npm run lint && npm test`.
+   Complete the security review in the private release checkout, then run
+   `scripts/release-dryrun.sh` locally.
+   The dry run measures Git and app performance and builds Linux packages in a container
+   with a throwaway signing key. It requires Podman or Docker. Use `--quick` for workflow,
+   key-format and version checks. Use `--packages-only` to reproduce a Linux
+   packaging failure independently of the benchmark results.
+2. On public `main`, run `gh workflow run release.yml --repo GaMa87/gall --ref main`.
+   The five platform builds run in parallel with the normal push CI. Wait for both
+   workflows to pass on the same commit. The Release workflow verifies the packages,
+   updater signatures and complete asset list before keeping the artifacts for 14 days.
+   For dedicated hosted benchmarks, run
+   `gh workflow run ci.yml --repo GaMa87/gall --ref main -f benchmarks=true`.
+3. Create and push an annotated version tag for the verified commit. The tag must match
+   the workspace version. The Release workflow rechecks the candidate's checksums
+   and uploads those packages to a draft. For a failed upload, rerun the tag workflow
+   or dispatch Release on the existing tag. If the candidate expired, rerun all jobs
+   from the original main candidate run to rebuild the same commit.
 
 ### Updater signing setup (one time)
 
@@ -94,13 +104,70 @@ signed update packages, signatures and `latest.json`. Ordinary local builds do n
 need a signing key. To test a configured local build, export
 `GALL_UPDATER_PUBLIC_KEY` before building; an unconfigured build cannot install updates.
 
+### Trusted OS signing setup (one time)
+
+The updater key above only protects in-app updates. macOS Gatekeeper and Windows
+SmartScreen trust a download only when it carries a signature from Apple or a
+Microsoft-trusted certificate authority. Without one, macOS reports the app as
+damaged or unverified and Windows warns before running the installer. The Release
+workflow signs automatically once a platform's values below are all present in the
+public repository's **Settings → Secrets and variables → Actions**. A platform with
+no values builds unsigned with a warning; a partly configured platform fails.
+After setup, the workflow fails if a signature, notarisation ticket or timestamp is missing.
+
+**macOS: Developer ID signing and notarisation** (Apple Developer Program, $99 a year).
+
+1. Enrol at <https://developer.apple.com/programs/> as an individual.
+2. In Xcode or on the Certificates page, create a **Developer ID Application**
+   certificate. Export it with its private key from Keychain Access as a `.p12` with a password.
+3. Secret `APPLE_CERTIFICATE`: `base64 -i certificate.p12 | pbcopy`.
+   Secret `APPLE_CERTIFICATE_PASSWORD`: the export password.
+   Variable `APPLE_SIGNING_IDENTITY`: the full name, such as
+   `Developer ID Application: Matej Gajšek (TEAMID1234)` (`security find-identity -v -p codesigning`).
+4. In App Store Connect → Users and Access → Integrations → App Store Connect API,
+   create a **Team** key with the *Developer* role. Variable `APPLE_API_KEY`: the Key ID.
+   Variable `APPLE_API_ISSUER`: the Issuer ID. Secret `APPLE_API_PRIVATE_KEY`: the
+   contents of the downloaded `AuthKey_<id>.p8` (it can be downloaded only once).
+
+Tauri signs with the hardened runtime, notarises and staples the ticket to
+`Gall.app`, so the disk image, Homebrew and the self-update archive all carry a
+notarised app. Without these values the bundle is ad-hoc signed (`signingIdentity: "-"`
+in `tauri.conf.json`): macOS then offers *Open Anyway* instead of calling the app damaged.
+
+**Windows: Azure Artifact Signing** (formerly Trusted Signing, about $10 a month,
+available to individuals in the US, Canada, the EU and the UK). Alternatively,
+[SignPath Foundation](https://signpath.org/) signs open-source projects for free
+after an application, through its own GitHub action.
+
+1. In the Azure portal create an **Artifact Signing account** (Basic plan), note
+   its endpoint such as `https://weu.codesigning.azure.net`, and complete
+   **Identity validation** for an individual.
+2. Create a **Public Trust** certificate profile.
+3. Create an app registration (Microsoft Entra ID → App registrations) with a client
+   secret, and give it the *Artifact Signing Certificate Profile Signer* role on the account.
+4. Variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`.
+   Secrets `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`.
+
+Tauri signs `gall.exe`, the NSIS installer and the MSI with timestamps, so the portable
+and update zips reuse the signed executable. A new certificate builds SmartScreen
+reputation over the first downloads, so a few users may still see the prompt for a short
+time. Two routes skip SmartScreen entirely: winget and the Microsoft Store (see
+[packaging/README.md](packaging/README.md#winget)), and the install script below.
+
+**Install scripts.** `scripts/install.sh` (macOS) and `scripts/install.ps1` (Windows)
+download with `curl` or PowerShell, which do not mark files as downloaded from the
+internet, verify the file against `SHA256SUMS` and install it. Users who run them
+see no Gatekeeper or SmartScreen prompt even for unsigned releases. They read
+`main` of the public repository, so export changes to them only with a release.
+
 ### Publishing and checking an update
 
-Use tags such as `v0.2.0` for stable releases and `v0.2.0-beta.1` for prereleases.
-Manual workflow runs without `dry_run` must select an existing version tag. The workflow keeps the
-release as a draft; after every platform build and the checksum job succeeds,
-inspect its assets, add meaningful release notes and publish it. Verify that
-`latest.json` contains all 8 platform targets (`windows-x86_64`, `linux-x86_64`,
+Use tags such as `v0.2.0` for stable releases and `v0.2.0-1` for prereleases.
+For a named prerelease such as `v0.2.0-beta.1`, set a numeric Windows installer
+version in `bundle.windows.wix.version` before preparing the candidate.
+The workflow keeps the release as a draft. After the tag workflow succeeds, inspect
+its assets, add meaningful release notes and publish it. Verify that
+`latest.json` contains all required platform targets (`windows-x86_64`, `linux-x86_64`,
 `darwin-aarch64`, `darwin-x86_64`, plus `windows-x86_64-bin`, `linux-x86_64-bin`,
 `darwin-aarch64-app`, and `darwin-x86_64-app`), with signatures and download URLs
 for the published version. Prereleases are not served through the application's stable

@@ -11,15 +11,31 @@ use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Largest media file (32 MiB) that Linux hands to WebKitGTK's native HTTP `<video>`/`<audio>`
 /// player when FFmpeg is installed. Larger files route straight to the FFmpeg streaming player
 /// so WebKitGTK's GStreamer `downloadbuffer` never copies gigabytes into `/var/tmp/WebKit-Media-*`.
 pub const LINUX_NATIVE_MEDIA_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Input options for every FFmpeg and FFprobe run on a user's file, placed before the input.
+/// A crafted playlist (HLS, concat, ...) may name other inputs; only local files stay allowed,
+/// so previewing it never opens a network connection.
+pub const FF_INPUT_PROTOCOLS: [&str; 2] = ["-protocol_whitelist", "file,pipe"];
+
+/// How long FFprobe may read headers before it is killed.
+pub const PROBE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How long FFmpeg may take to decode one still frame before it is killed.
+pub const STILL_DEADLINE: Duration = Duration::from_secs(20);
+
+const MAX_PROBE_OUTPUT: usize = 1 << 20;
+const MAX_POSTER_BYTES: usize = 16 << 20;
 
 const MAX_PROBE_CACHE: usize = 256;
 
@@ -96,7 +112,11 @@ fn tool(name: &str, args: &[&str]) -> Command {
     let argv: Vec<String> = std::iter::once(name.to_string())
         .chain(args.iter().map(|s| (*s).to_string()))
         .collect();
-    let wrapped = crate::util::hostspawn::wrap_argv(argv, None, &[]);
+    let mut wrapped = crate::util::hostspawn::wrap_argv(argv, None, &[]);
+    if wrapped[0] == "flatpak-spawn" {
+        // Without this, killing flatpak-spawn at a deadline leaves the host program running.
+        wrapped.insert(2, "--watch-bus".into());
+    }
     let mut cmd = Command::new(&wrapped[0]);
     cmd.args(&wrapped[1..])
         .stdin(Stdio::null())
@@ -108,6 +128,73 @@ fn tool(name: &str, args: &[&str]) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// How a [`run_bounded`] tool ended.
+#[derive(Debug)]
+pub enum ToolRun {
+    /// The program could not be started (usually: not installed).
+    Missing,
+    /// Killed at the deadline, because `cancel` was set, or for printing more than allowed.
+    Stopped,
+    /// The program ended by itself.
+    Done { success: bool, stdout: Vec<u8> },
+}
+
+/// Runs `cmd` and collects at most `max_output` bytes of its standard output. The program is
+/// killed when it runs longer than `limit` or `cancel` becomes true, so a file that makes a
+/// demuxer hang cannot hold a blocking thread.
+pub fn run_bounded(
+    cmd: &mut Command,
+    limit: Duration,
+    cancel: &AtomicBool,
+    max_output: usize,
+) -> ToolRun {
+    const POLL: Duration = Duration::from_millis(20);
+    if cancel.load(Ordering::Relaxed) {
+        return ToolRun::Stopped;
+    }
+    let Ok(mut child) = cmd.stdout(Stdio::piped()).spawn() else {
+        return ToolRun::Missing;
+    };
+    let started = Instant::now();
+    let (send, receive) = mpsc::channel();
+    // Read on another thread: a full pipe would stall the program, and a read cannot time out.
+    // The thread is not joined, so a grandchild that keeps the pipe open cannot block us.
+    if let Some(pipe) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = pipe.take(max_output as u64 + 1).read_to_end(&mut out);
+            let _ = send.send(out);
+        });
+    }
+    let mut stdout = None;
+    loop {
+        if stdout.is_none() {
+            stdout = receive.recv_timeout(POLL).ok();
+        } else {
+            std::thread::sleep(POLL);
+        }
+        let too_long = stdout.as_ref().is_some_and(|o| o.len() > max_output);
+        if let Some(out) = stdout.take_if(|_| !too_long) {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return ToolRun::Done {
+                        success: status.success(),
+                        stdout: out,
+                    }
+                }
+                Ok(None) => stdout = Some(out),
+                Err(_) => break,
+            }
+        }
+        if too_long || cancel.load(Ordering::Relaxed) || started.elapsed() >= limit {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    ToolRun::Stopped
 }
 
 fn parse_fps(raw: Option<&str>) -> Option<f64> {
@@ -134,7 +221,10 @@ fn parse_fps(raw: Option<&str>) -> Option<f64> {
 /// the browser spawns no subprocesses. On Linux, when FFmpeg is absent or cannot extract a
 /// still frame, an up-to-date FreeDesktop desktop thumbnail (`~/.cache/thumbnails/`) is used
 /// if present.
-pub fn probe(path: &Path, cache: &Path) -> VideoProbe {
+///
+/// Setting `cancel` kills the running tool; the partial result is then not remembered. The same
+/// holds for a tool killed at its deadline, so selecting the file again retries it.
+pub fn probe(path: &Path, cache: &Path, cancel: &AtomicBool) -> VideoProbe {
     let key = cache_key(path);
     if let Some(ref k) = key {
         if let Some(hit) = probe_cache_get(k) {
@@ -145,30 +235,38 @@ pub fn probe(path: &Path, cache: &Path) -> VideoProbe {
         platform: std::env::consts::OS.to_string(),
         ..Default::default()
     };
-    if let Ok(out) = tool(
-        "ffprobe",
-        &[
-            "-v",
-            "error",
+    let mut complete = true;
+    let mut ffprobe = tool("ffprobe", &["-v", "error"]);
+    ffprobe
+        .args(FF_INPUT_PROTOCOLS)
+        .args([
             "-show_entries",
             "stream=codec_type,codec_name,codec_long_name,profile,width,height,avg_frame_rate,r_frame_rate:format=duration",
             "-of",
             "json",
-        ],
-    )
-    .arg(path)
-    .output()
-    {
-        p.ffmpeg = true;
-        parse_probe(&out.stdout, &mut p);
-        if p.has_video {
-            p.poster = poster(path, cache, p.duration).map(|f| f.to_string_lossy().into_owned());
+        ])
+        .arg(path);
+    match run_bounded(&mut ffprobe, PROBE_DEADLINE, cancel, MAX_PROBE_OUTPUT) {
+        ToolRun::Missing => {}
+        ToolRun::Stopped => {
+            p.ffmpeg = true;
+            complete = false;
+        }
+        ToolRun::Done { stdout, .. } => {
+            p.ffmpeg = true;
+            parse_probe(&stdout, &mut p);
+            if p.has_video {
+                match poster(path, cache, p.duration, cancel) {
+                    Ok(found) => p.poster = found.map(|f| f.to_string_lossy().into_owned()),
+                    Err(Interrupted) => complete = false,
+                }
+            }
         }
     }
     if p.poster.is_none() && (!p.ffmpeg || p.has_video) {
         p.poster = freedesktop_thumbnail(path).map(|f| f.to_string_lossy().into_owned());
     }
-    if let Some(k) = key {
+    if let Some(k) = key.filter(|_| complete && !cancel.load(Ordering::Relaxed)) {
         probe_cache_put(k, &p);
     }
     p
@@ -254,11 +352,17 @@ pub fn gstreamer_can_play_ext(ext: &str, plugins: &HashSet<String>) -> bool {
     }
 }
 
+/// Directories WebKitGTK actually scans for GStreamer plugins. AppImages and Flatpaks pin
+/// `GST_PLUGIN_SYSTEM_PATH[_1_0]` to their own bundled directory; host directories are
+/// invisible to that engine, so merging them here would make a missing-plugin bundle look
+/// as if playback were available.
 #[cfg(target_os = "linux")]
-fn linux_gstreamer_plugins() -> &'static HashSet<String> {
-    static PLUGINS: OnceLock<HashSet<String>> = OnceLock::new();
-    PLUGINS.get_or_init(|| {
-        let mut dirs: Vec<PathBuf> = [
+fn gstreamer_plugin_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = match std::env::var_os("GST_PLUGIN_SYSTEM_PATH_1_0")
+        .or_else(|| std::env::var_os("GST_PLUGIN_SYSTEM_PATH"))
+    {
+        Some(pinned) => std::env::split_paths(&pinned).collect(),
+        None => [
             "/usr/lib/gstreamer-1.0",
             "/usr/lib64/gstreamer-1.0",
             "/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
@@ -267,14 +371,31 @@ fn linux_gstreamer_plugins() -> &'static HashSet<String> {
         ]
         .into_iter()
         .map(PathBuf::from)
-        .collect();
-        for env_var in ["GST_PLUGIN_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0"] {
-            if let Some(val) = std::env::var_os(env_var) {
-                dirs.extend(std::env::split_paths(&val));
-            }
+        .collect(),
+    };
+    for env_var in ["GST_PLUGIN_PATH_1_0", "GST_PLUGIN_PATH"] {
+        if let Some(val) = std::env::var_os(env_var) {
+            dirs.extend(std::env::split_paths(&val));
         }
+    }
+    dirs
+}
+
+/// True when an AppImage/Flatpak pinned the GStreamer plugin path to a bundle-local
+/// directory. An empty plugin set then means WebKitGTK has no plugins at all, even when the
+/// host has them installed, so native playback cannot work.
+#[cfg(target_os = "linux")]
+fn gstreamer_plugin_path_is_pinned() -> bool {
+    std::env::var_os("GST_PLUGIN_SYSTEM_PATH_1_0").is_some()
+        || std::env::var_os("GST_PLUGIN_SYSTEM_PATH").is_some()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_gstreamer_plugins() -> &'static HashSet<String> {
+    static PLUGINS: OnceLock<HashSet<String>> = OnceLock::new();
+    PLUGINS.get_or_init(|| {
         let mut out = HashSet::new();
-        for dir in dirs {
+        for dir in gstreamer_plugin_dirs() {
             let Ok(rd) = std::fs::read_dir(dir) else {
                 continue;
             };
@@ -309,16 +430,20 @@ fn has_ffmpeg_on_host() -> bool {
 
 /// Pure check for whether Linux should route playback directly to the FFmpeg streaming player:
 /// either the file exceeds `LINUX_NATIVE_MEDIA_MAX_BYTES` (avoiding WebKitGTK's GStreamer
-/// `downloadbuffer` copying gigabytes into `/var/tmp/WebKit-Media-*`) or GStreamer lacks the
-/// plugins required for `ext`.
+/// `downloadbuffer` copying gigabytes into `/var/tmp/WebKit-Media-*`) or the plugin set WebKitGTK
+/// can see lacks what `ext` needs. A pinned-but-empty plugin set is a bundle with no GStreamer
+/// plugins at all, so it must not be treated as an unknown plugin set that might work.
 pub fn should_prefer_ffmpeg_for(
     ext: &str,
     size_bytes: u64,
     has_ffmpeg: bool,
     plugins: &HashSet<String>,
+    pinned_plugins_path: bool,
 ) -> bool {
     has_ffmpeg
-        && (size_bytes > LINUX_NATIVE_MEDIA_MAX_BYTES || !gstreamer_can_play_ext(ext, plugins))
+        && (size_bytes > LINUX_NATIVE_MEDIA_MAX_BYTES
+            || (pinned_plugins_path && plugins.is_empty())
+            || !gstreamer_can_play_ext(ext, plugins))
 }
 
 /// True on Linux when FFmpeg is available and either `size_bytes` exceeds
@@ -333,6 +458,7 @@ pub fn should_prefer_ffmpeg(ext: &str, size_bytes: u64) -> bool {
             size_bytes,
             has_ffmpeg_on_host(),
             linux_gstreamer_plugins(),
+            gstreamer_plugin_path_is_pinned(),
         )
     }
     #[cfg(not(target_os = "linux"))]
@@ -456,7 +582,8 @@ fn md5_hex(input: &[u8]) -> String {
 }
 
 /// Looks up an existing, non-stale FreeDesktop thumbnail (`<thumbs_root>/{xx-large,x-large,large,normal}/<md5>.png`).
-#[cfg(any(target_os = "linux", test))]
+// Its test does not run on Windows.
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn freedesktop_thumbnail_in(path: &Path, thumbs_root: &Path) -> Option<PathBuf> {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let src_mtime = std::fs::metadata(&canonical).ok()?.modified().ok();
@@ -493,46 +620,210 @@ fn freedesktop_thumbnail(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// One frame a little into the video (10 %, at most 30 s), at most 1280 px wide.
-fn poster(path: &Path, cache: &Path, duration: Option<f64>) -> Option<PathBuf> {
-    let meta = std::fs::metadata(path).ok()?;
+/// FFmpeg was killed before it produced the poster.
+#[derive(Debug)]
+struct Interrupted;
+
+/// Makes `dir` a folder only its owner can enter. A symbolic link or another user's folder in
+/// its place is refused. A folder that an earlier version left open to others is tightened.
+fn private_poster_dir(dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(std::io::Error::other("poster cache is not a folder"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Err(std::io::Error::other(
+                "poster cache belongs to another user",
+            ));
+        }
+        if meta.mode() & 0o7777 != 0o700 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
+/// True when `file` is a regular file (not a link), which is then readable by its owner only.
+// Without the Unix part, what is left looks like a single boolean expression to Clippy.
+#[cfg_attr(not(unix), allow(clippy::needless_bool))]
+fn reuse_private_poster(file: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(file) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.mode() & 0o077 != 0
+            && std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Publishes `jpeg` at `out` through a new private temporary file. The rename replaces whatever
+/// is at `out`, including a link, without writing through it.
+fn write_private_poster(out: &Path, jpeg: &[u8]) -> std::io::Result<()> {
+    let dir = out
+        .parent()
+        .ok_or_else(|| std::io::Error::other("poster path has no folder"))?;
+    // Created exclusively and, on Unix, with mode 0600 whatever the umask is.
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".poster-")
+        .suffix(".part")
+        .tempfile_in(dir)?;
+    tmp.write_all(jpeg)?;
+    tmp.persist(out).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// One frame a little into the video (10 %, at most 30 s), at most 1280 px wide. FFmpeg writes
+/// it to a pipe, so it never touches the cache folder itself.
+fn poster(
+    path: &Path,
+    cache: &Path,
+    duration: Option<f64>,
+    cancel: &AtomicBool,
+) -> Result<Option<PathBuf>, Interrupted> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(None);
+    };
     let mut h = DefaultHasher::new();
     (path, meta.len(), meta.modified().ok()).hash(&mut h);
     let out = cache.join(format!("{:016x}.jpg", h.finish()));
-    if out.is_file() {
-        return Some(out);
+    if private_poster_dir(cache).is_err() {
+        return Ok(None);
     }
-    std::fs::create_dir_all(cache).ok()?;
-    let tmp = out.with_extension("part.jpg");
+    if reuse_private_poster(&out) {
+        return Ok(Some(out));
+    }
     let at = duration.map(|d| (d * 0.1).min(30.0)).unwrap_or(0.0);
     let at_str = format!("{at:.2}");
-    let ok = tool("ffmpeg", &["-v", "error", "-ss", &at_str, "-i"])
-        .arg(path)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale='min(1280,iw)':-2",
-            "-pix_fmt",
-            "yuvj420p",
-            "-q:v",
-            "3",
-            "-y",
-        ])
-        .arg(&tmp)
-        .stdout(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok || std::fs::rename(&tmp, &out).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return None;
+    let mut ffmpeg = tool("ffmpeg", &["-v", "error", "-ss", &at_str]);
+    ffmpeg.args(FF_INPUT_PROTOCOLS).arg("-i").arg(path).args([
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale='min(1280,iw)':-2",
+        "-pix_fmt",
+        "yuvj420p",
+        "-q:v",
+        "3",
+        "-c:v",
+        "mjpeg",
+        "-f",
+        "image2pipe",
+        "pipe:1",
+    ]);
+    match run_bounded(&mut ffmpeg, STILL_DEADLINE, cancel, MAX_POSTER_BYTES) {
+        ToolRun::Stopped => Err(Interrupted),
+        ToolRun::Done {
+            success: true,
+            stdout,
+        } if !stdout.is_empty() => Ok(write_private_poster(&out, &stdout).ok().map(|()| out)),
+        _ => Ok(None),
     }
-    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn shell(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]).stdin(Stdio::null());
+        cmd
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_run_stops_at_the_deadline_on_cancel_and_on_too_much_output() {
+        let idle = AtomicBool::new(false);
+        let limit = Duration::from_secs(30);
+        let done = run_bounded(&mut shell("printf ok"), limit, &idle, 16);
+        assert!(matches!(done, ToolRun::Done { success: true, ref stdout } if stdout == b"ok"));
+
+        let started = Instant::now();
+        let short = Duration::from_millis(200);
+        let late = run_bounded(&mut shell("exec sleep 30"), short, &idle, 16);
+        assert!(matches!(late, ToolRun::Stopped));
+        // A program that closes its output and then hangs is stopped too.
+        let closed = run_bounded(&mut shell("exec >&-; exec sleep 30"), short, &idle, 16);
+        assert!(matches!(closed, ToolRun::Stopped));
+        let flood = run_bounded(&mut shell("exec yes"), limit, &idle, 16);
+        assert!(matches!(flood, ToolRun::Stopped));
+
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let cancelled = run_bounded(&mut shell("exec sleep 30"), limit, &cancel, 16);
+        assert!(matches!(cancelled, ToolRun::Stopped));
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        let mut absent = Command::new("gall-no-such-tool");
+        assert!(matches!(
+            run_bounded(&mut absent, limit, &idle, 16),
+            ToolRun::Missing
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posters_are_private_and_never_written_through_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache").join("posters");
+        // A cache an earlier version created under a permissive umask.
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_poster_dir(&cache).unwrap();
+        assert_eq!(mode(&cache), 0o700);
+
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        let out = cache.join("a.jpg");
+        std::os::unix::fs::symlink(&victim, &out).unwrap();
+        assert!(!reuse_private_poster(&out));
+        write_private_poster(&out, b"jpeg").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(std::fs::symlink_metadata(&out).unwrap().is_file());
+        assert_eq!(mode(&out), 0o600);
+
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(reuse_private_poster(&out));
+        assert_eq!(mode(&out), 0o600);
+
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(&cache, &linked).unwrap();
+        assert!(private_poster_dir(&linked).is_err());
+    }
 
     #[test]
     fn parses_ffprobe_json() {
@@ -613,23 +904,49 @@ mod tests {
             "mp4",
             LINUX_NATIVE_MEDIA_MAX_BYTES,
             true,
-            &with_mp4
+            &with_mp4,
+            false
         ));
         assert!(should_prefer_ffmpeg_for(
             "mp4",
             LINUX_NATIVE_MEDIA_MAX_BYTES + 1,
             true,
-            &with_mp4
+            &with_mp4,
+            false
         ));
-        assert!(should_prefer_ffmpeg_for("mkv", 1024, true, &with_mp4));
+        assert!(should_prefer_ffmpeg_for(
+            "mkv", 1024, true, &with_mp4, false
+        ));
         // Without FFmpeg installed, never route to the FFmpeg player.
         assert!(!should_prefer_ffmpeg_for(
             "mp4",
             10 * 1024 * 1024 * 1024,
             false,
-            &with_mp4
+            &with_mp4,
+            false
         ));
-        assert!(!should_prefer_ffmpeg_for("mkv", 1024, false, &with_mp4));
+        assert!(!should_prefer_ffmpeg_for(
+            "mkv", 1024, false, &with_mp4, false
+        ));
+    }
+
+    #[test]
+    fn prefers_ffmpeg_when_bundled_plugin_path_is_pinned_and_empty() {
+        // An AppImage that pins GST_PLUGIN_SYSTEM_PATH_1_0 to a directory with no plugins
+        // cannot play anything in WebKitGTK, although the host has the plugins installed.
+        let empty = HashSet::new();
+        assert!(should_prefer_ffmpeg_for("mp4", 1024, true, &empty, true));
+        assert!(should_prefer_ffmpeg_for("flac", 1024, true, &empty, true));
+        assert!(!should_prefer_ffmpeg_for("mp4", 1024, false, &empty, true));
+
+        // A bundle with working plugins still uses the native player for small files.
+        let with_mp4: HashSet<String> = ["libgstautodetect.so", "libgstisomp4.so"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(!should_prefer_ffmpeg_for(
+            "mp4", 1024, true, &with_mp4, true
+        ));
     }
 
     #[test]

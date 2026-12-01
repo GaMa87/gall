@@ -878,10 +878,22 @@ fn restore_from_trash(paths: &[PathBuf], at: i64, until: i64) -> Result<()> {
     )
 ))]
 fn restore_from_system_trash(paths: &[PathBuf], at: i64, until: i64) -> Result<()> {
-    let items = list_trash()?;
-    let wanted = pick_trashed(items, paths, at, until, |i| {
-        (i.original_path(), i.time_deleted, trash_fine_time(&i.id))
-    });
+    let pick = |items| {
+        pick_trashed(items, paths, at, until, |i: &trash::TrashItem| {
+            (i.original_path(), i.time_deleted, trash_fine_time(&i.id))
+        })
+    };
+    // First only the trash folders that serve these paths: the full listing also looks at every
+    // other mount, where a slow network mount holds the undo for most of a minute.
+    #[cfg(not(windows))]
+    let near = pick(super::trashnear::items_for(paths));
+    #[cfg(windows)]
+    let near = Vec::new();
+    let wanted = if near.len() == paths.len() {
+        near
+    } else {
+        pick(list_trash()?)
+    };
     if wanted.is_empty() {
         return Err(CoreError::Trash("items are no longer in the trash".into()));
     }
@@ -3894,6 +3906,29 @@ pub(crate) mod test_support {
         isolated_trash::current_root()
     }
 
+    /// For the targeted trash reader: None without an isolated trash, else its folder (None
+    /// until something is trashed into it).
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
+    pub(crate) fn isolated_near_root() -> Option<Option<PathBuf>> {
+        isolated_trash::active().then(isolated_trash::current_root)
+    }
+
+    /// How often this thread asked the isolated trash for the full listing.
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
+    pub(super) fn full_listings() -> usize {
+        isolated_trash::FULL_LISTINGS.get()
+    }
+
     #[cfg(all(
         unix,
         not(target_os = "macos"),
@@ -3911,6 +3946,14 @@ pub(crate) mod test_support {
 
         thread_local! {
             static STACK: RefCell<Vec<Rc<OnceCell<tempfile::TempDir>>>> = const { RefCell::new(Vec::new()) };
+        }
+
+        thread_local! {
+            pub(super) static FULL_LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
+        pub(super) fn active() -> bool {
+            current().is_some()
         }
 
         pub(super) struct Guard {
@@ -4139,6 +4182,7 @@ pub(crate) mod test_support {
 
         pub(super) fn list() -> Option<Result<Vec<trash::TrashItem>>> {
             let slot = current()?;
+            FULL_LISTINGS.set(FULL_LISTINGS.get() + 1);
             let Some(dir) = slot.get() else {
                 return Some(Ok(Vec::new()));
             };
@@ -4223,6 +4267,27 @@ mod tests {
     use super::*;
 
     /// Where the trash refuses (a network drive), undo can delete what it created for good.
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
+    #[test]
+    fn undoing_a_delete_does_not_search_every_mount() {
+        let dir = test_dir();
+        let file = dir.path().join("a b.txt");
+        fs::write(&file, b"keep").unwrap();
+        let journal = UndoJournal::default();
+        trash_items(std::slice::from_ref(&file), &journal).unwrap();
+        assert!(!file.exists());
+        let before = test_support::full_listings();
+        journal.undo().unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"keep");
+        // The full listing visits every mount, slow network drives included.
+        assert_eq!(test_support::full_listings(), before);
+    }
+
     #[test]
     fn undo_permanently_deletes_created_items() {
         let d = test_dir();

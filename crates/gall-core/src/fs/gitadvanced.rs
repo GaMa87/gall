@@ -242,8 +242,12 @@ fn fail(message: impl Into<String>) -> CoreError {
     CoreError::Other(message.into())
 }
 
+fn is_full_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
 fn concrete_commit(path: &Path, value: &str) -> Result<String> {
-    if !matches!(value.len(), 40 | 64) || !value.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if !is_full_id(value) {
         return Err(fail("Select a full commit ID before this operation"));
     }
     let value = value.to_ascii_lowercase();
@@ -952,7 +956,15 @@ fn run(
             "submodule.recurse=false",
         ]);
     // A new worktree writes every file.
-    if let Some(workers) = super::gitgraph::checkout_workers(path) {
+    let new_worktree = match args {
+        ["worktree", "add", rest @ ..] => rest
+            .iter()
+            .position(|arg| *arg == "--")
+            .and_then(|at| rest.get(at + 1))
+            .and_then(|folder| super::gitgraph::new_worktree_workers(path, Path::new(folder))),
+        _ => None,
+    };
+    if let Some(workers) = new_worktree.or_else(|| super::gitgraph::checkout_workers(path)) {
         command.arg("-c").arg(workers);
     }
     command
@@ -974,10 +986,7 @@ fn run(
         )
         .env(
             "GIT_ALLOW_PROTOCOL",
-            if args.contains(&"clone")
-                || git(path, &["config", "--get", "protocol.file.allow"])
-                    .is_ok_and(|v| v.trim() == "always")
-            {
+            if args.contains(&"clone") || super::gitfacts::allows_file_protocol(path) {
                 "https:ssh:git:file"
             } else {
                 "https:ssh:git"
@@ -1455,15 +1464,22 @@ fn require_idle_checkout(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Check operation state before a native checkout or indexed patch.
+/// [`require_idle_checkout`] for the repository whose snapshot `execute` has just checked:
+/// that one already read its status and references, so only the operation and the
+/// conflicts are read again.
+fn require_idle_repository(path: &Path) -> Result<()> {
+    let (operation, conflicts) = super::gitrepository::operation_and_conflicts(path)?;
+    if operation.is_some() || !conflicts.is_empty() {
+        return Err(fail("Finish or abort the current Git operation first"));
+    }
+    Ok(())
+}
+
+/// Check operation state before a native checkout or indexed patch, in the repository whose
+/// snapshot `execute` has just checked.
 fn ready_worktree(path: &Path) -> Result<()> {
-    let state = super::gitrepository::snapshot(path)?;
-    if state
-        .operation
-        .as_deref()
-        .is_some_and(|value| value != "bisect")
-        || !state.conflicts.is_empty()
-    {
+    let (operation, conflicts) = super::gitrepository::operation_and_conflicts(path)?;
+    if operation.as_deref().is_some_and(|value| value != "bisect") || !conflicts.is_empty() {
         return Err(fail("Finish or abort the current Git operation first"));
     }
     Ok(())
@@ -1540,8 +1556,13 @@ fn empty_submodule_destination(path: &Path) -> Result<()> {
 }
 
 fn recover_head(path: &Path) -> Result<()> {
-    let head = git(path, &["rev-parse", "--verify", "HEAD"])?;
-    let head = head.trim();
+    let head = match super::gitfacts::head(path) {
+        Some((id, ..)) => id,
+        None => git(path, &["rev-parse", "--verify", "HEAD"])?
+            .trim()
+            .to_owned(),
+    };
+    let head = head.as_str();
     git(
         path,
         &[
@@ -1554,8 +1575,22 @@ fn recover_head(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The commit BISECT_HEAD names. Git writes it as a file in the Git directory of the work
+/// tree (with the files backend); Git is asked where that file cannot be read.
+fn bisect_head(path: &Path) -> Result<String> {
+    let file = super::gitfacts::marker(path, "BISECT_HEAD")
+        .filter(|file| file.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+        .and_then(|file| std::fs::read_to_string(file).ok());
+    match file {
+        Some(value) if is_full_id(value.trim()) => Ok(value.trim().to_owned()),
+        _ => Ok(git(path, &["rev-parse", "--verify", "BISECT_HEAD"])?
+            .trim()
+            .to_owned()),
+    }
+}
+
 fn checkout_bisect(path: &Path, cancel: &AtomicBool, progress: &impl Fn(String)) -> Result<String> {
-    let value = git(path, &["rev-parse", "--verify", "BISECT_HEAD"])?;
+    let value = bisect_head(path)?;
     let target = concrete_commit(path, value.trim())?;
     super::gitprogress::report_phase(
         "Checking out test revision",
@@ -1742,16 +1777,24 @@ fn created<T>(f: impl FnOnce(&mut std::collections::HashMap<PathBuf, CreatedWork
     f(created.get_or_insert_default())
 }
 
+/// An index refresh of a new worktree: dropping `hurry` calls it off while it still waits
+/// for its time.
+struct Refresh {
+    hurry: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+
 /// Index refreshes of new worktrees that still run, by folder.
-static REFRESHING: std::sync::Mutex<
-    Option<std::collections::HashMap<PathBuf, std::thread::JoinHandle<()>>>,
-> = std::sync::Mutex::new(None);
+static REFRESHING: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Refresh>>> =
+    std::sync::Mutex::new(None);
 
 /// Settles the index of a new worktree in the background. Git for Windows compares file times in
 /// whole seconds, so every file written in the second the checkout wrote the index (28 % of 25 000
 /// files in a measured run) is "racily clean": the first `status` reads and hashes it, which took
 /// 130 to 260 s on a machine with a virus scanner (a refresh of the settled index takes 0.5 s).
-/// One `status` rewrites the index so that nothing is racy; it runs here, off the path of the
+/// One `status` that may write rewrites the index so that nothing is racy
+/// ([`super::gitgraph::refresh_index`]; without it each later `status` hashes the files again,
+/// on Linux 350 ms instead of 50 ms for 50 000 files). It runs here, off the path of the
 /// creation, instead of in the first view or the undo that asks for it. It is `status` and not
 /// `update-index --refresh` because that holds `index.lock` for the whole run and would make other
 /// Git commands in the new worktree fail meanwhile; `status` takes the lock only to write. The
@@ -1764,27 +1807,44 @@ static REFRESHING: std::sync::Mutex<
 fn settle_index_in_background(place: &Path) {
     let folder = place.to_path_buf();
     let work = folder.clone();
-    let handle = std::thread::spawn(move || {
+    let (hurry, wait) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
         // Only on a Windows folder: elsewhere there is no delay per new file to wait out, and the
         // files of a repository in WSL are read through the `\\wsl.localhost` share, which made
         // this 311 s instead of 20 s for the creation row in a measured run.
         if cfg!(windows) && super::gitexec::place(&work).is_none() {
             warm_racy_files(&work);
         }
-        let _ = git(
-            &work,
-            &[
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=no",
-                "--ignore-submodules=all",
-            ],
-        );
+        // An index written in the second of the files leaves them racy: the status that is
+        // to settle them has to come later.
+        if wait.recv_timeout(until_index_second_ends(&work))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            let _ = super::gitgraph::refresh_index(&work);
+        }
     });
     let mut all = REFRESHING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    all.get_or_insert_default().insert(folder, handle);
+    all.get_or_insert_default()
+        .insert(folder, Refresh { hurry, thread });
+}
+
+/// How long until the second in which the index of `place` was written is over, at most
+/// two seconds (the clock of a network share may differ).
+fn until_index_second_ends(place: &Path) -> std::time::Duration {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let written = worktree_git_dir(place)
+        .and_then(|dir| std::fs::metadata(dir.join("index")).ok())
+        .and_then(|index| index.modified().ok())
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+    let (Some(written), Ok(now)) = (written, SystemTime::now().duration_since(UNIX_EPOCH)) else {
+        return Duration::ZERO;
+    };
+    // A little past the boundary: file times come from a coarser clock.
+    (Duration::from_secs(written.as_secs() + 1) + Duration::from_millis(20))
+        .saturating_sub(now)
+        .min(Duration::from_secs(2))
 }
 
 /// Reads, with several threads, the tracked files of `place` that were written in the second the
@@ -1838,17 +1898,30 @@ pub fn warm_racy_files(place: &Path) {
     });
 }
 
-/// Waits for the background refresh of a new worktree, if one runs. An undo calls it so that its
-/// own `status` does not hash the same files at the same time; the speed benchmark calls it so the
-/// undo row measures the undo.
-pub fn settle_index(place: &Path) {
-    let handle = REFRESHING
+fn take_refresh(place: &Path) -> Option<Refresh> {
+    REFRESHING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_mut()
-        .and_then(|all| all.remove(place));
-    if let Some(handle) = handle {
-        let _ = handle.join();
+        .and_then(|all| all.remove(place))
+}
+
+/// Waits until the background refresh of a new worktree is done, if one is to come. The speed
+/// benchmark calls it so the undo row measures the undo.
+pub fn settle_index(place: &Path) {
+    if let Some(Refresh { hurry, thread }) = take_refresh(place) {
+        let _ = thread.join();
+        drop(hurry);
+    }
+}
+
+/// Ends the background refresh of a new worktree before an undo, so that the two do not hash
+/// the same files at the same time: a refresh that runs is waited for, one that still waits
+/// for its time is called off, since the undo's own `status` reads the files anyway.
+fn end_index_refresh(place: &Path) {
+    if let Some(Refresh { hurry, thread }) = take_refresh(place) {
+        drop(hurry);
+        let _ = thread.join();
     }
 }
 
@@ -1971,7 +2044,6 @@ fn quick_worktree(
         Ok(place)
     };
     let place = add().inspect_err(|_| remove_empty(&made))?;
-    settle_index_in_background(&place);
     let mut warnings = Vec::new();
     if let Err(error) = hide_nested(&main, &common, &place, &known) {
         warnings.push(error.to_string());
@@ -1989,6 +2061,8 @@ fn quick_worktree(
         .find(|(folder, _)| Path::new(folder) == main)
         .map_or(&[][..], |(_, command)| command.as_slice());
     let log = after_created(after, &main, &place, &label, &mut warnings, cancel);
+    // Last: it takes `index.lock`, which a Git command of the above must not find taken.
+    settle_index_in_background(&place);
     created(|all| {
         all.insert(
             place.clone(),
@@ -2766,7 +2840,7 @@ fn undo_worktree(
         }
         verify_filtered_checkout_bytes(&place, cancel)
     };
-    settle_index(&place);
+    end_index_refresh(&place);
     let entry = created(|all| all.remove(&place)).ok_or_else(|| {
         fail("This worktree can no longer be undone. Remove it in the Worktrees tab instead")
     })?;
@@ -3304,7 +3378,7 @@ pub fn execute(
                 return Err(fail("Reset the active bisect before updating submodules"));
             }
             // The checkout writes inside this module only. Keep unrelated parent changes in place.
-            require_idle_checkout(p)?;
+            require_idle_repository(p)?;
             let checkout = p.join(&module.path);
             if checkout.join(".git").exists() {
                 initialized_submodule(p, &module.path)?;
@@ -3346,14 +3420,37 @@ pub fn execute(
             // Build output and other untracked files, and changes the checkout does not touch,
             // are no reason to stop (they are what a bisect run leaves behind); `switch` refuses,
             // without changing anything, what it would overwrite.
-            ready_worktree(p)?;
-            let good = concrete_commit(p, &good)?;
-            let bad = concrete_commit(p, &bad)?;
+            // The guard, both commit checks and the ancestry are independent reads: they run
+            // side by side, and their errors are reported in this order.
+            let (first, last) = (good.as_str(), bad.as_str());
+            let (ready, good, bad, ancestor) = std::thread::scope(|scope| {
+                let good = scope.spawn(|| concrete_commit(p, first));
+                let bad = scope.spawn(|| concrete_commit(p, last));
+                // Only for two full IDs; any other value fails its commit check first.
+                let ancestor = (is_full_id(first) && is_full_id(last)).then(|| {
+                    scope.spawn(|| {
+                        let (first, last) = (first.to_ascii_lowercase(), last.to_ascii_lowercase());
+                        git(p, &["merge-base", "--is-ancestor", &first, &last]).is_ok()
+                    })
+                });
+                let ancestor = ancestor.map(joined).transpose();
+                (ready_worktree(p), joined(good), joined(bad), ancestor)
+            });
+            ready?;
+            let good = good??;
+            let bad = bad??;
             if good == bad {
                 return Err(fail("Good and bad commits must differ"));
             }
-            git(p, &["merge-base", "--is-ancestor", &good, &bad])
-                .map_err(|_| fail("The good commit must be an ancestor of the bad commit"))?;
+            let ancestor = match ancestor? {
+                Some(ancestor) => ancestor,
+                None => git(p, &["merge-base", "--is-ancestor", &good, &bad]).is_ok(),
+            };
+            if !ancestor {
+                return Err(fail(
+                    "The good commit must be an ancestor of the bad commit",
+                ));
+            }
             recover_head(p)?;
             // Separate candidate selection from checkout so ignored collisions
             // abort the move instead of being overwritten by Git's bisect helper.
@@ -3386,7 +3483,7 @@ pub fn execute(
             if matches!(request, Request::BisectCheckout) {
                 return checkout_bisect(p, cancel, &progress);
             }
-            if git(p, &["rev-parse", "--verify", "BISECT_HEAD"]).is_err() {
+            if bisect_head(p).is_err() {
                 return Err(fail("This bisect was started in another client. Continue it there or use Finish / reset"));
             }
             if state
@@ -5425,6 +5522,48 @@ mod tests {
                 .to_string();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    /// The refresh of a new worktree has to write the index, or every later `status` reads
+    /// the files of the checkout again.
+    #[test]
+    fn the_index_refresh_of_a_new_worktree_writes_the_index() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path();
+        git(p, &["init", "-q"]).unwrap();
+        std::fs::write(p.join("a.txt"), "a\n").unwrap();
+        git(p, &["add", "--all"]).unwrap();
+        // A file time the index does not hold, as after a racy checkout.
+        std::fs::File::options()
+            .write(true)
+            .open(p.join("a.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(100))
+            .unwrap();
+        let index = || std::fs::read(p.join(".git/index")).unwrap();
+        let before = index();
+        git(p, &["status", "--porcelain=v1"]).unwrap();
+        assert_eq!(index(), before, "an ordinary status writes nothing");
+        settle_index_in_background(p);
+        settle_index(p);
+        assert_ne!(index(), before);
+        // Called off while it waits, it does not run, although there is something to write.
+        std::fs::File::options()
+            .write(true)
+            .open(p.join("a.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(200))
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(p.join(".git/index"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1))
+            .unwrap();
+        let before = index();
+        settle_index_in_background(p);
+        end_index_refresh(p);
+        assert_eq!(index(), before);
     }
 
     #[test]

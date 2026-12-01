@@ -19,8 +19,10 @@ import {
   formatCodecLabel,
   formatMediaDuration,
   formatMediaMeta,
+  startVideoProbe,
 } from "../core/mediaPreview";
 import { imageRefresh, loadImageSnapshot } from "../core/imageRefresh";
+import { VIDEO_FIT_LABELS, nextVideoFit, normalizeVideoFit, videoFitStyle } from "../core/mediaFit";
 import { onFolderChanged } from "../state/controllers";
 import { segments } from "../core/diffRows";
 import { isBrowsableArchive } from "../core/archive";
@@ -29,7 +31,7 @@ import { createStlViewer, type StlViewer } from "../core/stlView";
 import { formatSize } from "../core/format";
 import { basename, parent } from "../core/path";
 import * as A from "../state/actions";
-import { useStore } from "../state/store";
+import { getState, useStore } from "../state/store";
 import { FileIcon, Icon } from "./Icon";
 
 export function usePreviewInfo(entry: FileEntry | null): PreviewInfo | null {
@@ -89,7 +91,7 @@ export function Preview({ entry, info, big }: { entry: FileEntry; info: PreviewI
       return <ImagePreview key={entry.path} path={src} w={info.width} h={info.height} />;
     case "video":
     case "audio":
-      return <MediaPreview key={entry.path} path={src} size={entry.size} kind={kind} big={big} preferFfmpeg={info.useFfmpeg} />;
+      return <MediaPreview key={entry.path} path={src} size={info.mediaBytes ?? entry.size} kind={kind} big={big} preferFfmpeg={info.useFfmpeg} />;
     case "pdf":
       return <PdfPreview key={entry.path} path={src} />;
     case "model":
@@ -449,6 +451,7 @@ function NativeMediaPlayer({
     else if (e.key === "]") { m.pause(); m.currentTime += 1 / 30; }
     else if (e.key === "[") { m.pause(); m.currentTime = Math.max(0, m.currentTime - 1 / 30); }
     else if (e.key === "k" || e.key === "K") (m.paused ? m.play() : m.pause());
+    else if ((e.key === "f" || e.key === "F") && kind === "video" && !e.ctrlKey && !e.metaKey && !e.altKey) cycleVideoFit();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -527,8 +530,40 @@ function NativeMediaPlayer({
       onErrorRef.current(me?.message ? `${what}: ${me.message}` : what);
     },
     className: "pv-media",
+    style: kind === "video" ? videoFitStyle(settings.videoFit) : undefined,
   };
-  return kind === "video" ? <video {...common} /> : <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}><Icon name="audio" size={64} /><audio {...common} /></div>;
+  return kind === "video" ? (
+    <div className="pv-native-stage">
+      <video {...common} />
+      <VideoFitButton floating />
+    </div>
+  ) : (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}><Icon name="audio" size={64} /><audio {...common} /></div>
+  );
+}
+
+/** Same action as the fit button; bound to f in the video players. */
+function cycleVideoFit() {
+  void A.updateSettings({ videoFit: nextVideoFit(getState().settings?.videoFit) });
+}
+
+/** Fit control beside the playback buttons; the current mode is in its tooltip. */
+function VideoFitButton({ floating = false }: { floating?: boolean }) {
+  const fit = normalizeVideoFit(useStore((s) => s.settings?.videoFit));
+  const title = `${tt("Video preview size")}: ${tt(VIDEO_FIT_LABELS[fit])}`;
+  return (
+    <button
+      type="button"
+      className={floating ? "pv-ff-btn pv-fit-float pv-video-fit" : "pv-ff-btn pv-video-fit"}
+      title={title}
+      aria-label={title}
+      // Keep the player focused so k, arrows and [ ] keep working after a click.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => void A.updateSettings({ videoFit: nextVideoFit(fit) })}
+    >
+      <Icon name="fit" size={14} />
+    </button>
+  );
 }
 
 /**
@@ -573,11 +608,15 @@ function MediaPreview({
     setAllowLargeNative(false);
     setNativeErr(null);
     setFfFailed(false);
-    api.videoProbe(path)
-      .then((r) => alive && setProbe(r))
-      .catch(() => {})
-      .finally(() => alive && setProbing(false));
-    return () => { alive = false; };
+    const stop = startVideoProbe(path, (r) => {
+      if (!alive) return;
+      if (r) setProbe(r);
+      setProbing(false);
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
   }, [path, kind]);
 
   const mediaBase = getMediaBase();
@@ -691,7 +730,7 @@ function MediaPreview({
       {kind === "video" ? (
         <div className="pv-poster-stage" onClick={() => activate(true)}>
           {probe?.poster ? (
-            <img className="pv-poster-img" src={fileSrc(probe.poster)} draggable={false} />
+            <img className="pv-poster-img" src={fileSrc(probe.poster)} style={videoFitStyle(settings.videoFit)} draggable={false} />
           ) : (
             <div className="pv-standby-placeholder">
               <Icon name="video" size={big ? 72 : 52} />
@@ -704,7 +743,7 @@ function MediaPreview({
             aria-label={tt("Play (k)")}
             onClick={(e) => { e.stopPropagation(); activate(true); }}
           >
-            {waitingForPlay ? "…" : "▶"}
+            {waitingForPlay ? "…" : <Icon name="play" style={{ fill: "currentColor" }} />}
           </button>
         </div>
       ) : (
@@ -870,6 +909,7 @@ function FfmpegMediaPlayer({
     let drawing = false;
     const queue: Uint8Array[] = [];
     let wakeDrain: (() => void) | null = null;
+    let takenAt = performance.now();
 
     const finishIfDone = () => {
       if (disposed || !videoDone || !audioDone) return;
@@ -991,7 +1031,16 @@ function FfmpegMediaPlayer({
               if (wallStart === null) wallStart = performance.now();
             }
             while (!disposed && !ctl.signal.aborted && queue.length >= 4) {
-              await new Promise<void>((resolve) => { wakeDrain = resolve; });
+              await new Promise<void>((resolve) => {
+                wakeDrain = resolve;
+                setTimeout(resolve, 250);
+              });
+              // Animation frames can stop in a hidden window. Keep reading and drop old frames:
+              // WebKitGTK buffers whatever is left unread.
+              if (queue.length >= 4 && performance.now() - takenAt > 1000) {
+                shownIdx += queue.length - 3;
+                queue.splice(0, queue.length - 3);
+              }
             }
           }
           if (!disposed && !ctl.signal.aborted && framesDelivered === 0 && queue.length === 0) {
@@ -1020,6 +1069,7 @@ function FfmpegMediaPlayer({
         if (shownIdx < 0 || targetIdx > shownIdx) {
           let frame = queue.shift()!;
           shownIdx++;
+          takenAt = performance.now();
           // Drop stale buffered frames if decoding fell behind real time.
           while (queue.length > 0 && shownIdx < targetIdx) {
             frame = queue.shift()!;
@@ -1099,6 +1149,7 @@ function FfmpegMediaPlayer({
     else if (e.key === "]" && hasVideo) seekTo(timeRef.current + 1 / fps, false);
     else if (e.key === "[" && hasVideo) seekTo(timeRef.current - 1 / fps, false);
     else if (e.key === "k" || e.key === "K") togglePlay();
+    else if ((e.key === "f" || e.key === "F") && hasVideo && !e.ctrlKey && !e.metaKey && !e.altKey) cycleVideoFit();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -1111,12 +1162,12 @@ function FfmpegMediaPlayer({
       {hasVideo ? (
         <div className="pv-ff-stage" onClick={togglePlay}>
           {!hasFrame && probe.poster && (
-            <img className="pv-ff-canvas" src={fileSrc(probe.poster)} draggable={false} />
+            <img className="pv-ff-canvas" src={fileSrc(probe.poster)} style={videoFitStyle(settings.videoFit)} draggable={false} />
           )}
           <canvas
             ref={canvasRef}
             className="pv-ff-canvas"
-            style={hasFrame ? undefined : { position: "absolute", opacity: 0, pointerEvents: "none" }}
+            style={{ ...videoFitStyle(settings.videoFit), ...(hasFrame ? {} : { position: "absolute", opacity: 0, pointerEvents: "none" }) }}
           />
         </div>
       ) : (
@@ -1158,6 +1209,7 @@ function FfmpegMediaPlayer({
             {muted ? "🔇" : "🔊"}
           </button>
         )}
+        <VideoFitButton />
         <button
           type="button"
           className="pv-ff-btn"

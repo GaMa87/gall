@@ -1,6 +1,7 @@
 //! Self-update capability detection, signature verification, installation, and startup bootstrapper.
 
 pub mod bootstrap;
+pub mod build_match;
 pub mod install;
 pub mod verify;
 
@@ -247,9 +248,21 @@ impl CapabilityProbe {
         let base_version_env = std::env::var(BASE_VERSION_ENV)
             .ok()
             .filter(|v| !v.trim().is_empty());
+        // Under Rosetta 2 the next update fetches the Apple silicon build, so an
+        // Intel download on an Apple silicon Mac corrects itself.
+        let host_arch = build_match::host_arch();
+        let arch = if build_match::updater_should_switch(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            host_arch,
+        ) {
+            host_arch
+        } else {
+            std::env::consts::ARCH
+        };
         Self {
             os: std::env::consts::OS,
-            arch: std::env::consts::ARCH,
+            arch,
             pubkey,
             current_version,
             current_exe,

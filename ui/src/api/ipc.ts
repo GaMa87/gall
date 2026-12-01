@@ -232,7 +232,8 @@ export const api = {
   historyRemove: (path: string | null) => invoke<void>("history_remove", { path }),
 
   previewInfo: (path: string) => invoke<T.PreviewInfo>("preview_info", { path }),
-  videoProbe: (path: string) => invoke<T.VideoProbe>("video_probe", { path }),
+  videoProbe: (path: string, ticket: number) => invoke<T.VideoProbe>("video_probe", { path, ticket }),
+  videoProbeCancel: (ticket: number) => invoke<void>("video_probe_cancel", { ticket }),
   excerpts: (paths: string[], lines: number) => invoke<(string | null)[]>("excerpts", { paths, lines }),
   watch: (path: string) => invoke<void>("watch", { path }),
   unwatch: (path: string) => invoke<void>("unwatch", { path }),
@@ -283,6 +284,7 @@ export const api = {
   openElevated: (path: string) => invoke<void>("open_elevated", { path }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   trashList: () => invoke<T.TrashEntry[]>("trash_list"),
+  trashListLocal: () => invoke<T.TrashEntry[] | null>("trash_list_local"),
   trashRestore: (ids: string[]) => invoke<void>("trash_restore", { ids }),
   /** Deletes for good; no ids = empty the trash. */
   trashPurge: (ids: string[]) => invoke<void>("trash_purge", { ids }),

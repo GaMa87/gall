@@ -71,12 +71,12 @@ jobs:
           ldd /usr/bin/gall | tee ldd.txt
           ! grep -q 'not found' ldd.txt
 
-      - name: Binary starts (no --version/--help; stays up 15 s under Xvfb)
+      - name: Binary starts (stays up 15 s under Xvfb)
         run: |
-          # gall has no --version/--help: unknown flags are logged and the window opens.
+          # No arguments: --version prints and exits in newer releases.
           set +e
           sudo -u builder env WEBKIT_DISABLE_COMPOSITING_MODE=1 \
-            xvfb-run -a timeout 15 gall --version > run.log 2>&1
+            xvfb-run -a timeout 15 gall > run.log 2>&1
           rc=$?
           set -e
           cat run.log
@@ -249,7 +249,7 @@ jobs:
         run: |
           set +e
           useradd -m tester
-          su tester -c 'env WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a timeout 15 gall --version' > run.log 2>&1
+          su tester -c 'env WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a timeout 15 gall' > run.log 2>&1
           rc=$?
           set -e
           cat run.log

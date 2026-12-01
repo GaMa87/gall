@@ -792,8 +792,8 @@ pub(crate) fn diff_text_with_cancel(
             // Moved lines are not edits of their neighbours: leave them out of pairing.
             let ia: Vec<usize> = (a0..a1).filter(|&i| !moved_a[i]).collect();
             let ib: Vec<usize> = (b0..b1).filter(|&j| !moved_b[j]).collect();
-            let la: Vec<String> = ia.iter().map(|&i| left[i].clone()).collect();
-            let lb: Vec<String> = ib.iter().map(|&j| right[j].clone()).collect();
+            let la: Vec<&str> = ia.iter().map(|&i| left[i].as_str()).collect();
+            let lb: Vec<&str> = ib.iter().map(|&j| right[j].as_str()).collect();
             for (i, j) in pair_lines(&la, &lb) {
                 check()?;
                 let (a, b) = (ia[i], ib[j]);
@@ -855,49 +855,68 @@ const PAIR_MAX_CELLS: usize = 40_000;
 /// Similarity 0..1 of two lines: Dice coefficient of their character bigrams,
 /// ignoring leading and trailing whitespace.
 fn line_similarity(a: &str, b: &str) -> f32 {
-    let (a, b) = (a.trim(), b.trim());
-    if a == b {
-        return 1.0;
+    Bigrams::of(a).similarity(&Bigrams::of(b))
+}
+
+/// A line made ready for [`line_similarity`] once, however many lines it is compared with:
+/// trimmed, with its character bigrams sorted, so that the bigrams two lines share are
+/// counted by one merge.
+struct Bigrams<'a> {
+    text: &'a str,
+    sorted: Vec<(char, char)>,
+}
+
+impl<'a> Bigrams<'a> {
+    fn of(line: &'a str) -> Self {
+        let text = line.trim();
+        let mut sorted: Vec<(char, char)> = text.chars().zip(text.chars().skip(1)).collect();
+        sorted.sort_unstable();
+        Bigrams { text, sorted }
     }
-    let bigrams = |s: &str| -> Vec<(char, char)> {
-        let c: Vec<char> = s.chars().collect();
-        c.windows(2).map(|w| (w[0], w[1])).collect()
-    };
-    let (ba, bb) = (bigrams(a), bigrams(b));
-    if ba.is_empty() || bb.is_empty() {
-        return 0.0;
-    }
-    let mut counts: std::collections::HashMap<(char, char), i32> = std::collections::HashMap::new();
-    for g in &ba {
-        *counts.entry(*g).or_default() += 1;
-    }
-    let mut common = 0;
-    for g in &bb {
-        if let Some(c) = counts.get_mut(g) {
-            if *c > 0 {
-                *c -= 1;
-                common += 1;
+
+    fn similarity(&self, other: &Self) -> f32 {
+        if self.text == other.text {
+            return 1.0;
+        }
+        let (a, b) = (&self.sorted, &other.sorted);
+        if a.is_empty() || b.is_empty() {
+            return 0.0;
+        }
+        let (mut i, mut j, mut common) = (0, 0, 0usize);
+        while i < a.len() && j < b.len() {
+            match a[i].cmp(&b[j]) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    common += 1;
+                    i += 1;
+                    j += 1;
+                }
             }
         }
+        2.0 * common as f32 / (a.len() + b.len()) as f32
     }
-    2.0 * common as f32 / (ba.len() + bb.len()) as f32
 }
 
 /// Which lines of a replaced block are edits of each other: an order-keeping
 /// alignment that maximises total similarity, so an inserted line does not push
 /// every following line out of step. Lines too different stay unpaired (shown
 /// as removed / added). Returns (left index, right index) within the block.
-fn pair_lines(l: &[String], r: &[String]) -> Vec<(usize, usize)> {
+fn pair_lines(l: &[&str], r: &[&str]) -> Vec<(usize, usize)> {
     let (m, n) = (l.len(), r.len());
     if m * n > PAIR_MAX_CELLS {
         return (0..m.min(n))
-            .filter(|&i| line_similarity(&l[i], &r[i]) >= PAIR_THRESHOLD)
+            .filter(|&i| line_similarity(l[i], r[i]) >= PAIR_THRESHOLD)
             .map(|i| (i, i))
             .collect();
     }
-    let sim: Vec<Vec<f32>> = l
+    let (gl, gr): (Vec<_>, Vec<_>) = (
+        l.iter().map(|x| Bigrams::of(x)).collect(),
+        r.iter().map(|y| Bigrams::of(y)).collect(),
+    );
+    let sim: Vec<Vec<f32>> = gl
         .iter()
-        .map(|x| r.iter().map(|y| line_similarity(x, y)).collect())
+        .map(|x| gr.iter().map(|y| x.similarity(y)).collect())
         .collect();
     // score[i][j]: best total for l[..i] and r[..j]
     let mut score = vec![vec![0f32; n + 1]; m + 1];
@@ -1282,6 +1301,66 @@ mod tests {
         DiffSource::Text {
             label: "t".into(),
             text: s.into(),
+        }
+    }
+
+    /// The similarity of prepared lines is the one the former per-pair count gave, to the bit.
+    #[test]
+    fn prepared_line_similarity_equals_the_plain_count() {
+        fn plain(a: &str, b: &str) -> f32 {
+            let (a, b) = (a.trim(), b.trim());
+            if a == b {
+                return 1.0;
+            }
+            let bigrams = |s: &str| -> Vec<(char, char)> {
+                let c: Vec<char> = s.chars().collect();
+                c.windows(2).map(|w| (w[0], w[1])).collect()
+            };
+            let (ba, bb) = (bigrams(a), bigrams(b));
+            if ba.is_empty() || bb.is_empty() {
+                return 0.0;
+            }
+            let mut counts = std::collections::HashMap::<(char, char), i32>::new();
+            for g in &ba {
+                *counts.entry(*g).or_default() += 1;
+            }
+            let mut common = 0;
+            for g in &bb {
+                if let Some(c) = counts.get_mut(g) {
+                    if *c > 0 {
+                        *c -= 1;
+                        common += 1;
+                    }
+                }
+            }
+            2.0 * common as f32 / (ba.len() + bb.len()) as f32
+        }
+        let lines = [
+            "",
+            " ",
+            "a",
+            " a ",
+            "aa",
+            "aaaa",
+            "aaab",
+            "abab",
+            "baba",
+            "let x = 1;",
+            "  let x = 2;",
+            "let y = x + 1; // aaa",
+            "čšž ČŠŽ 日本語",
+            "日本語 čšž",
+            "\tfn main() {}\t",
+            "fn main() { }",
+        ];
+        for a in lines {
+            for b in lines {
+                assert_eq!(
+                    line_similarity(a, b).to_bits(),
+                    plain(a, b).to_bits(),
+                    "{a:?} {b:?}"
+                );
+            }
         }
     }
 
@@ -1971,29 +2050,58 @@ pub fn image_diff(a: &Path, b: &Path, out: &Path) -> Result<ImageDiff> {
                 p.display()
             )));
         }
+        // `into_rgba8` keeps the decoded buffer of a picture that already is RGBA.
         Ok(image::open(p)
             .map_err(|e| CoreError::Other(format!("{}: {e}", p.display())))?
-            .to_rgba8())
+            .into_rgba8())
     };
-    let (ia, ib) = (open(a)?, open(b)?);
+    // Decoding is most of the time, so the two pictures are decoded side by side. When
+    // both fail, the error of the first one is reported.
+    let (ia, ib) = std::thread::scope(|scope| {
+        let right = scope.spawn(|| open(b));
+        let left = open(a);
+        let right = right
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (left, right)
+    });
+    let (ia, ib) = (ia?, ib?);
     let (w, h) = (ia.width().min(ib.width()), ia.height().min(ib.height()));
     let mut out_img = image::RgbaImage::new(w, h);
     let (mut changed, mut max_delta) = (0u64, 0u8);
-    for y in 0..h {
-        for x in 0..w {
-            let (pa, pb) = (ia.get_pixel(x, y).0, ib.get_pixel(x, y).0);
-            let d = (0..4).map(|c| pa[c].abs_diff(pb[c])).max().unwrap_or(0);
-            max_delta = max_delta.max(d);
-            let px = if d > PIXEL_THRESHOLD {
-                changed += 1;
-                [235, 40, 70, 255]
-            } else {
-                // faded luminance of the left image as context
-                let l = (0.299 * pa[0] as f32 + 0.587 * pa[1] as f32 + 0.114 * pa[2] as f32) as u8;
-                let f = 170 + l / 3;
-                [f, f, f, 255]
-            };
-            out_img.put_pixel(x, y, image::Rgba(px));
+    // Row by row over the raw bytes: the rows of a wider picture are longer than `row`.
+    let row = w as usize * 4;
+    if row > 0 {
+        let rows = out_img
+            .chunks_exact_mut(row)
+            .zip(ia.chunks_exact(ia.width() as usize * 4))
+            .zip(ib.chunks_exact(ib.width() as usize * 4));
+        for ((out_row, a_row), b_row) in rows {
+            let pixels = out_row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(a_row.as_chunks::<4>().0)
+                .zip(b_row.as_chunks::<4>().0);
+            for ((out_px, pa), pb) in pixels {
+                let d = pa[0]
+                    .abs_diff(pb[0])
+                    .max(pa[1].abs_diff(pb[1]))
+                    .max(pa[2].abs_diff(pb[2]))
+                    .max(pa[3].abs_diff(pb[3]));
+                max_delta = max_delta.max(d);
+                let px = if d > PIXEL_THRESHOLD {
+                    changed += 1;
+                    [235, 40, 70, 255]
+                } else {
+                    // faded luminance of the left image as context
+                    let l =
+                        (0.299 * pa[0] as f32 + 0.587 * pa[1] as f32 + 0.114 * pa[2] as f32) as u8;
+                    let f = 170 + l / 3;
+                    [f, f, f, 255]
+                };
+                *out_px = px;
+            }
         }
     }
     out_img
@@ -2031,6 +2139,62 @@ mod image_tests {
         let d = image_diff(&pa, &pb, &po).unwrap();
         assert_eq!((d.compared, d.changed, d.max_delta), (100, 5, 255));
         assert!(po.exists());
+    }
+
+    /// The row-by-row loop against a plain pixel-by-pixel one, with pictures of
+    /// different sizes (so their rows have different lengths).
+    #[test]
+    fn matches_a_pixel_by_pixel_comparison_of_different_sizes() {
+        let t = tempfile::tempdir().unwrap();
+        let (pa, pb, po) = (
+            t.path().join("a.png"),
+            t.path().join("b.png"),
+            t.path().join("d.png"),
+        );
+        let noise = |x: u32, y: u32, c: u32, seed: u32| {
+            ((x * 31 + y * 17 + c * 7 + seed * (x % 3)) % 251) as u8
+        };
+        let picture = |w, h, seed| {
+            image::RgbaImage::from_fn(w, h, |x, y| {
+                image::Rgba(std::array::from_fn(|c| noise(x, y, c as u32, seed)))
+            })
+        };
+        for (left, right) in [((37, 23), (29, 31)), ((29, 31), (37, 23)), ((1, 1), (5, 5))] {
+            let (a, b) = (picture(left.0, left.1, 0), picture(right.0, right.1, 9));
+            a.save(&pa).unwrap();
+            b.save(&pb).unwrap();
+            let d = image_diff(&pa, &pb, &po).unwrap();
+            assert_eq!((d.left_size, d.right_size), (left, right));
+            let out = image::open(&po).unwrap().into_rgba8();
+            assert_eq!(out.dimensions(), (left.0.min(right.0), left.1.min(right.1)));
+            let (mut changed, mut max_delta) = (0, 0);
+            for (x, y, px) in out.enumerate_pixels() {
+                let (p, q) = (a.get_pixel(x, y).0, b.get_pixel(x, y).0);
+                let delta = (0..4).map(|c| p[c].abs_diff(q[c])).max().unwrap();
+                max_delta = max_delta.max(delta);
+                let expected = if delta > PIXEL_THRESHOLD {
+                    changed += 1;
+                    [235, 40, 70, 255]
+                } else {
+                    let l = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) as u8;
+                    let f = 170 + l / 3;
+                    [f, f, f, 255]
+                };
+                assert_eq!(px.0, expected, "pixel {x},{y}");
+            }
+            assert_eq!((d.changed, d.max_delta), (changed, max_delta));
+        }
+    }
+
+    #[test]
+    fn the_first_picture_is_the_one_reported_when_both_fail() {
+        let t = tempfile::tempdir().unwrap();
+        let (pa, pb) = (t.path().join("first.png"), t.path().join("second.png"));
+        let error = image_diff(&pa, &pb, &t.path().join("d.png"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("first.png"), "{error}");
+        assert!(!error.contains("second.png"), "{error}");
     }
 
     #[test]

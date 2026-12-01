@@ -71,24 +71,18 @@ export class MjpegFrameParser {
     merged.set(this.buf, 0);
     merged.set(chunk, this.buf.length);
     this.buf = merged;
-    if (this.buf.length > MAX_BUFFER_BYTES) {
-      // Drop oldest data up to the last boundary so a corrupt stream cannot grow unboundedly.
-      const last = indexOfBytes(this.buf, BOUNDARY_BYTES, Math.max(0, this.buf.length - 1024 * 1024));
-      this.buf = last >= 0 ? this.buf.slice(last) : new Uint8Array(0);
-    }
-
     const frames: Uint8Array[] = [];
     for (;;) {
       const bStart = indexOfBytes(this.buf, BOUNDARY_BYTES, 0);
       if (bStart < 0) {
         // Keep a short tail in case the boundary itself is split across chunks.
         if (this.buf.length > BOUNDARY_BYTES.length) {
-          this.buf = this.buf.slice(this.buf.length - BOUNDARY_BYTES.length);
+          this.buf = this.buf.subarray(this.buf.length - BOUNDARY_BYTES.length);
         }
         break;
       }
       if (bStart > 0) {
-        this.buf = this.buf.slice(bStart);
+        this.buf = this.buf.subarray(bStart);
       }
 
       let sepLen = 4;
@@ -106,12 +100,12 @@ export class MjpegFrameParser {
       if (lenMatch) {
         const len = Number(lenMatch[1]);
         if (!Number.isFinite(len) || len < 0 || len > MAX_BUFFER_BYTES) {
-          this.buf = this.buf.slice(bodyStart);
+          this.buf = this.buf.subarray(bodyStart);
           continue;
         }
         if (this.buf.length < bodyStart + len) break;
         if (len > 0) frames.push(this.buf.slice(bodyStart, bodyStart + len));
-        this.buf = this.buf.slice(bodyStart + len);
+        this.buf = this.buf.subarray(bodyStart + len);
         continue;
       }
 
@@ -123,8 +117,16 @@ export class MjpegFrameParser {
         bodyEnd--;
       }
       if (bodyEnd > bodyStart) frames.push(this.buf.slice(bodyStart, bodyEnd));
-      this.buf = this.buf.slice(nextBoundary);
+      this.buf = this.buf.subarray(nextBoundary);
     }
+    // Cap only what is left after parsing: WebKitGTK can deliver everything it buffered in one
+    // chunk, and trimming before parsing would silently drop most of the frames.
+    if (this.buf.length > MAX_BUFFER_BYTES) {
+      // Drop oldest data up to the last boundary so a corrupt stream cannot grow unboundedly.
+      const last = indexOfBytes(this.buf, BOUNDARY_BYTES, Math.max(0, this.buf.length - 1024 * 1024));
+      this.buf = last >= 0 ? this.buf.slice(last) : new Uint8Array(0);
+    }
+
     return frames;
   }
 }

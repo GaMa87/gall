@@ -84,6 +84,7 @@ pub fn compare(left: &Path, right: &Path, cancel: &AtomicBool) -> Result<Option<
     };
     let short = out.left_size.min(out.right_size);
     const CHUNK: usize = 1 << 20;
+    const BLOCK: usize = 4 << 10;
     let (mut ba, mut bb) = (vec![0u8; CHUNK], vec![0u8; CHUNK]);
     let mut pos = 0u64;
     let mut open: Option<(u64, u64)> = None; // the range being built
@@ -105,18 +106,27 @@ pub fn compare(left: &Path, right: &Path, cancel: &AtomicBool) -> Result<Option<
         let nb = read_full(&mut b, &mut bb).ctx("read", right)?;
         let n = na.min(nb);
         if ba[..n] != bb[..n] {
-            for i in 0..n {
-                if ba[i] != bb[i] {
-                    let at = pos + i as u64;
-                    out.differing += 1;
-                    open = match open {
-                        Some((s, e)) if at < e + MERGE_GAP => Some((s, at + 1)),
-                        Some(r) => {
-                            push(&mut out, r);
-                            Some((at, at + 1))
-                        }
-                        None => Some((at, at + 1)),
-                    };
+            // Only the blocks that differ are looked at byte by byte: comparing a whole
+            // block is many times faster, and differences are usually far apart.
+            let blocks = ba[..n].chunks(BLOCK).zip(bb[..n].chunks(BLOCK));
+            for (k, (block_a, block_b)) in blocks.enumerate() {
+                if block_a == block_b {
+                    continue;
+                }
+                let start = pos + (k * BLOCK) as u64;
+                for (i, (x, y)) in block_a.iter().zip(block_b).enumerate() {
+                    if x != y {
+                        let at = start + i as u64;
+                        out.differing += 1;
+                        open = match open {
+                            Some((s, e)) if at < e + MERGE_GAP => Some((s, at + 1)),
+                            Some(r) => {
+                                push(&mut out, r);
+                                Some((at, at + 1))
+                            }
+                            None => Some((at, at + 1)),
+                        };
+                    }
                 }
             }
         }
@@ -188,6 +198,39 @@ mod tests {
         )
         .unwrap()
         .unwrap()
+    }
+
+    /// Differences around the edges of the 4 KiB blocks and the 1 MiB reads, against a
+    /// byte-by-byte count.
+    #[test]
+    fn ranges_across_block_and_chunk_edges() {
+        let a = vec![7u8; (2 << 20) + 5_000];
+        let mut b = a.clone();
+        let changed = [
+            0,
+            4_095,
+            4_096,
+            8_190,
+            8_193,
+            (1 << 20) - 1,
+            1 << 20,
+            (2 << 20) + 4_999,
+        ];
+        for at in changed {
+            b[at] = 8;
+        }
+        let r = diff(&a, &b);
+        assert_eq!(r.differing, changed.len() as u64);
+        assert_eq!(
+            r.ranges,
+            vec![
+                (0, 1),
+                (4_095, 4_097),
+                (8_190, 8_194),
+                ((1 << 20) - 1, (1 << 20) + 1),
+                ((2 << 20) + 4_999, (2 << 20) + 5_000),
+            ]
+        );
     }
 
     #[test]
@@ -333,7 +376,13 @@ mod tests {
     fn multi_gib_sparse_files_compare_via_hole_skipping() {
         let d = tempfile::tempdir().unwrap();
         let (pa, pb) = (d.path().join("a.bin"), d.path().join("b.bin"));
-        let size = 4u64 << 30; // 4 GiB sparse
+        // 4 GiB sparse on Linux. Elsewhere holes are not skipped and both files are read
+        // in full, which took minutes on CI, so they are small there.
+        let size: u64 = if cfg!(target_os = "linux") {
+            4 << 30
+        } else {
+            8 << 20
+        };
         for p in [&pa, &pb] {
             std::fs::File::create(p).unwrap().set_len(size).unwrap();
         }

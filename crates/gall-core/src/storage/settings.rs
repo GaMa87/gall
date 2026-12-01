@@ -106,6 +106,18 @@ pub enum VideoSeek {
     Fraction,
 }
 
+/// How a video frame is fitted into the preview pane. `Contain` keeps the whole frame,
+/// including tall videos, visible; the other modes are explicit user choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum VideoFit {
+    #[default]
+    Contain,
+    Cover,
+    Width,
+    Actual,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum KeyboardProfile {
@@ -187,6 +199,8 @@ pub struct Settings {
     pub worktree_locations: BTreeMap<String, String>,
     /// Switching with local changes keeps them with their branch and brings them back on return (`fs::gitwip`). Off by default.
     pub git_branch_wip: bool,
+    /// Opening the Git workspace looks for new commits on the remotes in the background (`fs::gitautofetch`).
+    pub git_auto_fetch: bool,
     /// Commands of the user for the Git workspace (arguments, never a shell string), with the variables of `fs::gitcustom`.
     pub git_commands: Vec<GitCommandDef>,
     /// Main worktree folder → the command (program and arguments) run in a new worktree after it was created.
@@ -257,6 +271,8 @@ pub struct Settings {
     // Preview (M:preview1)
     pub preview_text_limit: usize,
     pub autoplay_media: bool,
+    /// Fit mode for video frames and posters in the preview pane.
+    pub video_fit: VideoFit,
     pub video_seek: VideoSeek,
     pub video_seek_seconds: u32,
     pub video_seek_fraction: u32,
@@ -435,6 +451,7 @@ impl Default for Settings {
             git_forecast_branches: 50,
             worktree_locations: BTreeMap::new(),
             git_branch_wip: false,
+            git_auto_fetch: true,
             git_commands: Vec::new(),
             worktree_commands: BTreeMap::new(),
             worktree_links: BTreeMap::new(),
@@ -480,6 +497,7 @@ impl Default for Settings {
 
             preview_text_limit: 256 * 1024,
             autoplay_media: false,
+            video_fit: VideoFit::Contain,
             video_seek: VideoSeek::Fraction,
             video_seek_seconds: 10,
             video_seek_fraction: 8,
@@ -512,7 +530,7 @@ impl Default for Settings {
 
 #[cfg(test)]
 mod defaults_tests {
-    use super::{Settings, DEFAULTS_VERSION};
+    use super::{Settings, VideoFit, DEFAULTS_VERSION};
 
     #[test]
     fn old_defaults_move_once_and_a_later_choice_is_kept() {
@@ -568,6 +586,15 @@ mod defaults_tests {
     #[test]
     fn fresh_settings_need_no_migration() {
         assert!(!Settings::default().migrate_defaults());
+    }
+
+    #[test]
+    fn missing_video_fit_keeps_the_whole_frame() {
+        // Settings written before this option existed get the new whole-frame default.
+        let s: Settings = serde_json::from_str(r#"{"defaultsVersion":3}"#).unwrap();
+        assert_eq!(s.video_fit, VideoFit::Contain);
+        let explicit: Settings = serde_json::from_str(r#"{"videoFit":"width"}"#).unwrap();
+        assert_eq!(explicit.video_fit, VideoFit::Width);
     }
 
     #[test]

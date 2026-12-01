@@ -303,6 +303,42 @@ fn skill_cmd(args: &[String], dirs: &AppDirs, out: &mut dyn FnMut(String)) -> Re
     }
 }
 
+const HELP: &str = "\
+Gall, a keyboard-first file manager.
+
+Usage:
+  gall [PATH...]                       open folders, or select files in their folder
+  gall -p2 PATH                        open PATH in the right pane
+  gall PATH --newtab                   open PATH in a new tab
+  gall --new-window [PATH...]          open another window (also -w)
+  gall select ITEM...                  open the folder with ITEM selected (also --select, -s)
+  gall diff A B [--wait]               compare two files or folders (also --compare)
+  gall compare-files [-- FILE]         choose the files to compare in a dialog
+  gall merge BASE LOCAL REMOTE OUTPUT  three-way merge
+  gall git [REPO]                      open the Git workspace (also --git)
+  gall --daemon                        start without a window
+
+Commands without a window:
+  gall search QUERY [--dir FOLDER] [--limit N] [--json]
+  gall grep PATTERN [--dir FOLDER] [--regex] [--word] [--json]
+  gall selection [--json]
+  gall skill install | print
+
+Options:
+  -h, --help                           show this help
+  -V, --version                        show the version";
+
+/// The text for `gall --help` or `gall --version`, which print and exit without starting the app.
+/// Only the first argument counts, so an operand of another command is never taken for them.
+/// The version is that of the binary that was started, before any hand-off to a staged update.
+pub fn info_text(args: &[String]) -> Option<String> {
+    match args.get(1)?.as_str() {
+        "-h" | "--help" => Some(HELP.to_string()),
+        "-V" | "--version" => Some(format!("gall {}", env!("CARGO_PKG_VERSION"))),
+        _ => None,
+    }
+}
+
 /// True when `args[1]` is one of the window-less subcommands (and not a path like `./search`).
 pub fn is_headless(args: &[String]) -> bool {
     matches!(
@@ -376,6 +412,32 @@ mod tests {
             "diff opens a window"
         );
         assert!(!is_headless(&s(&["gall"])));
+    }
+
+    #[test]
+    fn help_and_version_are_answered_only_as_the_first_argument() {
+        let version = format!("gall {}", env!("CARGO_PKG_VERSION"));
+        for flag in ["--version", "-V"] {
+            assert_eq!(info_text(&s(&["gall", flag])), Some(version.clone()));
+        }
+        for flag in ["--help", "-h"] {
+            let help = info_text(&s(&["gall", flag])).unwrap();
+            for word in [
+                "--new-window",
+                "--select",
+                "--compare",
+                "--git",
+                "--daemon",
+                "gall search",
+                "--version",
+            ] {
+                assert!(help.contains(word), "{word}");
+            }
+        }
+        assert_eq!(info_text(&s(&["gall"])), None);
+        assert_eq!(info_text(&s(&["gall", "./--help"])), None);
+        assert_eq!(info_text(&s(&["gall", "grep", "--version"])), None);
+        assert_eq!(info_text(&s(&["gall", "--", "--help"])), None);
     }
 
     #[test]

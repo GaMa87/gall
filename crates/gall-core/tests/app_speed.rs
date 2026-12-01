@@ -24,7 +24,7 @@
 //! omit it for the complete speed check. Use it when recording a new row so existing
 //! limits stay unchanged.
 use gall_core::fs::{
-    archive, archive_view, diff, dircmp, dirsize, grep, index, listing, search, syntax,
+    archive, archive_view, diff, dircmp, dirsize, grep, hexdiff, index, listing, search, syntax,
 };
 use gall_core::storage::Db;
 use gall_core::view::sort;
@@ -98,6 +98,12 @@ struct Fixture {
     seven_z: PathBuf,
     /// A zip archive of the 5 000 source files of `left`, made by `archive::compress`.
     small_zip: PathBuf,
+    /// Two versions of a 12 megapixel photo-like picture.
+    image_a: PathBuf,
+    image_b: PathBuf,
+    /// Two binary files of 128 MiB with one byte changed in every 64 KiB.
+    hex_a: PathBuf,
+    hex_b: PathBuf,
     /// Where the compress and extract rows write (emptied after every run).
     scratch: PathBuf,
 }
@@ -253,6 +259,35 @@ fn build(base: &Path) -> Fixture {
         }
         writer.finish().unwrap();
     }
+    let (image_a, image_b) = (base.join("photo-a.png"), base.join("photo-b.png"));
+    {
+        // Smooth gradients with a little noise, so the PNG is about as hard as a photo.
+        let mut picture = image::RgbaImage::from_fn(4_000, 3_000, |x, y| {
+            let noise = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) >> 29;
+            image::Rgba([
+                (x / 16 + noise) as u8,
+                (y / 12 + noise) as u8,
+                ((x + y) / 28) as u8,
+                255,
+            ])
+        });
+        picture.save(&image_a).unwrap();
+        for y in 1_000..1_200 {
+            for x in 1_500..2_000 {
+                picture.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        picture.save(&image_b).unwrap();
+    }
+    let (hex_a, hex_b) = (base.join("data-a.bin"), base.join("data-b.bin"));
+    {
+        let mut data: Vec<u8> = (0..128usize << 20).map(|i| ((i * 31) >> 3) as u8).collect();
+        std::fs::write(&hex_a, &data).unwrap();
+        for at in (100..data.len()).step_by(64 << 10) {
+            data[at] ^= 0xff;
+        }
+        std::fs::write(&hex_b, &data).unwrap();
+    }
     let scratch = base.join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
     let small_zip = {
@@ -280,6 +315,10 @@ fn build(base: &Path) -> Fixture {
         tar_gz,
         seven_z,
         small_zip,
+        image_a,
+        image_b,
+        hex_a,
+        hex_b,
         scratch,
     }
 }
@@ -471,6 +510,11 @@ fn rows(f: &Fixture) -> Vec<Row<'_>> {
         path: p.to_path_buf(),
     };
     let (a, b) = (file(&f.file_a), file(&f.file_b));
+    let (a3, b3) = (a.clone(), b.clone());
+    let edited_moves = diff::DiffOptions {
+        moves_edited: true,
+        ..Default::default()
+    };
     let (a2, b2) = (a.clone(), b.clone());
     let structural = diff::DiffOptions {
         structural: true,
@@ -497,10 +541,23 @@ fn rows(f: &Fixture) -> Vec<Row<'_>> {
         min_size: Some(1),
         ..cmp(false)
     };
-    // Hidden files are not shown, so every folder is read once more to find what is not listed.
+    // Hidden files are not shown: what is not listed has to be known all the same.
     let unlisted = move || dircmp::DirCmpOptions {
         hidden: false,
         ..cmp(false)
+    };
+    // Where the storage allows it, file contents are compared several at a time: another
+    // way with limits of its own, so each way is measured against its own reference.
+    let (content_row, again_row) = if dircmp::reads_pairs_together(&f.left, &f.right) {
+        (
+            "compare two folders of 5 000 files (content, several at once)",
+            "compare two folders of 5 000 files (content, read again, several at once)",
+        )
+    } else {
+        (
+            "compare two folders of 5 000 files (content)",
+            "compare two folders of 5 000 files (content, read again)",
+        )
     };
     let store: &'static Db = Box::leak(Box::new(Db::open(&f.db).unwrap()));
     let sep = std::path::MAIN_SEPARATOR;
@@ -576,6 +633,12 @@ fn rows(f: &Fixture) -> Vec<Row<'_>> {
             }),
         ),
         (
+            "diff two files of 40 000 lines, finding edited moves",
+            Box::new(move || {
+                diff::compare(&a3, &b3, edited_moves.clone()).is_ok_and(|d| d.text.is_some())
+            }),
+        ),
+        (
             "highlight 40 000 lines",
             Box::new(move || syntax::highlight("a.rs", &lines).is_some()),
         ),
@@ -584,7 +647,7 @@ fn rows(f: &Fixture) -> Vec<Row<'_>> {
             Box::new(move || dircmp::compare_dirs(&left, &right, cmp(false), never).is_ok()),
         ),
         (
-            "compare two folders of 5 000 files (content)",
+            content_row,
             Box::new(move || dircmp::compare_dirs(&left2, &right2, cmp(true), never).is_ok()),
         ),
         (
@@ -592,7 +655,7 @@ fn rows(f: &Fixture) -> Vec<Row<'_>> {
             Box::new(move || dircmp::compare_dirs(&left3, &right3, filtered(), never).is_ok()),
         ),
         (
-            "compare two folders of 5 000 files (content, read again)",
+            again_row,
             Box::new(move || {
                 let fresh = dircmp::DirCmpOptions {
                     fresh: true,
@@ -643,6 +706,20 @@ fn rows(f: &Fixture) -> Vec<Row<'_>> {
         (
             "open one file inside a 7z archive of 5 000 files",
             open_inside(&f.seven_z, "d05/f02600.rs"),
+        ),
+        (
+            "compare two 12 megapixel pictures",
+            Box::new(move || {
+                diff::image_diff(&f.image_a, &f.image_b, &f.scratch.join("difference.png"))
+                    .is_ok_and(|d| d.changed == 100_000)
+            }),
+        ),
+        (
+            "compare two binary files of 128 MiB byte by byte",
+            Box::new(move || {
+                hexdiff::compare(&f.hex_a, &f.hex_b, never)
+                    .is_ok_and(|d| d.is_some_and(|d| d.differing == 2_048))
+            }),
         ),
         (
             "tag 1 000 files",
@@ -766,6 +843,8 @@ fn threaded(row: &str) -> bool {
     ]
     .iter()
     .any(|start| row.starts_with(start))
+        // A content comparison that reads several pairs of files at once.
+        || row.ends_with("several at once)")
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! A hunk belongs to a commit when all lines it replaces come from it; anything else is left
 //! staged. The commits are rewritten as objects without touching the working files or the real
 //! index. HEAD moves only when the result has exactly the old HEAD with the chosen hunks.
-use super::gitgraph::{git, git_with_index, root};
+use super::gitgraph::{git, git_with_index, joined, root};
 use super::gitinspect::{read_git, relative_file};
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
@@ -200,10 +200,16 @@ fn staged_diff(root: &Path) -> Result<String> {
 }
 
 fn token(root: &Path, diff: &str) -> Result<String> {
+    Ok(token_of(&super::gitrepository::snapshot(root)?.token, diff))
+}
+
+/// The token of the staged changes `diff` in the repository state whose snapshot token is
+/// `state`.
+fn token_of(state: &str, diff: &str) -> String {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    super::gitrepository::snapshot(root)?.token.hash(&mut hash);
+    state.hash(&mut hash);
     diff.hash(&mut hash);
-    Ok(format!("{:016x}", hash.finish()))
+    format!("{:016x}", hash.finish())
 }
 
 struct Stack {
@@ -357,10 +363,20 @@ fn propose_inner(path: &Path, cancelled: &dyn Fn() -> bool, cached: bool) -> Res
     };
     check()?;
     let root = root(path)?;
-    let head = head(&root)?;
-    let diff = staged_diff(&root)?;
-    let stack = stack(&root, &head)?;
-    let token = token(&root, &diff)?;
+    // HEAD with the commits on top of it, the staged changes and the repository state for
+    // the token, read side by side (they took about 45 ms one after the other before the
+    // snapshot); errors are reported in the same order as before.
+    let (head, diff, stack, state) = std::thread::scope(|scope| {
+        let state = scope.spawn(|| super::gitrepository::snapshot(&root));
+        let diff = scope.spawn(|| staged_diff(&root));
+        let head = head(&root);
+        let stack = head.as_ref().ok().map(|head| stack(&root, head));
+        (head, joined(diff), stack, joined(state))
+    });
+    let head = head?;
+    let diff = diff??;
+    let stack = stack.ok_or_else(|| fail("Create a commit before absorbing changes"))??;
+    let token = token_of(&state??.token, &diff);
     check()?;
     if cached {
         if let Some(hit) = CACHE.lock().ok().and_then(|cache| {
@@ -588,7 +604,9 @@ fn apply_now(path: &Path, assignments: &[Assignment], expected: &str) -> Result<
     }
     let old_head = head(root)?;
     let diff = staged_diff(root)?;
-    if token(root, &diff)? != expected {
+    // The snapshot above was read for this check too: a second one right after it only
+    // repeated the status of the whole work tree. The check after the rewrite reads it again.
+    if token_of(&state.token, &diff) != expected {
         return Err(fail(
             "The staged changes or the repository changed. Review them again",
         ));
@@ -883,6 +901,49 @@ mod tests {
         assert_eq!(head(p).unwrap(), c);
         assert_eq!(git(p, &["status", "--porcelain"]).unwrap(), before);
         assert_eq!(propose(p).unwrap().hunks.len(), proposal.hunks.len());
+    }
+
+    /// The token of a proposal (read beside the staged changes) is the one `apply` checks, and
+    /// any change of the repository after the proposal, even outside the staged changes, makes
+    /// `apply` refuse it without changing anything.
+    #[test]
+    fn a_proposal_is_applied_only_to_the_state_it_was_made_for() {
+        let (d, [_, _, c]) = stacked();
+        let p = d.path();
+        write(
+            p,
+            "f.txt",
+            &["A1", "a2", "a3", "b1", "b2", "b3", "c1", "c2"],
+        );
+        git(p, &["add", "--all"]).unwrap();
+        let proposal = propose(p).unwrap();
+        assert_eq!(proposal.token, token(p, &staged_diff(p).unwrap()).unwrap());
+        for (change, undo) in [
+            (
+                &(|p: &Path| write(p, "untracked.txt", &["new"])) as &dyn Fn(&Path),
+                &(|p: &Path| std::fs::remove_file(p.join("untracked.txt")).unwrap())
+                    as &dyn Fn(&Path),
+            ),
+            (
+                &|p: &Path| write(p, "base.txt", &["edited"]),
+                &|p: &Path| write(p, "base.txt", &["base"]),
+            ),
+            (
+                &|p: &Path| git(p, &["branch", "other"]).map(drop).unwrap(),
+                &|p: &Path| git(p, &["branch", "-D", "other"]).map(drop).unwrap(),
+            ),
+        ] {
+            change(p);
+            let refused = apply(p, &all(&proposal), &proposal.token).unwrap_err();
+            assert!(
+                refused.to_string().contains("Review them again"),
+                "{refused}"
+            );
+            assert_eq!(head(p).unwrap(), c, "nothing was rewritten");
+            undo(p);
+        }
+        let fresh = propose(p).unwrap();
+        assert_eq!(apply(p, &all(&fresh), &fresh.token).unwrap(), 3);
     }
 
     #[test]

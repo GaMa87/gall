@@ -8,6 +8,8 @@ mod filemanager_dbus;
 mod headless;
 #[cfg(any(target_os = "linux", test))]
 mod linux_clipboard;
+#[cfg(target_os = "linux")]
+mod linux_exit;
 #[cfg(target_os = "macos")]
 mod macos_clipboard;
 #[cfg(target_os = "linux")]
@@ -143,6 +145,18 @@ pub fn pre_run(raw_args: &[std::ffi::OsString]) -> Option<i32> {
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if let Some(info) = headless::info_text(&text) {
+        // A release build on Windows is a GUI program: borrow the console of the caller, if any.
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+            let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        }
+        // A closed pipe (`gall --help | head`) is not an error.
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout().lock(), "{info}");
+        return Some(0);
+    }
     // Window-less subcommands (search, grep, selection, skill) never start the app.
     if headless::is_headless(&text) {
         let exe_dir = std::env::current_exe()
@@ -977,6 +991,8 @@ pub fn run() {
             commands::git_worktree_transfer,
             commands::git_network,
             commands::git_network_cancel,
+            commands::git_auto_fetch,
+            commands::git_auto_fetch_apply,
             commands::git_remote_tags,
             commands::git_remote_tags_register,
             commands::git_remote_tags_release,
@@ -1067,6 +1083,7 @@ pub fn run() {
             commands::history_remove,
             commands::preview_info,
             commands::video_probe,
+            commands::video_probe_cancel,
             commands::excerpts,
             commands::watch,
             commands::unwatch,
@@ -1104,6 +1121,7 @@ pub fn run() {
             commands::archive_password,
             commands::reveal_path,
             commands::trash_list,
+            commands::trash_list_local,
             commands::trash_restore,
             commands::trash_purge,
             commands::open_terminal,
@@ -1222,7 +1240,11 @@ pub fn run() {
                             headless::remove_selection(&state.dirs);
                         }
                     }
-                    bug_report::clean()
+                    bug_report::clean();
+                    // Last: the window and the bus names go even if a thread that
+                    // waits for a slow mount keeps the process alive for a while.
+                    #[cfg(target_os = "linux")]
+                    linux_exit::disconnect_desktop();
                 }
                 // macOS delivers "Open With Gall", a folder dropped on the Dock icon and
                 // `open -a Gall <path>` as an event, not as command-line arguments.

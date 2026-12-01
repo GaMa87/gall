@@ -2,6 +2,80 @@
 
 ## Unreleased
 
+- Git workspace: checking an interactive rebase from the first commit for conflicts now works with older Git versions, such as Git 2.43 on Ubuntu 24.04. It stopped with the error "is a tree, not a commit".
+
+- Git workspace: the views and actions that check the repository state are faster when many files are changed, because Gall no longer opens and reads every changed file again for each check; a file's earlier reading is reused while its size, times and inode are unchanged (macOS and Linux; Windows reads them as before). With 2 000 changed files on an Apple M1: the repository snapshot 128 → 111 ms, the graph view 133 → 116 ms, Working Changes 117 → 102 ms, staging a file 128 → 116 ms, creating a branch 137 → 118 ms. The proposal of *Absorb* reads its parts side by side (176 → 114 ms), and applying it checks the repository state once instead of twice. Edits are still noticed, also one that keeps the size and restores the modification time.
+
+- Installing Gall no longer has to start with a security warning. One command now downloads the newest version, checks it against the release's checksums and installs it, without the macOS "damaged" message or the Windows SmartScreen prompt: `curl -fsSL https://raw.githubusercontent.com/GaMa87/gall/main/scripts/install.sh | sh` on macOS and `irm https://raw.githubusercontent.com/GaMa87/gall/main/scripts/install.ps1 | iex` in Windows PowerShell (for the current user, without an administrator prompt). The macOS app in the disk image is now sealed with a complete signature, so a downloaded copy is no longer reported as damaged. Release builds are signed and notarised by Apple and signed for Windows as soon as the project's signing accounts are configured; until then the release check warns that they are unsigned.
+
+- macOS: comparing two folders by content now reads several files at once when both folders are on a solid-state disk, as on Linux (5 000 files read again: 0.25 → 0.10 s on an Apple M1). Spinning, network and USB disks are still read one file at a time. On every system each file of such a comparison is checked once instead of twice before it is read. Moving many items to the Trash, putting them back and deleting them for good from the Trash are faster on macOS, because Gall writes its list of trashed items once per action instead of once per item (300 files with 5 000 earlier items: moving to the Trash 0.42 → 0.16 s, deleting for good 0.24 → 0.015 s). Searching file contents checks each file once instead of twice on macOS. Results are unchanged.
+
+- Gall now notices when it was downloaded for the wrong processor and says exactly which file to get instead. On an Apple silicon Mac running the Intel version (which macOS translates with Rosetta 2, slower and heavier on the battery), and on Linux running the other processor's build through an emulator, a window shows your computer's processor next to the one this copy was built for, names the exact file to download and opens it. On a Mac the next update installs the Apple silicon version by itself. About keeps a note with a Fix button while the build does not fit. The Windows installer now stops on 32-bit Windows with a plain explanation, instead of installing a Gall that cannot start.
+
+- Release pages now sort the downloads by operating system: macOS, Windows and Linux each get a short table that links the right file for your processor and says how to tell which one you have.
+
+- `gall --help` (`-h`) and `gall --version` (`-V`) now print the usage or the version in the terminal and exit. Before, they opened a Gall window.
+
+- Linux: when Gall is closed while it still waits for a slow or unresponsive network or cloud folder, its window now disappears at once and Gall can be started again right away. The system ends the old process only when the folder answers, and until then its window used to stay on screen as not responding.
+
+- Linux: closing Gall no longer sometimes leaves it unresponsive for up to a minute or more when a cloud drive such as Google Drive is mounted with rclone in the home folder. To fill the Cloud section, Gall listed the mounted folder to see whether it was empty, at start, when the window became visible again and every two minutes; the system cannot end a program while it waits for such an answer. Gall now recognises a mounted network or FUSE folder from the system's mount list and no longer lists it for this.
+
+- Windows: comparing two folders is faster, because Gall now reads file details several at a time and sorts the rows without lowercasing every path again for each comparison (System32 with SysWOW64: 1.34 → 0.80 s; 5 000 files: 141 → 82 ms; a tree of 60 000 files: 1.59 → 1.08 s). Comparing two text files in which many blocks of lines were replaced is much faster (100 replaced blocks of 180 lines: 6.3 → 0.34 s). Saving settings and sessions reads the previous file once instead of three times. Results, rows and their order are unchanged.
+
+- Git workspace on Windows: starting a bisect and marking a bisect step are about a third faster (start 890 → 570 ms), because Gall starts 7 Git processes fewer for them. The history query, the graph views and creating a worktree also each start one Git process fewer (history query 197 → 156 ms).
+
+- Git workspace: opening it now fetches the remotes in the background without blocking anything. Gall first asks each remote cheaply whether its branches moved, downloads new commits only when they did, and moves the remote branches only when you are not in the middle of an action, so open dialogs, rebase plans and conflict resolution stay valid. A small chip in the header shows the progress and any updates waiting. Click it to apply them or to check again. It looks again every three minutes while the window is open, silently unless something changed, when the window regains focus (at most once a minute) and when the network comes back. It never asks for passwords, and you can turn it off in *Settings → Fetch remotes in the background*.
+
+- Git workspace: staging or unstaging selected lines, excluding or ignoring an untracked file, discarding a file and *Stage all* are faster, because Gall no longer reads the repository state twice for them (50 000 files on Linux: staging lines 112 → 67 ms, excluding a file 82 → 42 ms, discarding a file 296 → 256 ms, *Stage all* 134 → 119 ms). They still change nothing when files, the index or HEAD changed since you saw them.
+
+- Searching the whole Git history for a file is about three times faster when the text matches only a few files (20 000 commits: 2.6 → 0.8 s). The results and their order are unchanged.
+
+- Linux: on solid-state disks, creating a Git worktree is much faster and comparing two folders by content reads several files at once. A `checkout.workers` setting of your own is kept. On spinning, network and USB drives files are still read and written one by one.
+
+- Fixed: Git status in a worktree that Gall created no longer stays slow until some other Git command writes its index, and undoing such a worktree is faster.
+
+- Comparing large folders with hidden files not shown no longer reads every folder a second time.
+
+- Large folders are sorted by name several times faster (measured with WebKit's JavaScript engine on Linux), so the window pauses for less time when such a folder is opened, filtered or re-sorted. The order is unchanged.
+
+- Comparing two pictures and comparing two large binary files byte by byte are faster. When both panes show the same folder, or both have a tree column for it, the two now share one read of it instead of each reading it.
+
+- Git workspace: a local-only branch or tag is now marked with a cloud crossed out in red instead of a crossed-out Wi-Fi symbol.
+
+- Git workspace: click a commit and then Ctrl+click another one (Cmd+click on macOS) to see the difference between them at once, from the older commit to the newer. Choosing a third commit goes back to choosing several for cherry-pick, squash or patches.
+
+- The Linux Trash window now shows the items on local drives at once while network and FUSE drives are still being searched, and says so. Restoring or deleting local items no longer waits for those drives either. *Empty trash* is available when the list is complete.
+
+- Fixed: opening *Settings → Advanced* no longer jumps while the local explanation model's settings load.
+
+- Fixed: in the native Linux video player the fit button covered the player's mute button; it now sits at the top centre of the video.
+
+- Fixed: on Linux, undoing a delete could wait most of a minute when a network or FUSE drive was mounted, even though the deleted files were never on it. Undo now reads only the trash folders that serve the deleted files, and searches all drives only when something is missing there.
+
+- Hardened video and audio previews: FFmpeg and FFprobe may open only local files, so a crafted playlist cannot reach the network. Probing and still-frame extraction stop after a time limit, and probing stops as soon as you leave the file. The Linux large-file prompt now uses the size of the extracted copy instead of the size an archive declares, and cached poster images are readable by their owner only.
+
+- Release tags now reuse signed packages verified on the tagged commit. Strict performance benchmarks run locally or on demand in GitHub Actions.
+
+- About now shows the plain version only for a release build. Other builds from a Git checkout add the number of commits since the release, the short commit hash and `-dirty` for uncommitted changes, for example `0.3.2-4-1a2b3c4d`.
+
+- Fixed: playing a large video or audio file on Linux could crash Gall's web view. WebKitGTK buffers a `fetch()` stream however slowly the page reads it, while FFmpeg decoded as fast as it could, so memory grew by gigabytes. The media server now sends FFmpeg video and audio streams at playback speed, at most about two seconds ahead.
+
+- The Linux FFmpeg video player now decodes on the GPU: VAAPI decoding and scaling where possible, otherwise any hardware decoder FFmpeg finds, otherwise software. Rotated videos keep their orientation. JPEG encoding of the streamed frames still runs on the CPU.
+
+- Fixed: the play triangle on video previews sat off-centre in its circle; it is now a drawn icon instead of a font glyph.
+
+- Fixed: Linux AppImage video and audio previews no longer start WebKitGTK with an empty GStreamer plugin path. Gall now respects the bundle-pinned `GST_PLUGIN_SYSTEM_PATH` instead of merging host plugin directories into the decision, routes straight to the zero-spool FFmpeg player when the bundle has no plugins, and AppImages now bundle the GStreamer media framework so native playback has `appsink` and `autoaudiosink` available.
+
+- Added a *Video preview size* setting. The default *Fit whole frame* considers both width and height, so tall videos are no longer cropped; *Fill pane (crop)*, *Fit width* and *Actual size (1:1)* are available for manual control and apply to native playback, the FFmpeg player and preview posters.
+
+- Fixed: the video preview size is now reachable from a fit button beside the playback controls (native player and FFmpeg player), with the current mode in its tooltip. Whole-frame sizing derives the height from the frame's aspect ratio and caps both axes, so WebKitGTK can no longer crop tall videos by stretching the element.
+
+- Fixed: video previews were clipped at the bottom (and the native player's fit button was not visible) because percentage `max-height` did not resolve inside the flex stage. The video, canvas and poster now fill an absolutely positioned stage and `object-fit` letterboxes the whole frame; the native player stage fills the preview pane so its fit button is shown.
+
+- Fixed: the FFmpeg video player stopped after a few seconds (the clock jumped to the end) because the frame parser discarded most frames when the webview delivered a large buffered chunk at once. Frames are now parsed before the buffer cap applies.
+
+- Added: the preview window shows an `f` key hint for videos; `f` cycles the video fit mode in the native and FFmpeg players.
+
 ## 0.3.2 — 2026-11-28
 
 - Fixed: selecting or hovering video and audio files in the preview pane no longer mounts `<video>`/`<audio>` or triggers WebKitGTK's GStreamer `downloadbuffer` to copy entire multi-GB files into `/var/tmp/WebKit-Media-*`. Previews now open in a zero-spool poster and metadata standby view (reusing an in-memory `(path, size, mtime)` probe cache, cached FFmpeg posters, and existing Linux FreeDesktop `~/.cache/thumbnails/` thumbnails when FFmpeg is absent), tear down native media elements eagerly on unmount, route Linux playback of files over 32 MiB directly through the zero-spool FFmpeg streaming player when FFmpeg is installed, and guard files over 128 MiB behind an explicit *Open in player* / *Play here anyway* prompt when FFmpeg is not installed.

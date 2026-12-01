@@ -11,7 +11,7 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-use super::drives::Drive;
+use super::drives::{Drive, NETWORK_FS};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,10 +41,16 @@ pub fn detect(drives: &[Drive]) -> Vec<CloudFolder> {
             push(&mut found, "gdrive", "Google Drive", path);
         }
     }
-    // Well-known folder names in the home folder (Linux relies on these). Empty folders
-    // are skipped: clients leave them behind when an account is unlinked. On Windows the
-    // big clients are found reliably above, so a plain "OneDrive" folder there is a leftover.
-    if let Ok(rd) = std::fs::read_dir(&home) {
+    home_folders(&home, &mount_table(), &mut found);
+    dedupe(found)
+}
+
+/// Well-known folder names in the home folder (Linux relies on these). Empty folders
+/// are skipped: clients leave them behind when an account is unlinked. On Windows the
+/// big clients are found reliably above, so a plain "OneDrive" folder there is a leftover.
+/// `mounts` is the text of the mount table (empty where there is none).
+fn home_folders(home: &Path, mounts: &str, found: &mut Vec<CloudFolder>) {
+    if let Ok(rd) = std::fs::read_dir(home) {
         let mut names: Vec<_> = rd
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -58,13 +64,55 @@ pub fn detect(drives: &[Drive]) -> Vec<CloudFolder> {
                 continue;
             }
             let path = home.join(&n);
-            if is_empty_dir(&path) {
+            // A mounted cloud drive is never a leftover, and listing it waits on the
+            // remote. A FUSE request in flight also ignores SIGKILL, so quitting during
+            // it leaves a process that neither runs nor exits until the remote answers.
+            if !on_remote_mount(&path, mounts) && is_empty_dir(&path) {
                 continue;
             }
-            push(&mut found, provider, &label, path);
+            push(found, provider, &label, path);
         }
     }
-    dedupe(found)
+}
+
+#[cfg(target_os = "linux")]
+fn mount_table() -> String {
+    std::fs::read_to_string("/proc/self/mounts").unwrap_or_default()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_table() -> String {
+    String::new()
+}
+
+/// Whether the file system that holds `path` is a network or FUSE one, judged from the
+/// mount table alone so that the mount is not asked anything. A symbolic link is judged
+/// by its target, because listing it would list the target.
+fn on_remote_mount(path: &Path, mounts: &str) -> bool {
+    let path = match std::fs::read_link(path) {
+        Ok(target) => path.parent().unwrap_or(Path::new("/")).join(target),
+        Err(_) => path.to_path_buf(),
+    };
+    let mut holder: Option<(usize, &str)> = None;
+    for line in mounts.lines() {
+        let mut fields = line.split(' ').skip(1);
+        let (Some(point), Some(kind)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let point = PathBuf::from(
+            point
+                .replace("\\040", " ")
+                .replace("\\011", "\t")
+                .replace("\\012", "\n")
+                .replace("\\134", "\\"),
+        );
+        let depth = point.components().count();
+        // The deepest mount wins; of two at one place, the later one covers the earlier.
+        if path.starts_with(&point) && holder.is_none_or(|(known, _)| depth >= known) {
+            holder = Some((depth, kind));
+        }
+    }
+    holder.is_some_and(|(_, kind)| kind.starts_with("fuse.") || NETWORK_FS.contains(&kind))
 }
 
 /// Providers whose Windows clients register sync roots, environment variables or
@@ -329,6 +377,42 @@ mod tests {
         );
         assert_eq!(classify_home_folder("Documents"), None);
         assert_eq!(classify_home_folder("Boxes"), None);
+    }
+
+    /// An empty directory stands for a mount whose listing must not be asked for: it
+    /// is listed only when Gall does not read it.
+    #[cfg(unix)]
+    #[test]
+    fn cloud_mounts_are_listed_without_being_read() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("my home");
+        for name in ["GoogleDrive", "Dropbox", "MEGA", "Nextcloud"] {
+            std::fs::create_dir_all(home.join(name)).unwrap();
+        }
+        // A link into a mounted drive.
+        std::os::unix::fs::symlink(t.path().join("remote/files"), home.join("OneDrive")).unwrap();
+        std::fs::create_dir_all(t.path().join("remote/files")).unwrap();
+        let at = |p: &Path| p.to_string_lossy().replace(' ', "\\040");
+        let table = format!(
+            "/dev/sda2 / ext4 rw 0 0\n\
+             gdrive: {} fuse.rclone rw 0 0\n\
+             //nas/share {} cifs rw 0 0\n\
+             /dev/sdb1 {} ext4 rw 0 0\n\
+             user@host: {} fuse.sshfs rw 0 0\n",
+            at(&home.join("GoogleDrive")),
+            at(&home.join("Nextcloud")),
+            at(&home.join("MEGA")),
+            at(&t.path().join("remote")),
+        );
+        let mut found = Vec::new();
+        home_folders(&home, &table, &mut found);
+        let names: Vec<_> = found.iter().map(|f| f.name.as_str()).collect();
+        // The plain empty Dropbox and the empty local disk at MEGA are leftovers.
+        assert_eq!(names, ["GoogleDrive", "Nextcloud", "OneDrive"]);
+        // Nothing mounted (the client is not running): the empty folder is skipped.
+        found.clear();
+        home_folders(&home, "/dev/sda2 / ext4 rw 0 0\n", &mut found);
+        assert!(found.is_empty());
     }
 
     #[test]

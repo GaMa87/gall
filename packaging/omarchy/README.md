@@ -6,13 +6,19 @@ First make Gall available as an optional package, then verify
 integration point for folder and terminal launchers. The recipe is
 `packaging/arch/gall/PKGBUILD`; copy it and
 `packaging/omarchy-pkgs/package.json` to `pkgbuilds/gall/PKGBUILD` and
-`pkgbuilds/gall/.omarchy/package.json` in the package repository. Verify both
-architectures before submitting.
+`pkgbuilds/gall/.omarchy/package.json` in the package repository. Then run
+`bin/release-owners gall` there and commit its line in `release/owners.json`.
+`scripts/omarchy-pkg.sh release <version>` does all of this in a local checkout,
+builds `x86_64`, runs the repository's checks and installs the package in a
+container; their CI builds both architectures. Before tagging a release,
+`scripts/omarchy-pkg.sh candidate` runs the same on the committed snapshot.
+The pull request text is in
+[pull-request.md](../omarchy-pkgs/pull-request.md).
 
-The pinned v0.2.2 public release supports basic folder launch. The full pilot
-requires a reviewed public release with the newer CLI, FileManager1 and
-Omarchy integration. Keep the co-install package free of a shared-name
-activation file. Before proposing the default, verify an upstream-supported
+The recipe pins the v0.3.2 public release, whose source has the
+`--new-window` and `--select` options, FileManager1 and the Omarchy actions.
+The pilot has not been run against the package yet. Keep the co-install
+package free of a shared-name activation file. Before proposing the default, verify an upstream-supported
 way to route FileManager1 to the chosen app with both packages installed.
 MIME selection does not control the D-Bus owner.
 
