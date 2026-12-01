@@ -390,7 +390,8 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist"
           arch="${BUILD_TARGET%%-*}"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo -verify_arch "${arch/aarch64/arm64}" "$app/Contents/MacOS/$executable"
+          # The input file comes first: lipo reads everything after -verify_arch as architectures.
+          lipo "$app/Contents/MacOS/$executable" -verify_arch "${arch/aarch64/arm64}"
           # The whole bundle needs a valid seal, ad-hoc at least: an unsealed bundle is what
           # makes macOS call a downloaded app "damaged".
           codesign --verify --deep --strict --verbose=2 "$app"
