@@ -1,7 +1,8 @@
 name: Release
 
-# Dispatch on main to build and verify signed packages. A version tag on the
-# same commit promotes those verified artifacts to a draft without rebuilding.
+# Dispatch on main or next to build and verify signed packages. A version tag on
+# the same commit promotes the candidate verified on main to a draft without
+# rebuilding; the draft job accepts only runs on main.
 on:
   push:
     tags: ['v*']
@@ -16,7 +17,7 @@ concurrency:
 
 jobs:
   candidate:
-    if: github.repository == 'GaMa87/gall' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.repository == 'GaMa87/gall' && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
