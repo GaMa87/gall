@@ -41,7 +41,7 @@ sysinfo = { version = "0.40.1", default-features = false, features = ["system"] 
 [target.'cfg(target_os = "linux")'.dependencies]
 gdk = "0.18"
 gtk = "0.18"
-zbus = "5"
+zbus = "6"
 notify = "8.2.1"
 notify-debouncer-full = "0.7.0"
 toml = "1"
