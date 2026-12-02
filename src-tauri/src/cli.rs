@@ -125,6 +125,9 @@ pub struct CliArgs {
     pub selftest_mode: String,
     /// Picker window (see [`PickArgs`]); implies `new_window`.
     pub pick: Option<PickArgs>,
+    /// Dash arguments that no flag claims. `usage_error` rejects them before any window opens.
+    #[serde(skip)]
+    pub unknown: Vec<String>,
 }
 
 impl CliArgs {
@@ -227,7 +230,37 @@ pub fn usage_error<S: AsRef<str>>(args: &[S]) -> Option<String> {
             "gall: --wait applies to diff and merge: gall diff --wait <left> <right>".into(),
         );
     }
-    None
+    // Flags that take a value must have one at the end of the line, not silently do nothing.
+    for (at, a) in expanded.iter().enumerate().skip(1) {
+        if matches!(
+            a.as_str(),
+            "-p" | "-path" | "--path" | "-o" | "--open" | "-p2" | "--path2" | "--select" | "-s"
+        ) && at + 1 >= expanded.len()
+        {
+            return Some(
+                if expanded.get(1).is_some_and(|f| f == "--select") && at == 1 {
+                    "gall: select needs at least one item: gall select ITEM...".into()
+                } else {
+                    format!("gall: {a} needs a value")
+                },
+            );
+        }
+        if a == "--" {
+            break;
+        }
+    }
+    // The Git editor helper has its own arguments, which the parser below does not know.
+    if expanded
+        .iter()
+        .take(3)
+        .any(|a| a.starts_with("--git-rebase-"))
+    {
+        return None;
+    }
+    let unknown = parse(expanded).unknown;
+    unknown.first().map(|bad| {
+        format!("gall: unknown option {bad}; see gall --help (write -- before a name that starts with a dash)")
+    })
 }
 
 fn compare_seed(args: &[String]) -> Result<Option<&str>, &'static str> {
@@ -363,7 +396,7 @@ fn parse_in_with_env<I: IntoIterator<Item = String>>(
     let mut pick = PickArgs::default();
     let mut picking = false;
 
-    let mut it = args.into_iter().skip(1);
+    let mut it = args.into_iter().skip(1).peekable();
     while let Some(a) = it.next() {
         if after_double_dash {
             raw_positional.push(a);
@@ -423,10 +456,12 @@ fn parse_in_with_env<I: IntoIterator<Item = String>>(
                     out.handoff = Some(path);
                 }
             }
+            // `gall git` alone opens the Git workspace of the current folder.
             "--git" => {
-                if let Some(v) = it.next() {
-                    raw_git = Some(v);
-                }
+                raw_git = Some(
+                    it.next_if(|v| !v.starts_with('-'))
+                        .unwrap_or_else(|| ".".to_string()),
+                );
             }
             s if s.starts_with("--git=") => {
                 raw_git = Some(s["--git=".len()..].to_string());
@@ -481,7 +516,10 @@ fn parse_in_with_env<I: IntoIterator<Item = String>>(
                 raw_positional.push(s[1..].to_string());
             }
             s if !s.starts_with('-') => raw_positional.push(s.to_string()),
-            other => log::warn!("unknown argument {other}"),
+            other => {
+                log::warn!("unknown argument {other}");
+                out.unknown.push(other.to_string());
+            }
         }
     }
 
@@ -571,6 +609,71 @@ mod tests {
                 .chain(v.iter().copied())
                 .map(String::from),
         )
+    }
+
+    #[test]
+    fn every_usage_line_of_the_help_has_an_effect() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let dir = std::fs::canonicalize(t.path()).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        let (a_s, b_s, d) = (
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            dir.to_str().unwrap(),
+        );
+        // gall select ITEM...: the folder opens with every item selected.
+        let sel = p(&["select", a_s, b_s]);
+        assert_eq!(sel.path1.as_deref(), Some(d));
+        let mut picked = sel.select_paths.clone();
+        picked.sort();
+        assert_eq!(picked, [a_s, b_s]);
+        // gall -p2 PATH, gall PATH --newtab, gall --new-window / -w
+        assert_eq!(p(&["-p2", d]).path2.as_deref(), Some(d));
+        let tab = p(&[d, "--newtab"]);
+        assert!(tab.new_tab && tab.path1.as_deref() == Some(d));
+        assert!(p(&["--new-window", d]).new_window && p(&["-w"]).new_window);
+        // gall diff A B, gall merge .., gall --daemon, gall compare-files
+        assert_eq!(p(&["diff", a_s, b_s]).compare.unwrap().1, b_s);
+        assert!(p(&["merge", "", a_s, b_s, d]).merge.is_some());
+        assert!(p(&["--daemon"]).daemon);
+        assert!(p(&["compare-files"]).compare_picker);
+        // gall git [REPO]: without a repository it is the current folder.
+        assert_eq!(p(&["git", d]).git_repo.as_deref(), Some(d));
+        assert!(p(&["git"]).git_repo.is_some());
+        let tabbed = p(&["git", "--newtab"]);
+        assert!(tabbed.git_repo.is_some() && tabbed.new_tab);
+    }
+
+    #[test]
+    fn a_flag_that_needs_a_value_at_the_end_is_an_error() {
+        assert!(usage_error(&["gall", "select"]).unwrap().contains("select"));
+        for flag in ["-p2", "-p", "--path2", "--open", "-s"] {
+            assert!(usage_error(&["gall", flag]).is_some(), "{flag}");
+        }
+        assert!(usage_error(&["gall", "-p2", "docs"]).is_none());
+        assert!(usage_error(&["gall", "--", "-p2"]).is_none());
+    }
+
+    #[test]
+    fn unknown_dash_arguments_are_usage_errors() {
+        for bad in ["-v2", "--bogus", "-help"] {
+            let e = usage_error(&["gall", bad]).unwrap();
+            assert!(e.contains(bad), "{e}");
+        }
+        assert!(usage_error(&["gall", "PATH", "--bogus"]).is_some());
+        for ok in [
+            &["gall", "-p2", "docs"][..],
+            &["gall", "--newtab", "/tmp"],
+            &["gall", "-w"],
+            &["gall", "--", "-odd"],
+            &["gall", "--git-rebase-editor", "a", "b"],
+            &["gall", "--gall-update-probe"],
+        ] {
+            assert_eq!(usage_error(ok), None, "{ok:?}");
+        }
     }
 
     #[test]

@@ -2780,5 +2780,21 @@
   "Download for {host}": "Für {host} laden",
   "Apple silicon": "Apple Silicon",
   "This is the {build} version; your computer has {host}.": "Dies ist die Version für {build}; Ihr Computer hat {host}.",
-  "Fix": "Beheben"
+  "Fix": "Beheben",
+  "Create pull request…": "Pull Request erstellen …",
+  "Pull requests of this branch…": "Pull Requests dieses Branches …",
+  "The remote of this branch is not on GitHub or GitLab, so Gall has no tool for its pull requests.": "Das Remote dieses Branches liegt nicht auf GitHub oder GitLab, daher hat Gall kein Werkzeug für seine Pull Requests.",
+  "Install the GitHub CLI (gh) and sign in with `gh auth login` to use pull requests.": "Installiere die GitHub CLI (gh) und melde dich mit `gh auth login` an, um Pull Requests zu nutzen.",
+  "Install the GitLab CLI (glab) and sign in with `glab auth login` to use merge requests.": "Installiere die GitLab CLI (glab) und melde dich mit `glab auth login` an, um Merge Requests zu nutzen.",
+  "Switch to a branch first: a detached HEAD has no pull request.": "Wechsle zuerst zu einem Branch: Ein losgelöster HEAD hat keinen Pull Request.",
+  "{branch} is the default branch. Create a pull request from another branch.": "{branch} ist der Standard-Branch. Erstelle den Pull Request aus einem anderen Branch.",
+  "Push the branch first: the remote does not have it yet.": "Pushe zuerst den Branch: Das Remote hat ihn noch nicht.",
+  "Push the branch first: {count} local commits are not on the remote.": "Pushe zuerst den Branch: {count} lokale Commits fehlen auf dem Remote.",
+  "Create pull request: {branch} → {base}": "Pull Request erstellen: {branch} → {base}",
+  "default branch": "Standard-Branch",
+  "Title on the first line, the description below it. {program} creates the request with your account.": "Titel in der ersten Zeile, die Beschreibung darunter. {program} erstellt den Request mit deinem Konto.",
+  "Give the pull request a title.": "Gib dem Pull Request einen Titel.",
+  "Created {url}": "Erstellt: {url}",
+  "No pull requests for {branch}": "Keine Pull Requests für {branch}",
+  "Creating pull request": "Pull Request wird erstellt"
 }

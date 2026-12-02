@@ -82,7 +82,23 @@ struct Flags {
     positional: Vec<String>,
 }
 
-fn parse_flags(args: &[String]) -> Result<Flags, String> {
+const SEARCH_FLAGS: &[&str] = &["--json", "--all", "--dir", "--limit"];
+const GREP_FLAGS: &[&str] = &[
+    "--json",
+    "--regex",
+    "--word",
+    "--all",
+    "--case",
+    "--ignore-case",
+    "--dir",
+    "--glob",
+    "--limit",
+];
+const SELECTION_FLAGS: &[&str] = &["--json"];
+
+/// Parses the options of a window-less command. A known option that the command does not use is an error,
+/// not something to swallow without effect.
+fn parse_flags(args: &[String], allowed: &[&str]) -> Result<Flags, String> {
     let mut f = Flags::default();
     let mut it = args.iter();
     let value = |it: &mut std::slice::Iter<'_, String>, name: &str| {
@@ -91,6 +107,11 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
             .ok_or_else(|| format!("{name} needs a value"))
     };
     while let Some(a) = it.next() {
+        if GREP_FLAGS.contains(&a.as_str()) && !allowed.contains(&a.as_str()) {
+            return Err(format!(
+                "{a} does not apply to this command (see gall --help)"
+            ));
+        }
         match a.as_str() {
             "--" => {
                 // Everything after `--` is the query, even when it starts with dashes.
@@ -101,8 +122,17 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
             "--regex" => f.regex = true,
             "--word" => f.word = true,
             "--all" => f.all = true,
-            "--case" => f.case = Some(CaseMode::Sensitive),
-            "--ignore-case" => f.case = Some(CaseMode::Insensitive),
+            "--case" | "--ignore-case" => {
+                let mode = if a == "--case" {
+                    CaseMode::Sensitive
+                } else {
+                    CaseMode::Insensitive
+                };
+                if f.case.is_some_and(|set| set != mode) {
+                    return Err("--case and --ignore-case exclude each other".into());
+                }
+                f.case = Some(mode);
+            }
             "--dir" => f.dir = Some(value(&mut it, "--dir")?),
             "--glob" => f.globs.push(value(&mut it, "--glob")?),
             "--limit" => {
@@ -112,7 +142,11 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
                         .map_err(|_| format!("--limit: not a number: {v}"))?,
                 );
             }
-            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            s if s.starts_with('-') && s.len() > 1 => {
+                return Err(format!(
+                    "unknown option {s} (write -- before a query that starts with a dash)"
+                ))
+            }
             _ => f.positional.push(a.clone()),
         }
     }
@@ -135,7 +169,7 @@ fn resolve_dir(dir: &Option<String>) -> Result<PathBuf, String> {
 }
 
 fn search(args: &[String], out: &mut dyn FnMut(String)) -> Result<(), String> {
-    let f = parse_flags(args)?;
+    let f = parse_flags(args, SEARCH_FLAGS)?;
     let query = f.positional.join(" ");
     if query.trim().is_empty() {
         return Err("usage: gall search <query> [--dir <folder>] [--limit N] [--json]".into());
@@ -164,7 +198,7 @@ fn search(args: &[String], out: &mut dyn FnMut(String)) -> Result<(), String> {
 }
 
 fn grep_cmd(args: &[String], out: &mut dyn FnMut(String)) -> Result<(), String> {
-    let f = parse_flags(args)?;
+    let f = parse_flags(args, GREP_FLAGS)?;
     let pattern = f.positional.join(" ");
     if pattern.is_empty() {
         return Err("usage: gall grep <pattern> [--dir <folder>] [--regex] [--json]".into());
@@ -175,6 +209,8 @@ fn grep_cmd(args: &[String], out: &mut dyn FnMut(String)) -> Result<(), String> 
         whole_word: f.word,
         regex: f.regex,
         include: f.globs.clone(),
+        // The same skipped folders as `gall search` and the search panel; --all searches them too.
+        default_exclude: gall_core::fs::index::default_excludes(),
         everything: f.all,
         max_matches: f.limit.unwrap_or(2000),
         ..GrepOptions::default()
@@ -185,6 +221,15 @@ fn grep_cmd(args: &[String], out: &mut dyn FnMut(String)) -> Result<(), String> 
     })?;
     let mut files = files.into_inner().unwrap();
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    // The search stops near the limit, but its workers can report a few more: --limit N prints exactly N.
+    if let Some(limit) = f.limit {
+        let mut left = limit;
+        for fm in &mut files {
+            fm.matches.truncate(left);
+            left -= fm.matches.len();
+        }
+        files.retain(|fm| !fm.matches.is_empty());
+    }
     if f.json {
         let value = serde_json::json!({
             "files": files.iter().map(|fm| serde_json::json!({
@@ -209,7 +254,7 @@ fn selection_cmd(
     dirs: &AppDirs,
     out: &mut dyn FnMut(String),
 ) -> Result<(), String> {
-    let f = parse_flags(args)?;
+    let f = parse_flags(args, SELECTION_FLAGS)?;
     let snap = read_selection(dirs)?;
     if f.json {
         out(serde_json::to_string(&snap).unwrap_or_default());
@@ -285,6 +330,11 @@ fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 fn skill_cmd(args: &[String], dirs: &AppDirs, out: &mut dyn FnMut(String)) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("install") => {
+            if let Some(bad) = args[1..].iter().find(|a| a.as_str() != "--force") {
+                return Err(format!(
+                    "unknown option {bad}; usage: gall skill install [--force]"
+                ));
+            }
             let home = std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(PathBuf::from)
@@ -296,6 +346,11 @@ fn skill_cmd(args: &[String], dirs: &AppDirs, out: &mut dyn FnMut(String)) -> Re
             Ok(())
         }
         Some("print") => {
+            if let Some(bad) = args.get(1) {
+                return Err(format!(
+                    "unexpected argument {bad}; usage: gall skill print"
+                ));
+            }
             out(SKILL_MD.trim_end().to_string());
             Ok(())
         }
@@ -319,22 +374,36 @@ Usage:
   gall --daemon                        start without a window
 
 Commands without a window:
-  gall search QUERY [--dir FOLDER] [--limit N] [--json]
-  gall grep PATTERN [--dir FOLDER] [--regex] [--word] [--json]
+  gall search QUERY [--dir FOLDER] [--limit N] [--all] [--json]
+  gall grep PATTERN [--dir FOLDER] [--regex] [--word] [--case | --ignore-case]
+                [--glob PATTERN] [--limit N] [--all] [--json]
   gall selection [--json]
-  gall skill install | print
+  gall skill install [--force] | print
+
+  --all also searches what .gallignore, .gitignore and cache folders would skip.
+  --case and --ignore-case replace the smart case (a capital letter makes the search
+  case-sensitive). Put -- before a query that starts with a dash.
 
 Options:
   -h, --help                           show this help
-  -V, --version                        show the version";
+  -V, -v, --version                    show the version";
 
 /// The text for `gall --help` or `gall --version`, which print and exit without starting the app.
 /// Only the first argument counts, so an operand of another command is never taken for them.
 /// The version is that of the binary that was started, before any hand-off to a staged update.
 pub fn info_text(args: &[String]) -> Option<String> {
+    let help = |flag: Option<&String>| matches!(flag.map(String::as_str), Some("-h" | "--help"));
+    // `gall diff --help` and the other window commands answer too; their operands start after the command.
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("diff" | "merge" | "git" | "select" | "compare-files")
+    ) && help(args.get(2))
+    {
+        return Some(HELP.to_string());
+    }
     match args.get(1)?.as_str() {
         "-h" | "--help" => Some(HELP.to_string()),
-        "-V" | "--version" => Some(format!("gall {}", env!("CARGO_PKG_VERSION"))),
+        "-V" | "-v" | "--version" => Some(format!("gall {}", env!("CARGO_PKG_VERSION"))),
         _ => None,
     }
 }
@@ -347,12 +416,26 @@ pub fn is_headless(args: &[String]) -> bool {
     )
 }
 
+fn println_quiet(text: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout().lock(), "{text}");
+}
+
 /// Runs a window-less subcommand, returning its exit code, or `None` for a normal launch.
 pub fn run(args: &[String], dirs: &AppDirs) -> Option<i32> {
     if !is_headless(args) {
         return None;
     }
     let rest = &args[2..];
+    // `-h` / `--help` anywhere before a lone `--` shows the help, whichever command it follows.
+    if rest
+        .iter()
+        .take_while(|a| a.as_str() != "--")
+        .any(|a| a == "-h" || a == "--help")
+    {
+        println_quiet(HELP);
+        return Some(0);
+    }
     // A closed pipe (`gall search x | head`) ends the command quietly instead of panicking in println!.
     let mut out = |line: String| {
         use std::io::Write;
@@ -417,7 +500,7 @@ mod tests {
     #[test]
     fn help_and_version_are_answered_only_as_the_first_argument() {
         let version = format!("gall {}", env!("CARGO_PKG_VERSION"));
-        for flag in ["--version", "-V"] {
+        for flag in ["--version", "-V", "-v"] {
             assert_eq!(info_text(&s(&["gall", flag])), Some(version.clone()));
         }
         for flag in ["--help", "-h"] {
@@ -434,6 +517,10 @@ mod tests {
                 assert!(help.contains(word), "{word}");
             }
         }
+        for cmd in ["diff", "merge", "git", "select", "compare-files"] {
+            assert!(info_text(&s(&["gall", cmd, "--help"])).is_some(), "{cmd}");
+        }
+        assert_eq!(info_text(&s(&["gall", "diff", "--", "--help"])), None);
         assert_eq!(info_text(&s(&["gall"])), None);
         assert_eq!(info_text(&s(&["gall", "./--help"])), None);
         assert_eq!(info_text(&s(&["gall", "grep", "--version"])), None);
@@ -441,10 +528,44 @@ mod tests {
     }
 
     #[test]
+    fn dash_arguments_that_no_flag_claims_are_errors() {
+        for bad in ["-x", "-hh", "--bogus"] {
+            assert!(parse_flags(&s(&[bad]), GREP_FLAGS).is_err(), "{bad}");
+        }
+        let f = parse_flags(&s(&["--", "-x"]), GREP_FLAGS).unwrap();
+        assert_eq!(f.positional, s(&["-x"]));
+        assert!(parse_flags(&s(&["-"]), GREP_FLAGS).is_ok());
+    }
+
+    #[test]
+    fn an_option_the_command_does_not_use_is_an_error() {
+        for (flags, bad) in [
+            (SEARCH_FLAGS, "--regex"),
+            (SEARCH_FLAGS, "--word"),
+            (SEARCH_FLAGS, "--case"),
+            (SEARCH_FLAGS, "--glob"),
+            (SELECTION_FLAGS, "--dir"),
+            (SELECTION_FLAGS, "--limit"),
+        ] {
+            assert!(parse_flags(&s(&[bad]), flags).is_err(), "{bad}");
+        }
+        for ok in GREP_FLAGS {
+            let args: Vec<&str> = match *ok {
+                "--dir" | "--glob" | "--limit" => vec![*ok, "1"],
+                _ => vec![*ok],
+            };
+            assert!(parse_flags(&s(&args), GREP_FLAGS).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
     fn parses_flags_and_rejects_unknown_ones() {
-        let f = parse_flags(&s(&[
-            "needle", "--dir", "/x", "--limit", "5", "--json", "--regex", "--glob", "*.rs",
-        ]))
+        let f = parse_flags(
+            &s(&[
+                "needle", "--dir", "/x", "--limit", "5", "--json", "--regex", "--glob", "*.rs",
+            ]),
+            GREP_FLAGS,
+        )
         .unwrap();
         assert_eq!(f.positional, ["needle"]);
         assert_eq!(
@@ -452,12 +573,62 @@ mod tests {
             (Some("/x"), Some(5), true, true)
         );
         assert_eq!(f.globs, ["*.rs"]);
-        let dashed = parse_flags(&s(&["--json", "--", "--foo", "-x"])).unwrap();
+        let dashed = parse_flags(&s(&["--json", "--", "--foo", "-x"]), GREP_FLAGS).unwrap();
         assert!(dashed.json);
         assert_eq!(dashed.positional, ["--foo", "-x"]);
-        assert!(parse_flags(&s(&["--bogus"])).is_err());
-        assert!(parse_flags(&s(&["--limit", "many"])).is_err());
-        assert!(parse_flags(&s(&["--dir"])).is_err());
+        assert!(parse_flags(&s(&["--bogus"]), GREP_FLAGS).is_err());
+        assert!(parse_flags(&s(&["--limit", "many"]), GREP_FLAGS).is_err());
+        assert!(parse_flags(&s(&["--dir"]), GREP_FLAGS).is_err());
+    }
+
+    #[test]
+    fn all_adds_ignored_files_and_cache_folders_to_search_and_grep() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(root.join("a.txt"), "needle\n").unwrap();
+        std::fs::write(root.join("secret.log"), "needle\n").unwrap();
+        std::fs::write(root.join("node_modules/pkg/x.txt"), "needle\n").unwrap();
+        let dir = root.to_string_lossy().into_owned();
+        let names = |lines: Vec<String>| {
+            let mut v: Vec<String> = lines
+                .iter()
+                .map(|l| {
+                    l.rsplit(['/', '\\'])
+                        .next()
+                        .unwrap()
+                        .split(':')
+                        .next()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let plain = collect(|o| grep_cmd(&s(&["needle", "--dir", &dir]), o)).unwrap();
+        assert_eq!(names(plain), ["a.txt"]);
+        let all = collect(|o| grep_cmd(&s(&["needle", "--all", "--dir", &dir]), o)).unwrap();
+        assert_eq!(names(all), ["a.txt", "secret.log", "x.txt"]);
+        let found = |args: &[&str]| names(collect(|o| search(&s(args), o)).unwrap());
+        assert_eq!(found(&["secret", "--dir", &dir]), Vec::<String>::new());
+        assert_eq!(found(&["secret", "--all", "--dir", &dir]), ["secret.log"]);
+    }
+
+    #[test]
+    fn grep_limit_prints_exactly_that_many_matches() {
+        let t = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(t.path().join(name), "needle\nneedle\n").unwrap();
+        }
+        let dir = t.path().to_string_lossy().into_owned();
+        for (limit, want) in [("1", 1), ("2", 2), ("5", 5), ("100", 6)] {
+            let lines =
+                collect(|o| grep_cmd(&s(&["needle", "--limit", limit, "--dir", &dir]), o)).unwrap();
+            assert_eq!(lines.len(), want, "--limit {limit}");
+        }
     }
 
     #[test]

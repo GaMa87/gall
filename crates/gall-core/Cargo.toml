@@ -19,9 +19,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-rusqlite = { version = "0.41.1", features = ["bundled"] }
-notify = "8.2.1"
-notify-debouncer-full = "0.7.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+notify = "9.0.0"
+notify-debouncer-full = "0.8.0"
 trash = "5.2.9"
 walkdir = "2.5.0"
 unicode-normalization = "0.1"
@@ -49,7 +49,7 @@ sha1 = "0.11.0"
 sha2 = "0.11.1"
 tempfile = "3"
 lzma-rust2 = "0.25"
-sevenz-rust2 = { version = "0.25.0", default-features = false, features = ["aes256", "compress", "util", "deflate", "ppmd"] }
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["aes256", "compress", "util", "deflate", "ppmd"] }
 ruzstd = "0.9.1"
 bzip2-rs = "0.1.2"
 fontdb = "0.24.0"

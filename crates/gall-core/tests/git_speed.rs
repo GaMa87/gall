@@ -45,8 +45,8 @@
 //!   `GALL_SPEED_WSL_FIXTURE` names the Linux path of a kept WSL folder (Windows only).
 use gall_core::fs::{
     diff, gitabsorb, gitadvanced, gitblame, gitexec, gitforecast, gitgraph, gitimages, gitinspect,
-    gitjournal, gitnetwork, gitreflog, gitrepository, gitrewrite, gitsearch, gitstash, gitstatus,
-    gitwip, gitworktree, gitworktrees, listing,
+    gitjournal, gitnetwork, gitpr, gitreflog, gitrepository, gitrewrite, gitsearch, gitstash,
+    gitstatus, gitwip, gitworktree, gitworktrees, listing,
 };
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -696,6 +696,16 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
             "worktrees, submodules, bisect",
             n(10, 28, 1),
             view!(gitadvanced::snapshot(root, None).is_ok()),
+        ),
+        // WN-50: what a pull request of the branch would be. Only Git runs (the checked
+        // state with references, the remote's default branch, the branch's commits); `gh`
+        // and `glab` start only when a request is listed or created. Measured on macOS
+        // 2026-12-02: 5. WSL is not measured yet; it reads references through Git, like the
+        // snapshot above, so its limit follows that row until a Windows run records it.
+        (
+            "pull request draft",
+            n(5, 14, 0),
+            view!(gitpr::draft(root).is_ok()),
         ),
         (
             "location of a new worktree (live preview)",

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -491,7 +491,7 @@ fn kill_tree(child: &mut std::process::Child) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
+        let _ = std::process::Command::new("taskkill")
             .args(["/PID", &child.id().to_string(), "/T", "/F"])
             .creation_flags(0x0800_0000)
             .output();
@@ -520,7 +520,7 @@ fn run_program(
     use std::sync::{mpsc, Arc};
     let deadline = Duration::from_secs(config.deadline_secs.clamp(1, MAX_DEADLINE_SECS));
     let stop = |o: Outcome| Err(Ended::Stopped(Box::new(o)));
-    let mut command = Command::new(&config.program);
+    let mut command = crate::util::hostspawn::host_command(&config.program);
     command
         .args(&config.args)
         .stdin(Stdio::piped())

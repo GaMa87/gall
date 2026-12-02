@@ -1139,5 +1139,10 @@
   "Download for {host}",
   "Apple silicon",
   "This is the {build} version; your computer has {host}.",
-  "Fix"
+  "Fix",
+  "Switch to a branch first: a detached HEAD has no pull request.",
+  "{branch} is the default branch. Create a pull request from another branch.",
+  "Push the branch first: the remote does not have it yet.",
+  "Push the branch first: {count} local commits are not on the remote.",
+  "Creating pull request"
 ]

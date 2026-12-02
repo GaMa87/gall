@@ -4823,7 +4823,7 @@ fn run_with_timeout(
 async fn capture_with_spectacle(out: PathBuf) -> R<()> {
     let o = out.clone();
     let status = tauri::async_runtime::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new("spectacle");
+        let mut cmd = gall_core::util::hostspawn::host_command("spectacle");
         cmd.args(["-b", "-n", "-a", "-o"]).arg(&o);
         // The app runs on a private D-Bus; Spectacle needs the desktop session bus.
         if let Ok(bus) = std::env::var("GALL_SELFTEST_DBUS") {
@@ -4848,7 +4848,7 @@ async fn capture_with_grim(out: PathBuf) -> R<()> {
     let o = out.clone();
     let status = tauri::async_runtime::spawn_blocking(move || {
         let geometry = if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-            std::process::Command::new("hyprctl")
+            gall_core::util::hostspawn::host_command("hyprctl")
                 .args(["activewindow", "-j"])
                 .output()
                 .ok()
@@ -4858,7 +4858,7 @@ async fn capture_with_grim(out: PathBuf) -> R<()> {
         } else {
             None
         };
-        let mut cmd = std::process::Command::new("grim");
+        let mut cmd = gall_core::util::hostspawn::host_command("grim");
         if let Some(region) = geometry {
             cmd.args(["-g", &region]);
         }
@@ -4964,7 +4964,7 @@ fn resize_on_hyprland(pid: u32, width: u32, height: u32) {
         return;
     }
     let lua = hyprland_resize_lua(pid, width, height);
-    let lua_ok = std::process::Command::new("hyprctl")
+    let lua_ok = gall_core::util::hostspawn::host_command("hyprctl")
         .args(["eval", &lua])
         .output()
         .map(|out| {
@@ -4983,7 +4983,7 @@ fn resize_on_hyprland(pid: u32, width: u32, height: u32) {
              dispatch resizewindowpixel exact {width} {height},pid:{pid}; \
              dispatch centerwindow"
         );
-        let _ = std::process::Command::new("hyprctl")
+        let _ = gall_core::util::hostspawn::host_command("hyprctl")
             .args(["--batch", &batch])
             .output();
     }
@@ -5417,7 +5417,6 @@ fn classify_kio_dbus_error(err: &zbus::Error) -> KioMountError {
 async fn mount_via_kio_fuse(uri: &str) -> std::result::Result<String, KioMountError> {
     let kio_uri = gall_core::fs::gvfs::kio_fuse_uri_for(uri);
     let connection = zbus::connection::Builder::session()
-        .map_err(|_| KioMountError::Unavailable)?
         .method_timeout(std::time::Duration::from_secs(60))
         .build()
         .await
@@ -7533,6 +7532,46 @@ pub async fn git_custom_run(
 #[tauri::command]
 pub fn git_custom_cancel(id: String) -> bool {
     gall_core::fs::gitcustom::cancel(&id)
+}
+/// What a pull request of the current branch would be (WN-50). Starts only Git.
+#[tauri::command]
+pub async fn git_pr_draft(path: PathBuf) -> R<gall_core::fs::gitpr::Draft> {
+    tauri::async_runtime::spawn_blocking(move || gall_core::fs::gitpr::draft(&path))
+        .await
+        .map_err(e)?
+        .map_err(e)
+}
+/// The pull requests of the current branch, through `gh` or `glab`.
+#[tauri::command]
+pub async fn git_pr_list(path: PathBuf) -> R<Vec<gall_core::fs::gitpr::PullRequest>> {
+    tauri::async_runtime::spawn_blocking(move || gall_core::fs::gitpr::list(&path))
+        .await
+        .map_err(e)?
+        .map_err(e)
+}
+/// Creates a pull request of the current branch and returns its web address; `git_custom_cancel` with `id` stops it.
+#[tauri::command]
+pub async fn git_pr_create(
+    app: AppHandle,
+    path: PathBuf,
+    id: String,
+    title: String,
+    body: String,
+) -> R<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_with_git_progress(
+            &app,
+            Some(id.clone()),
+            "custom",
+            "Creating pull request",
+            gall_core::fs::gitprogress::Pipeline::Single,
+            true,
+            || gall_core::fs::gitpr::create(&path, &id, &title, &body),
+        )
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
 }
 #[tauri::command]
 pub async fn git_worktree_location(

@@ -28,6 +28,7 @@ pub mod gitinspect;
 pub mod gitjournal;
 pub mod gitlocation;
 pub mod gitnetwork;
+pub mod gitpr;
 pub mod gitprogress;
 pub mod gitreflog;
 pub mod gitrepository;

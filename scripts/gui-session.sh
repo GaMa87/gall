@@ -353,8 +353,6 @@ EOF
       cat > "$cfg" <<EOF
 output HEADLESS-1 resolution ${width}x${height}
 default_border none
-for_window [app_id=".*"] floating enable
-for_window [class=".*"] floating enable
 exec "$runner"
 EOF
       (

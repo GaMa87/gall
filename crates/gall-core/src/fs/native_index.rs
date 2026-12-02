@@ -4,7 +4,7 @@
 //! fall back to the polite home-folder index.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn on_path(tool: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
@@ -62,7 +62,7 @@ pub fn search(query: &str, limit: usize) -> Option<Vec<PathBuf>> {
         limit.saturating_mul(4).max(1),
         on_path,
     )?;
-    let out = Command::new(&cmd[0])
+    let out = crate::util::hostspawn::host_command(&cmd[0])
         .args(&cmd[1..])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

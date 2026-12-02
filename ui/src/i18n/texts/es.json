@@ -2780,5 +2780,21 @@
   "Download for {host}": "Descargar para {host}",
   "Apple silicon": "Apple silicon",
   "This is the {build} version; your computer has {host}.": "Esta es la versión para {build}; tu equipo tiene {host}.",
-  "Fix": "Corregir"
+  "Fix": "Corregir",
+  "Create pull request…": "Crear pull request…",
+  "Pull requests of this branch…": "Pull requests de esta rama…",
+  "The remote of this branch is not on GitHub or GitLab, so Gall has no tool for its pull requests.": "El remoto de esta rama no está en GitHub ni en GitLab, así que Gall no tiene herramienta para sus pull requests.",
+  "Install the GitHub CLI (gh) and sign in with `gh auth login` to use pull requests.": "Instala GitHub CLI (gh) e inicia sesión con `gh auth login` para usar pull requests.",
+  "Install the GitLab CLI (glab) and sign in with `glab auth login` to use merge requests.": "Instala GitLab CLI (glab) e inicia sesión con `glab auth login` para usar merge requests.",
+  "Switch to a branch first: a detached HEAD has no pull request.": "Cambia primero a una rama: un HEAD separado no tiene pull request.",
+  "{branch} is the default branch. Create a pull request from another branch.": "{branch} es la rama predeterminada. Crea el pull request desde otra rama.",
+  "Push the branch first: the remote does not have it yet.": "Haz primero push de la rama: el remoto todavía no la tiene.",
+  "Push the branch first: {count} local commits are not on the remote.": "Haz primero push de la rama: {count} commits locales no están en el remoto.",
+  "Create pull request: {branch} → {base}": "Crear pull request: {branch} → {base}",
+  "default branch": "rama predeterminada",
+  "Title on the first line, the description below it. {program} creates the request with your account.": "Título en la primera línea y la descripción debajo. {program} crea la solicitud con tu cuenta.",
+  "Give the pull request a title.": "Ponle un título al pull request.",
+  "Created {url}": "Creado: {url}",
+  "No pull requests for {branch}": "No hay pull requests para {branch}",
+  "Creating pull request": "Creando pull request"
 }

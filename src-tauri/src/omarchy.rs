@@ -212,7 +212,9 @@ mod linux {
         event::{AccessKind, AccessMode},
         Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode,
     };
-    use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult, Debouncer, NoCache};
+    use notify_debouncer_full::{
+        new_debouncer_opt, Config as DebounceConfig, DebounceEventResult, Debouncer, NoCache,
+    };
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixStream;
@@ -438,11 +440,11 @@ mod linux {
             .spawn(move || {
                 let (tx, rx) = std::sync::mpsc::channel::<DebounceEventResult>();
                 let Ok(mut debouncer) = new_debouncer_opt::<_, RecommendedWatcher, NoCache>(
-                    WATCH_DEBOUNCE,
-                    None,
+                    DebounceConfig::default()
+                        .with_timeout(WATCH_DEBOUNCE)
+                        .with_notify_config(NotifyConfig::default()),
                     tx,
                     NoCache::new(),
-                    NotifyConfig::default(),
                 ) else {
                     log::warn!("omarchy: could not initialize file watcher");
                     return;
@@ -645,14 +647,14 @@ mod linux {
     }
 
     pub(super) fn query_hyprctl_rounding() -> Option<u32> {
-        let mut cmd = Command::new("hyprctl");
+        let mut cmd = gall_core::util::hostspawn::host_command("hyprctl");
         cmd.args(["-j", "getoption", "decoration:rounding"]);
         let out = run_command_timeout(cmd, HYPRCTL_TIMEOUT)?;
         parse_hyprctl_rounding(&out)
     }
 
     fn query_fc_match_monospace() -> Option<String> {
-        let mut cmd = Command::new("fc-match");
+        let mut cmd = gall_core::util::hostspawn::host_command("fc-match");
         cmd.args(["-f", "%{family[0]}", "monospace"]);
         let out = run_command_timeout(cmd, HYPRCTL_TIMEOUT)?;
         let font = out.trim();
@@ -685,7 +687,7 @@ mod linux {
         if !has_hyprland_env() {
             return;
         }
-        let mut cmd = Command::new("hyprctl");
+        let mut cmd = gall_core::util::hostspawn::host_command("hyprctl");
         cmd.args(["eval", hyprbars_suppression_lua()]);
         let _ = run_command_timeout(cmd, Duration::from_millis(250));
     }
@@ -743,7 +745,7 @@ mod linux {
     }
 
     fn query_hyprctl_clients_for_pid(pid: u32) -> Vec<HyprClient> {
-        let mut cmd = Command::new("hyprctl");
+        let mut cmd = gall_core::util::hostspawn::host_command("hyprctl");
         cmd.args(["clients", "-j"]);
         run_command_timeout(cmd, Duration::from_millis(250))
             .map(|out| parse_hyprctl_clients_for_pid(&out, pid))
@@ -761,7 +763,7 @@ mod linux {
         if !client.on_floating_workspace {
             return false;
         }
-        let mut cmd = Command::new("omarchy-hyprland-window-minimize");
+        let mut cmd = gall_core::util::hostspawn::host_command("omarchy-hyprland-window-minimize");
         cmd.arg(&client.address);
         run_command_timeout(cmd, Duration::from_millis(500)).is_some()
     }
@@ -790,7 +792,7 @@ mod linux {
             r#"hl.dsp.window.fullscreen({{ mode = "maximized", action = "toggle", window = "address:{}" }})"#,
             client.address
         );
-        let mut cmd = Command::new("hyprctl");
+        let mut cmd = gall_core::util::hostspawn::host_command("hyprctl");
         cmd.args(["dispatch", &lua]);
         run_command_timeout(cmd, Duration::from_millis(250))?;
         Some(client.fullscreen != 1)
@@ -1271,7 +1273,7 @@ pub fn prepare_window_reveal() -> bool {
     if !crate::window_presentation::available() {
         return false;
     }
-    let mut cmd = std::process::Command::new("hyprctl");
+    let mut cmd = gall_core::util::hostspawn::host_command("hyprctl");
     cmd.args([
         "eval",
         r#"hl.window_rule({name="gall-first-frame", enabled=true, match={class="^gall$", title="^Gall [(]preparing window[)]$"}, opacity="0.01 override 0.01 override 0.01 override", no_blur=true, no_anim=true, no_shadow=true, render_unfocused=true})"#,
@@ -1499,7 +1501,9 @@ mod tests {
     #[test]
     fn live_watcher_survives_atomic_theme_directory_swap() {
         use notify_debouncer_full::notify::{Config as NotifyConfig, RecommendedWatcher};
-        use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult, NoCache};
+        use notify_debouncer_full::{
+            new_debouncer_opt, Config as DebounceConfig, DebounceEventResult, NoCache,
+        };
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
 
@@ -1525,11 +1529,11 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel::<DebounceEventResult>();
         let mut debouncer = new_debouncer_opt::<_, RecommendedWatcher, NoCache>(
-            Duration::from_millis(40),
-            None,
+            DebounceConfig::default()
+                .with_timeout(Duration::from_millis(40))
+                .with_notify_config(NotifyConfig::default()),
             tx,
             NoCache::new(),
-            NotifyConfig::default(),
         )
         .unwrap();
         let mut watched = Vec::new();

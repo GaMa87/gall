@@ -58,7 +58,7 @@ pub struct Stash {
     pub message: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Remote {
     pub name: String,

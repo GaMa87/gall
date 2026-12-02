@@ -108,7 +108,7 @@ pub(super) fn program() -> &'static Path {
 }
 
 fn real_program() -> Option<PathBuf> {
-    let mut cmd = Command::new("git");
+    let mut cmd = super::gitexec::host_program(Path::new("git"));
     cmd.arg("--exec-path")
         .stdin(Stdio::null())
         .stderr(Stdio::null());

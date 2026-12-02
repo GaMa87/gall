@@ -117,7 +117,7 @@ fn tool(name: &str, args: &[&str]) -> Command {
         // Without this, killing flatpak-spawn at a deadline leaves the host program running.
         wrapped.insert(2, "--watch-bus".into());
     }
-    let mut cmd = Command::new(&wrapped[0]);
+    let mut cmd = crate::util::hostspawn::host_command(&wrapped[0]);
     cmd.args(&wrapped[1..])
         .stdin(Stdio::null())
         .stderr(Stdio::null());

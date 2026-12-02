@@ -465,7 +465,7 @@ pub fn open_default_many_in(paths: &[PathBuf], terminal: &str) -> Result<()> {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn gio_open_checked(path: &Path) -> Result<()> {
     let arg = safe_open_arg(path);
-    let out = std::process::Command::new("gio")
+    let out = crate::util::hostspawn::host_command("gio")
         .args(["open", &arg])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -664,15 +664,10 @@ fn spawn_program_argv(argv: &[String], path: &Path, dir: Option<&Path>) -> Resul
     let (bin, args) = wrapped
         .split_first()
         .ok_or_else(|| CoreError::Other("empty command".into()))?;
-    let mut cmd = std::process::Command::new(bin);
+    let mut cmd = crate::util::hostspawn::host_command(bin);
     cmd.args(args);
     if let Some(dir) = dir.filter(|_| !sandboxed) {
         cmd.current_dir(dir);
-    }
-    // When Gall itself runs from an AppImage these describe Gall's image; a started
-    // AppImage would take them for its own.
-    for var in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
-        cmd.env_remove(var);
     }
     let mut child = cmd
         .spawn()

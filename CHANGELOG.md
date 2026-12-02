@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Git: **Create pull request…** and **Pull requests of this branch…** in the Actions menu and the command palette. When the branch's remote is on GitHub or GitLab and `gh` or `glab` is installed and signed in, Gall proposes a title and description from the branch's commits, creates the request with that tool and opens it in the browser, or lists the branch's requests to open one. Gall stores no credentials; without the tool it says what to install. Nothing runs while the Git workspace opens.
+
+- Development: `scripts/release_preflight.py` no longer builds and tests in an Ubuntu container. Those tests run in CI on the public branch `next`.
+
+- Development: the Linux test build of the app links again. The Wayland presentation helper is a static library that needs `libwayland-client`, which the linker dropped because it was named first; it is now named after the helper as well.
+
+- macOS: *Restore* of the default file manager works again. macOS refuses every change of the folder handler in LaunchServices (`public.folder`), so Restore stopped with "LaunchServices status -50" and left Gall as the folder viewer (`NSFileViewer`), and setting Gall as default reported the same error after it had already changed `NSFileViewer`. The LaunchServices handler is now changed only where macOS allows it, and both actions always set `NSFileViewer`.
+
+- Windows: the Windows build of `gall-core` compiled only on Unix because `taskkill` was started through an unimported `Command` (the AI compare runner and the custom Git commands). Both now name `std::process::Command`.
+
+- Development: dependency updates (Dependabot): `zbus` 6, `notify` 9, `notify-debouncer-full` 0.8, `rusqlite` 0.43, `sevenz-rust2` 0.27, the Tauri CLI and API 2.13, and the minor updates of the UI packages. The folder watcher, the Omarchy watchers, the FileManager1 service, the KIO FUSE mount and the file chooser portal were moved to the new `zbus` and `notify-debouncer-full` interfaces; their behavior does not change.
+
+- Command line: `gall -v` prints the version like `-V` and `--version`. An option that Gall does not know (`gall --bogus`, `gall PATH -x`) is now an error with exit code 2 instead of opening a window. `-h` and `--help` work after every command (`gall search --help`, `gall diff --help`). `gall search -h` no longer searches for "-h", and `gall skill install` rejects options it does not know. An option that a command does not use (`gall search --regex`, `gall selection --dir`) is an error instead of being ignored. `gall git` without a folder opens the Git workspace of the current folder, and `gall select` or `gall -p2` without a value is an error. `gall grep --help` now lists all its options, and `gall grep` skips the same cache folders as `gall search` (such as `node_modules`) unless `--all` is given. Write `--` before a query that starts with a dash.
+
+- Linux: an item in the trash folder of another drive can no longer name a place outside that drive. A crafted drive could show an item that Restore would put into, for example, an autostart folder.
+
+- Git: blame of a file on disk no longer runs the content filters named in the repository's configuration, as `git status` already did. A repository from someone else could start a program that way.
+
+- Development: `scripts/selftest.sh` starts from a clean Git environment (no inherited `GIT_DIR` and relatives) and fails if a run changed the Git configuration of the checkout it was started from. The writer of a `core.bare = true` seen in this repository after self-test runs was not found; this closes the way a leaked `GIT_DIR` could reach it.
+
+- Linux AppImage: Git fetch, pull and every other Git operation work again. Git and the shell it starts loaded the AppImage's bundled libraries and failed with "no version information available" and "undefined symbol".
+
 ## 0.3.3 — 2026-12-01
 
 - Linux: undoing a delete now works for items deleted through a folder that is a symbolic link. Gall said the items were no longer in the trash, although they were.

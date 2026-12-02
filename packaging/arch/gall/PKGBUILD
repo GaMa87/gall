@@ -6,7 +6,7 @@
 #
 # Bump: set pkgver (pkgrel=1), run `updpkgsums && makepkg --printsrcinfo > .SRCINFO`.
 pkgname=gall
-pkgver=0.3.2
+pkgver=0.3.3
 pkgrel=1
 pkgdesc="Keyboard-first file manager: Miller columns, dual pane, instant search, compare tool and Vim keys"
 arch=('x86_64' 'aarch64')
@@ -38,7 +38,7 @@ optdepends=('xdg-desktop-portal: use Gall as the open and save dialog of other p
 conflicts=("$pkgname-bin")
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('06bbf0a87aeeab34d76239b20228243fa02ea5c5ff6dba369dcec33a2adcf7bb')
+sha256sums=('7866c5ab6357bc921f0a808e978f8f72375e3c437b39610bfbdf68e95e516964')
 
 prepare() {
   cd "$pkgname-$pkgver"

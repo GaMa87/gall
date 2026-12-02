@@ -123,5 +123,11 @@ fn build_wayland_presentation() {
         .includes(wayland.include_paths)
         .flag_if_supported("-Wno-unused-parameter")
         .compile("gall_wayland_presentation");
+    // pkg-config named libwayland-client before this static library; with `--as-needed`
+    // the linker drops a shared library named before the objects that need it, and test
+    // binaries then fail with "DSO missing from command line". Name it again after it.
+    for lib in &wayland.libs {
+        println!("cargo:rustc-link-lib=dylib={lib}");
+    }
     println!("cargo:rustc-cfg=gall_wayland_presentation");
 }

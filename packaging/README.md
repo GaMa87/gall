@@ -93,9 +93,9 @@ or build Gall from source against their distribution's packages.
 | GitHub Releases | all | ✅ available | `.github/workflows/release.yml` |
 | Scoop (own bucket, then Extras) | Windows | 📝 manifest drafted | [`scoop/gall.json`](scoop/gall.json) |
 | winget | Windows | 🔜 planned | (generated with `wingetcreate`) |
-| Arch source package `gall` | Arch, Manjaro, EndeavourOS (`x86_64`, `aarch64`) | 📝 PKGBUILD ready (v0.3.2) | [`arch/gall/PKGBUILD`](arch/gall/PKGBUILD) |
-| Omarchy package repository (`omacom/omarchy-pkgs`) | Omarchy (`x86_64`, `aarch64`) | 📝 v0.3.2 recipe and [PR text](omarchy-pkgs/pull-request.md) ready, not submitted | [`omarchy-pkgs/package.json`](omarchy-pkgs/package.json), [`omarchy/README.md`](omarchy/README.md) |
-| AUR `gall-bin` | Arch, Manjaro, EndeavourOS (`x86_64`) | 📝 PKGBUILD drafted (repackages the v0.3.1 `.deb`) | [`aur/gall-bin/PKGBUILD`](aur/gall-bin/PKGBUILD) |
+| Arch source package `gall` | Arch, Manjaro, EndeavourOS (`x86_64`, `aarch64`) | 📝 PKGBUILD ready (v0.3.3) | [`arch/gall/PKGBUILD`](arch/gall/PKGBUILD) |
+| Omarchy package repository (`omacom/omarchy-pkgs`) | Omarchy (`x86_64`, `aarch64`) | 📝 v0.3.3 recipe (build and checks passed on the published tarball), [PR #4430](https://github.com/omacom/omarchy-pkgs/pull/4430) open | [`omarchy-pkgs/package.json`](omarchy-pkgs/package.json), [`omarchy/README.md`](omarchy/README.md) |
+| AUR `gall-bin` | Arch, Manjaro, EndeavourOS (`x86_64`) | 📝 PKGBUILD drafted (repackages the v0.3.3 `.deb`; no package on the AUR yet) | [`aur/gall-bin/PKGBUILD`](aur/gall-bin/PKGBUILD) |
 | Flathub | all Linux | 🔜 planned | [`linux/org.gall.app.metainfo.xml`](linux/org.gall.app.metainfo.xml) |
 | Fedora COPR | Fedora, RHEL clones | ✅ available (`dnf copr enable gama87/gall`) | [`copr/gall.spec`](copr/gall.spec), [`scripts/copr-build.sh`](../scripts/copr-build.sh) |
 | AppImageHub | all Linux | 🔜 planned | |

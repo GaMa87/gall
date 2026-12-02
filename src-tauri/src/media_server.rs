@@ -198,7 +198,7 @@ fn ffmpeg_command(args: &[String]) -> Command {
         .chain(args.iter().cloned())
         .collect();
     let wrapped = gall_core::util::hostspawn::wrap_argv(argv, None, &[]);
-    let mut cmd = Command::new(&wrapped[0]);
+    let mut cmd = gall_core::util::hostspawn::host_command(&wrapped[0]);
     cmd.args(&wrapped[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -256,7 +256,7 @@ fn is_rotated(path: &str) -> bool {
         path,
     ];
     let wrapped = gall_core::util::hostspawn::wrap_argv(argv.map(String::from).into(), None, &[]);
-    let mut cmd = Command::new(&wrapped[0]);
+    let mut cmd = gall_core::util::hostspawn::host_command(&wrapped[0]);
     cmd.args(&wrapped[1..])
         .stdin(Stdio::null())
         .stderr(Stdio::null());

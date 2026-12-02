@@ -147,7 +147,7 @@ pub(super) fn markers(root: &Path) -> Option<Markers> {
 }
 
 /// The Git directory shared by all work trees of the repository (objects, references).
-fn common_dir(root: &Path) -> Option<PathBuf> {
+pub(super) fn common_dir(root: &Path) -> Option<PathBuf> {
     let dir = git_dir(root)?;
     Some(match std::fs::read_to_string(dir.join("commondir")) {
         Ok(common) => dir.join(common.trim()),

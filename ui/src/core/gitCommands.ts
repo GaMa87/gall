@@ -35,6 +35,8 @@ const common: Definition[] = [
   def("f", "Fetch remote", "fetch"),
   def("p", "Pull (fast-forward only)", "pull"),
   def("P", "Push branch", "push"),
+  def([], "Create pull request…", "createPullRequest"),
+  def([], "Pull requests of this branch…", "pullRequests"),
   def("R", "Refresh workspace", "refresh"),
   def("m", "Continue / skip / abort", "operation"),
   def("x", "Repository tools…", "tools"),

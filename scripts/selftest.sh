@@ -117,6 +117,22 @@ if [ "${1:-}" = "--git-rebase-submodules" ]; then MODE=git-rebase-submodules; sh
 if [ "${1:-}" = "--compare-scale" ]; then MODE=e2e-compare-scale; shift; fi
 if [ "${1:-}" = "--video-preview" ]; then MODE=video-preview; shift; fi
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# A caller such as `git bisect run`, a Git hook or an alias can export GIT_DIR and its
+# relatives. Every `git init`, `clone` or `config` below would then act on the caller's
+# repository instead of the disposable one, so start from a clean Git environment.
+while IFS= read -r git_var; do unset "$git_var"; done < <(
+  git rev-parse --local-env-vars 2>/dev/null || printf '%s\n' GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE \
+    GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX)
+# The checkouts the run starts from must keep their configuration; checked on exit.
+guarded_configs=""
+for guarded in "$REPO_ROOT" "$PWD"; do
+  guarded_dir=$(git -C "$guarded" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+  case "
+$guarded_configs" in *"
+$guarded_dir="*) continue ;; esac
+  guarded_configs="$guarded_configs
+$guarded_dir=$(cksum < "$guarded_dir/config" 2>/dev/null)"
+done
 IS_MACOS=0
 [ "$(uname -s)" = "Darwin" ] && IS_MACOS=1
 resolve_path() {
@@ -1003,8 +1019,20 @@ if [ "$MODE" = "bug-report" ]; then
 fi
 UPDATER_SRV_PID=""
 cleanup_selftest() {
+  local status=$? line dir
   [ -n "$UPDATER_SRV_PID" ] && kill "$UPDATER_SRV_PID" 2>/dev/null || true
   [ -d "$T/patch-import/wr/two" ] && chmod -R u+w "$T/patch-import/wr" 2>/dev/null || true
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    dir=${line%%=*}
+    if [ "$line" != "$dir=$(cksum < "$dir/config" 2>/dev/null)" ]; then
+      echo "The self-test changed the Git configuration of $dir" >&2
+      status=1
+    fi
+  done <<EOF
+$guarded_configs
+EOF
+  exit "$status"
 }
 trap cleanup_selftest EXIT
 

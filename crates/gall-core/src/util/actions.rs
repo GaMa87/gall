@@ -623,7 +623,7 @@ pub fn zoxide_dirs() -> Result<Vec<PathBuf>> {
     if !zoxide_available() {
         return Ok(Vec::new());
     }
-    let out = std::process::Command::new("zoxide")
+    let out = crate::util::hostspawn::host_command("zoxide")
         .args(["query", "-l"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -654,7 +654,7 @@ pub fn omarchy_terminal_cwd() -> Option<PathBuf> {
         if !cmdline::which("omarchy-cmd-terminal-cwd") {
             return None;
         }
-        let out = std::process::Command::new("omarchy-cmd-terminal-cwd")
+        let out = crate::util::hostspawn::host_command("omarchy-cmd-terminal-cwd")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
