@@ -42,7 +42,7 @@ sysinfo = { version = "0.40.1", default-features = false, features = ["system"] 
 gdk = "0.18"
 gtk = "0.18"
 zbus = "5"
-notify = "8.2.1"
+notify = "9.0.0"
 notify-debouncer-full = "0.7.0"
 toml = "1"
 roxmltree = "0.20"
