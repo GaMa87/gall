@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.4 — 2026-12-06
+
+- Dependencies: updated zbus 6, notify 9, notify-debouncer-full 0.8, rusqlite 0.43, sevenz-rust2 0.27, lzma-rust2 0.26, mdns-sd 0.22, windows 0.101 (in gall-core; the app shell stays on 0.62 with Tauri), @tauri-apps/cli 2.13, @tauri-apps/plugin-dialog 2.9 and the minor updates of the Rust and npm groups.
+
 - Security: spreadsheet compare uses calamine 0.39, which fixes crashes and unbounded memory use on crafted .xls, .xlsb and .ods files (RUSTSEC-2026-0628).
 
 - Device transfers with phones (Quick Share and AirDrop) are faster, more reliable, and more responsive, and resolve the phone's real name whenever available instead of falling back to "Android phone":

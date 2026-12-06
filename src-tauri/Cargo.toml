@@ -40,7 +40,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 ctrlc = { version = "3", features = ["termination"] }
 ring = "0.17"
 if-addrs = "0.15"
-mdns-sd = { version = "0.21", default-features = false, features = ["logging"] }
+mdns-sd = { version = "0.22", default-features = false, features = ["logging"] }
 tempfile = "3"
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 
@@ -61,6 +61,7 @@ webview2-com = "0.39.1"
 windows-collections = "0.3.2"
 # Also the drag of files out to other apps (Shell, Ole), done with the shell's own data
 # object: the `drag` crate crashes on WSL, network and long paths there.
+# Stays on 0.62 while tauri and webview2-com do: windrop.rs passes their WebView2 types to these APIs, and two windows-core versions do not interoperate (0.101 failed to compile).
 windows = { version = "0.62.2", features = ["ApplicationModel_DataTransfer", "Storage_Search", "Storage_Streams", "Win32_Foundation", "Win32_System_WinRT", "Win32_System_Console", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
