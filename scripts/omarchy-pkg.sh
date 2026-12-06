@@ -111,7 +111,7 @@ base=origin/master
 "$engine" run --rm -e BASE="$base" -v "$pkgs:/workspace:ro" -w /workspace \
   ghcr.io/archlinux/archlinux:base-devel bash -c '
   set -euo pipefail
-  pacman -Syu --noconfirm git jq python python-yaml libarchive neovim tmux rclone >/dev/null
+  pacman -Syu --noconfirm git jq python python-yaml libarchive neovim tmux rclone sbsigntools >/dev/null
   python tests/run-self-tests.py' > "$work/self-tests.log" 2>&1 ||
   { tail -n 40 "$work/self-tests.log"; echo "self-tests failed: $work/self-tests.log" >&2; exit 1; }
 tail -n 5 "$work/self-tests.log"

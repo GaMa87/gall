@@ -40,6 +40,7 @@ import { createWorktree, tryInWorktree, draggedChange, endChangeDrag } from "../
 import { refreshAll } from "../state/controllers";
 import { ROOT_BASE, combinedMessage, squashRange, type PlanCommit } from "../core/gitRebase";
 import { HintLabels } from "./HintLabels";
+import { joinPullRequestMessage, pullRequestBlockedText, pullRequestLabel, sortPullRequests, splitPullRequestMessage, type PullRequest, type PullRequestDraft } from "../core/gitPullRequests";
 import { CUSTOM_PREFIX, customTarget, expandCommand, joinCommandLine, type GitCommandDef } from "../core/gitCustom";
 import { getState, setState, useStore, type MenuItem } from "../state/store";
 import { RepoPicker } from "./RepoPicker";
@@ -904,6 +905,61 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     } catch (e) { actions.setError(String(e)); }
     finally { setCustomRun(null); setSwitchProgressTask(null); setSwitchBusy(false); }
   };
+  /** Opens a web address in the browser; a failure only says so. */
+  const openInBrowser = async (url: string) => {
+    try { const { openUrl } = await import("@tauri-apps/plugin-opener"); await openUrl(url); } catch (e) { actions.setError(String(e)); }
+  };
+  /** The draft of a pull request of the current branch, or null after saying why there cannot be one (WN-50). */
+  const pullRequestDraft = async (): Promise<PullRequestDraft | null> => {
+    const draft = await invoke<PullRequestDraft>("git_pr_draft", { path });
+    if (!draft.provider) { A.notify(tt("The remote of this branch is not on GitHub or GitLab, so Gall has no tool for its pull requests.")); return null; }
+    if (!draft.available) { A.notify(draft.provider === "github" ? tt("Install the GitHub CLI (gh) and sign in with `gh auth login` to use pull requests.") : tt("Install the GitLab CLI (glab) and sign in with `glab auth login` to use merge requests."), "warn"); return null; }
+    return draft;
+  };
+  /** Creates a pull request of the current branch through `gh` or `glab`, with a title and description the user edits first. */
+  const createPullRequest = async () => {
+    if (!repository || busy || loading || compareFile) return;
+    try {
+      const draft = await pullRequestDraft();
+      if (!draft) return;
+      if (draft.blocked) { A.notify(tt(pullRequestBlockedText(draft.blocked), { branch: draft.branch ?? "", count: draft.ahead }), "warn"); return; }
+      const answer = await A.dialog({
+        title: tt("Create pull request: {branch} → {base}", { branch: draft.branch ?? "", base: draft.base ?? tt("default branch") }),
+        message: tt("Title on the first line, the description below it. {program} creates the request with your account.", { program: draft.program ?? "" }),
+        input: { value: joinPullRequestMessage(draft.title, draft.body), multiline: true },
+        buttons: [{ id: "cancel", label: tt("Cancel") }, { id: "ok", label: tt("Create"), primary: true }],
+      });
+      if (!answer || answer.button === "cancel") return;
+      const { title, body } = splitPullRequestMessage(answer.value);
+      if (!title) { A.notify(tt("Give the pull request a title."), "warn"); return; }
+      const run = `pr-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setSwitchBusy(true); setError(""); actions.setError(""); setCustomRun(run);
+      setSwitchProgressTask({ id: run, seed: { operation: "custom", phase: "Creating pull request", cancellable: true, detail: draft.branch ?? undefined } });
+      try {
+        const url = await invoke<string>("git_pr_create", { path, id: run, title, body });
+        A.notify(tt("Created {url}", { url }), "success");
+        await openInBrowser(url);
+      } finally { setCustomRun(null); setSwitchProgressTask(null); setSwitchBusy(false); }
+    } catch (e) { actions.setError(String(e)); }
+  };
+  /** Lists the pull requests of the current branch; choosing one opens it in the browser. */
+  const showPullRequests = async () => {
+    if (!repository || busy || loading || compareFile) return;
+    try {
+      const draft = await pullRequestDraft();
+      if (!draft) return;
+      setSwitchBusy(true);
+      let items: PullRequest[];
+      try { items = sortPullRequests(await invoke<PullRequest[]>("git_pr_list", { path })); } finally { setSwitchBusy(false); }
+      const menu: MenuItem[] = items.map((item) => ({ label: pullRequestLabel(item, draft.provider), run: () => void openInBrowser(item.url) }));
+      if (!items.some((item) => item.state === "open" || item.state === "draft")) {
+        if (menu.length) menu.push({ separator: true } as MenuItem);
+        menu.push({ label: tt("Create pull request…"), disabled: !!draft.blocked, run: () => void createPullRequest() });
+      }
+      if (!items.length) menu.unshift({ label: tt("No pull requests for {branch}", { branch: draft.branch ?? "" }), disabled: true }, { separator: true } as MenuItem);
+      A.showMenuAt(belowAnchor(root.current?.querySelector(".gg-actions")), menu);
+    } catch (e) { actions.setError(String(e)); }
+  };
   /** Forgets the changes a branch remembers, or turns them into a stash. */
   const wipAction = async (action: "discardWip" | "wipStash", branch: string) => {
     if (busy) return;
@@ -1074,19 +1130,22 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (action === "applyPatch") { void applyClipboardPatch(); return; }
     if (action === "worktreeTry") { void scratchWorktree(selection); return; }
     if (action === "worktreeHere" || action === "worktreeNewBranch") { void quickWorktree(selection, action === "worktreeNewBranch"); return; }
+    if (action === "createPullRequest") { void createPullRequest(); return; }
+    if (action === "pullRequests") { void showPullRequests(); return; }
     void actions.perform(action, selection).then(() => {
       if (action === "refresh" || action === "fetch") setRemoteTagRefresh((value) => value + 1);
     });
   };
   const operationMenu = (selection = target): MenuItem[] => repository?.operation ? ["continue", "skip", "abort"].map((action) => ({ label: action === "continue" && repository.operation === "merge" ? tt("Commit merge with Git’s message") : `${action[0].toUpperCase() + action.slice(1)} ${repository.operation}…`, danger: action !== "continue", disabled: busy || !canRun(action, selection), run: () => run(action, selection) })) : [];
   /** Repository-wide actions (the toolbar Actions button); the object menus never repeat them. */
-  const repositoryActions = ["showStashes", "reflog", "palette", "undo", "redo", "journal", "fetch", "pull", "push", "forcePush", "refresh", "search", "operation", "tools"];
+  const repositoryActions = ["showStashes", "reflog", "palette", "undo", "redo", "journal", "fetch", "pull", "push", "forcePush", "createPullRequest", "pullRequests", "refresh", "search", "operation", "tools"];
   const openRepositoryMenu = () => {
     const entry = (action: string, label: string, danger?: boolean): MenuItem => ({ label, keyCap: capOf([...gitSharedCommands(shortcuts), ...gitCommands("history", shortcuts), ...gitCommands("files", shortcuts)].find((command) => command.action === action)), disabled: busy || loading || !canRun(action) || (!!compareFile && !["refresh", "search"].includes(action)), danger, run: () => run(action) });
     const operation = operationMenu();
     const menu: MenuItem[] = [
       ...(operation.length ? [...operation, { separator: true } as MenuItem] : []),
       entry("fetch", tt("Fetch remote")), entry("pull", tt("Pull (fast-forward only)")), entry("push", tt("Push branch")), entry("forcePush", tt("Force push with explicit lease…"), true),
+      entry("pullRequests", tt("Pull requests of this branch…")), entry("createPullRequest", tt("Create pull request…")),
       { separator: true },
       entry("stashSave", tt("Stash working changes…")), entry("refresh", tt("Refresh workspace")), entry("search", tt("Search commits")), entry("tools", tt("Repository tools…")), entry("palette", tt("Find a Git command…")),
       { separator: true },

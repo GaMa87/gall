@@ -286,29 +286,11 @@ mod linux {
     pub(super) fn start_service(app: AppHandle) {
         tauri::async_runtime::spawn(async move {
             let service = FileManager1Service { app };
-            let builder = match zbus::connection::Builder::session() {
-                Ok(b) => b,
-                Err(err) => {
-                    log::warn!("FileManager1 D-Bus session bus unavailable: {err}");
-                    return;
-                }
-            };
-            let builder = match builder.name("org.freedesktop.FileManager1") {
-                Ok(b) => b
-                    .replace_existing_names(false)
-                    .allow_name_replacements(false),
-                Err(err) => {
-                    log::warn!("FileManager1 invalid bus name: {err}");
-                    return;
-                }
-            };
-            let builder = match builder.serve_at("/org/freedesktop/FileManager1", service) {
-                Ok(b) => b,
-                Err(err) => {
-                    log::warn!("FileManager1 serve_at failed: {err}");
-                    return;
-                }
-            };
+            let builder = zbus::connection::Builder::session()
+                .name("org.freedesktop.FileManager1")
+                .replace_existing_names(false)
+                .allow_name_replacements(false)
+                .serve_at("/org/freedesktop/FileManager1", service);
             match builder.build().await {
                 Ok(conn) => {
                     let _ = DBUS_CONNECTION.set(conn);

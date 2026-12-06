@@ -19,7 +19,20 @@ npm run dev
 
 To run the latest checkout as your everyday Gall on Linux or Omarchy, `./scripts/build-omarchy.sh` builds
 the release binary with the bundled UI and installs it to `~/.local/bin/gall` (`--no-install` only builds,
-`--dest <file>` installs elsewhere).
+`--dest <file>` installs elsewhere). It first builds the bundled Android Quick Share service with
+`scripts/build-quickshare.sh`, which needs `protoc`, `pkg-config` and the D-Bus headers
+(`sudo apt install protobuf-compiler pkg-config libdbus-1-dev`); pass `--no-quickshare` to skip it.
+
+On a Mac, `./scripts/build-macos.sh --install` builds Gall.app from the checkout and copies it to
+`/Applications` (`--dmg` also builds the disk image). It first builds the bundled Android Quick Share
+service with `scripts/build-quickshare.sh`, which needs `protoc` (`brew install protobuf`); pass
+`--no-quickshare` to skip it. On Windows, `./scripts/portable.ps1` builds the portable zip the same
+way: it builds the service with `scripts/build-quickshare.ps1` (needs `protoc`, `scoop install protobuf`)
+and embeds it; pass `-NoQuickShare` to skip it. `-Install` also copies it to
+`%LOCALAPPDATA%\Programs\Gall` (or `-InstallDir`), points a Start menu shortcut there, and retargets a
+Gall taskbar pin to it; pin the running Gall once yourself the first time. For a plain `npx tauri build`, set
+`GALL_QUICKSHARE_BIN` to the service executable (`gall-quickshare.exe` on Windows, `gall-quickshare`
+on macOS and Linux) first to embed it.
 
 ## Before opening a PR
 

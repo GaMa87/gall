@@ -1,0 +1,114 @@
+diff --git a/third_party/rqs_lib/src/net.rs b/third_party/rqs_lib/src/net.rs
+index 8aee379..41873e3 100644
+--- a/third_party/rqs_lib/src/net.rs
++++ b/third_party/rqs_lib/src/net.rs
+@@ -28,7 +28,7 @@ use std::io;
+ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+ #[cfg(unix)]
+ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+-#[cfg(unix)]
++#[cfg(target_os = "linux")]
+ use std::path::Path;
+ use std::time::Duration;
+ 
+@@ -62,10 +62,14 @@ pub async fn lan_connect(peer: SocketAddr) -> io::Result<TcpStream> {
+     debug!("LAN connect over interface {}", route.name);
+     let socket = TcpSocket::new_v4()?;
+     // Windows has no SO_BINDTODEVICE; the source address picks the interface there.
+-    #[cfg(unix)]
++    // macOS pins the socket with IP_BOUND_IF, which takes the interface index.
++    #[cfg(target_os = "linux")]
+     let pinned = bind_to_device(socket.as_fd(), device_name(&route.name))
+         .and_then(|()| socket.bind(SocketAddr::new(IpAddr::V4(route.local_ip), 0)));
+-    #[cfg(not(unix))]
++    #[cfg(target_os = "macos")]
++    let pinned = bind_to_interface(socket.as_fd(), route.ifindex)
++        .and_then(|()| socket.bind(SocketAddr::new(IpAddr::V4(route.local_ip), 0)));
++    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+     let pinned = socket.bind(SocketAddr::new(IpAddr::V4(route.local_ip), 0));
+     if let Err(e) = pinned {
+         // A sandbox that refuses the option must not cost the LAN: the plain connect
+@@ -148,13 +152,13 @@ fn covers(addr: &Ifv4Addr, peer: Ipv4Addr) -> bool {
+ /// A physical interface has a backing device: `/sys/class/net/<name>/device`.
+ /// Where sysfs cannot be read (some containers) nothing counts as physical, and
+ /// the pick takes the first interface that holds the subnet.
+-/// Windows lists no sysfs; the first interface that holds the subnet is taken.
+-#[cfg(not(unix))]
++/// Windows and macOS list no sysfs; the first interface that holds the subnet is taken.
++#[cfg(not(target_os = "linux"))]
+ fn physical_interface(_name: &str) -> bool {
+     false
+ }
+ 
+-#[cfg(unix)]
++#[cfg(target_os = "linux")]
+ fn physical_interface(name: &str) -> bool {
+     Path::new("/sys/class/net")
+         .join(name)
+@@ -168,7 +172,7 @@ fn physical_interface(name: &str) -> bool {
+ /// is not bound to a device yet.
+ /// The device of an interface name: an IPv4 alias is listed as `eth0:1`, and
+ /// `SO_BINDTODEVICE` takes the device, not the label.
+-#[cfg(unix)]
++#[cfg(target_os = "linux")]
+ fn device_name(name: &str) -> &str {
+     name.split_once(':').map_or(name, |(device, _)| device)
+ }
+@@ -196,7 +200,39 @@ pub(crate) fn watch_peer(_stream: &TcpStream) -> io::Result<()> {
+     Ok(())
+ }
+ 
+-#[cfg(unix)]
++/// macOS has no `TCP_USER_TIMEOUT`: a bounded number of unanswered probes closes the
++/// connection instead, about `KEEPALIVE_IDLE` plus two `KEEPALIVE_INTERVAL`s after the
++/// peer went quiet, within `PEER_USER_TIMEOUT`.
++#[cfg(all(unix, not(target_os = "linux")))]
++pub(crate) fn watch_peer(stream: &TcpStream) -> io::Result<()> {
++    const PROBES: u32 = 2;
++    const _: () = assert!(
++        KEEPALIVE_IDLE.as_secs() + PROBES as u64 * KEEPALIVE_INTERVAL.as_secs()
++            <= PEER_USER_TIMEOUT.as_secs()
++    );
++    let fd = stream.as_fd();
++    set_int_option(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1)?;
++    set_int_option(
++        fd,
++        libc::IPPROTO_TCP,
++        libc::TCP_KEEPALIVE,
++        KEEPALIVE_IDLE.as_secs() as libc::c_int,
++    )?;
++    set_int_option(
++        fd,
++        libc::IPPROTO_TCP,
++        libc::TCP_KEEPINTVL,
++        KEEPALIVE_INTERVAL.as_secs() as libc::c_int,
++    )?;
++    set_int_option(
++        fd,
++        libc::IPPROTO_TCP,
++        libc::TCP_KEEPCNT,
++        PROBES as libc::c_int,
++    )
++}
++
++#[cfg(target_os = "linux")]
+ pub(crate) fn watch_peer(stream: &TcpStream) -> io::Result<()> {
+     let fd = stream.as_fd();
+     set_int_option(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1)?;
+@@ -245,7 +281,15 @@ fn set_int_option(
+     }
+ }
+ 
+-#[cfg(unix)]
++/// `IP_BOUND_IF`: macOS sends the socket's traffic out of this interface, the
++/// counterpart of Linux's `SO_BINDTODEVICE`.
++#[cfg(target_os = "macos")]
++fn bind_to_interface(fd: BorrowedFd<'_>, ifindex: u32) -> io::Result<()> {
++    let index = libc::c_int::try_from(ifindex).map_err(io::Error::other)?;
++    set_int_option(fd, libc::IPPROTO_IP, libc::IP_BOUND_IF, index)
++}
++
++#[cfg(target_os = "linux")]
+ fn bind_to_device(fd: BorrowedFd<'_>, name: &str) -> io::Result<()> {
+     // SAFETY: `fd` is a socket borrowed for the duration of the call, and the option
+     // value points to `name`'s bytes, which outlive the call, with their length

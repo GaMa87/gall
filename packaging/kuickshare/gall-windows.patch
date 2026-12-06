@@ -1,0 +1,1378 @@
+diff --git a/third_party/rqs_lib/Cargo.toml b/third_party/rqs_lib/Cargo.toml
+index c9f70ee..adf63e7 100644
+--- a/third_party/rqs_lib/Cargo.toml
++++ b/third_party/rqs_lib/Cargo.toml
+@@ -13,6 +13,10 @@ path = "src/bin.rs"
+ [target.'cfg(target_os = "linux")'.dependencies]
+ bluer = { version = "0.17", features = ["bluetoothd", "l2cap"], optional = true }
+ 
++[target.'cfg(windows)'.dependencies]
++windows = { version = "0.61", features = ["Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Bluetooth_GenericAttributeProfile", "Foundation", "Foundation_Collections", "Storage_Streams", "Devices_Enumeration"] }
++windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
++
+ [target.'cfg(all(target_arch = "aarch64", target_os = "linux"))'.dependencies]
+ dbus = { version = "0.9", features = ["vendored"] }
+ 
+diff --git a/third_party/rqs_lib/src/hdl/ble_receiver/mod.rs b/third_party/rqs_lib/src/hdl/ble_receiver/mod.rs
+index fec3029..56e0c8e 100644
+--- a/third_party/rqs_lib/src/hdl/ble_receiver/mod.rs
++++ b/third_party/rqs_lib/src/hdl/ble_receiver/mod.rs
+@@ -25,6 +25,10 @@ pub mod service_data;
+ pub mod session;
+ pub mod socket;
+ pub mod weave;
++#[cfg(windows)]
++pub mod winrt;
++#[cfg(windows)]
++pub use winrt::spawn;
+ 
+ /// Wait before trying again after the receiver failed to start or stopped.
+ const RETRY_AFTER: Duration = Duration::from_secs(60);
+diff --git a/third_party/rqs_lib/src/hdl/ble_receiver/winrt.rs b/third_party/rqs_lib/src/hdl/ble_receiver/winrt.rs
+new file mode 100644
+index 0000000..8c03f1c
+--- /dev/null
++++ b/third_party/rqs_lib/src/hdl/ble_receiver/winrt.rs
+@@ -0,0 +1,471 @@
++//! Windows (WinRT) backend of the BLE receiver: the 0xFEF3 advertisement and the GATT service
++//! that a phone with no shared Wi-Fi uses to reach us. It needs neither administrator rights
++//! nor a prompt. All protocol logic stays in [`bridge`](super::bridge); this file only moves
++//! packets between WinRT and a bridge, like `gatt.rs` does for BlueZ.
++//!
++//! Windows advertises through two objects: a connectable `GattServiceProvider` (the phone
++//! connects to it) and a `BluetoothLEAdvertisementPublisher` that carries the service data the
++//! phone lists us by.
++
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
++use std::sync::{Arc, Mutex, MutexGuard};
++use std::time::{Duration, Instant};
++
++use anyhow::{Context, anyhow};
++use tokio::runtime::Handle;
++use tokio::sync::{broadcast, mpsc};
++use tokio_util::sync::CancellationToken;
++use tokio_util::task::TaskTracker;
++use windows::Devices::Bluetooth::Advertisement::{
++    BluetoothLEAdvertisement, BluetoothLEAdvertisementDataSection,
++    BluetoothLEAdvertisementPublisher, BluetoothLEAdvertisementPublisherStatus,
++};
++use windows::Devices::Bluetooth::GenericAttributeProfile::{
++    GattCharacteristicProperties, GattLocalCharacteristic, GattLocalCharacteristicParameters,
++    GattProtectionLevel, GattProtocolError, GattReadRequestedEventArgs, GattServiceProvider,
++    GattServiceProviderAdvertisementStatus, GattServiceProviderAdvertisingParameters,
++    GattWriteOption, GattWriteRequestedEventArgs,
++};
++use windows::Foundation::TypedEventHandler;
++use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
++use windows::core::{GUID, Ref};
++
++use super::bridge::{BleBridge, GattWrite};
++use super::service_data::{
++    DEVICE_TYPE_LAPTOP, ReceiverAdvertisement, SERVICE_UUID, build_legacy_header,
++};
++use super::weave::parse_conn_request;
++use super::{Visibility, supervise};
++use crate::channel::ChannelMessage;
++use crate::hdl::{InboundRequest, MigratableStream};
++use crate::manager::drive_inbound;
++
++pub(crate) const SERVICE: GUID = GUID::from_u128(0x0000_0000_0000_1000_8000_0080_5f9b_34fb | ((SERVICE_UUID as u128) << 96));
++pub(crate) const SLOT0: GUID = GUID::from_u128(0x0000_0000_0000_3000_8000_0000_0000_0000);
++pub(crate) const TO_PERIPHERAL: GUID = GUID::from_u128(0x0000_0100_0004_1000_8000_001a_1100_0101);
++pub(crate) const FROM_PERIPHERAL: GUID = GUID::from_u128(0x0000_0100_0004_1000_8000_001a_1100_0102);
++
++const RETRY_AFTER: Duration = Duration::from_secs(60);
++const WRITES_QUEUE: usize = 16;
++const NOTIFY_QUEUE: usize = 64;
++const STREAM_BUFFER: usize = 64 * 1024;
++/// As on Linux: a quiet session no longer holds the slot.
++const SESSION_IDLE: Duration = Duration::from_secs(120);
++const HANDSHAKE_GRACE: Duration = Duration::from_secs(3);
++const DRAIN_POLL: Duration = Duration::from_secs(1);
++const WATCHDOG: Duration = Duration::from_secs(2);
++
++struct Active {
++    number: u32,
++    writes: mpsc::Sender<GattWrite>,
++    cancel: CancellationToken,
++    /// The device whose write was the first valid weave connection request.
++    owner: Option<String>,
++    started: Instant,
++    last_write: Instant,
++}
++
++impl Active {
++    fn expired(&self, now: Instant) -> bool {
++        now.duration_since(self.last_write) >= SESSION_IDLE
++    }
++
++    fn replaceable(&self, now: Instant) -> bool {
++        self.expired(now)
++            || (self.owner.is_none() && now.duration_since(self.started) >= HANDSHAKE_GRACE)
++    }
++}
++
++struct Shared {
++    slot0: Vec<u8>,
++    bus: broadcast::Sender<ChannelMessage>,
++    active: Mutex<Option<Active>>,
++    sessions: AtomicU32,
++    closing: AtomicBool,
++    service_stop: CancellationToken,
++    tasks: TaskTracker,
++    runtime: Handle,
++}
++
++impl Shared {
++    fn active(&self) -> MutexGuard<'_, Option<Active>> {
++        self.active.lock().unwrap_or_else(|e| e.into_inner())
++    }
++
++    fn has_live_session(&self) -> bool {
++        self.active()
++            .as_ref()
++            .is_some_and(|a| !a.expired(Instant::now()))
++    }
++
++    fn admit(
++        &self,
++        number: u32,
++        writes: mpsc::Sender<GattWrite>,
++        cancel: CancellationToken,
++        now: Instant,
++    ) -> bool {
++        let mut active = self.active();
++        if self.closing.load(Ordering::Relaxed)
++            || active.as_ref().is_some_and(|a| !a.replaceable(now))
++        {
++            return false;
++        }
++        if let Some(old) = active.take() {
++            old.cancel.cancel();
++        }
++        *active = Some(Active {
++            number,
++            writes,
++            cancel,
++            owner: None,
++            started: now,
++            last_write: now,
++        });
++        true
++    }
++
++    fn finish(&self, number: u32) {
++        let mut active = self.active();
++        if active.as_ref().is_some_and(|a| a.number == number) {
++            *active = None;
++        }
++    }
++
++    /// The write queue for a write from `device`; `None` refuses the write.
++    fn writer_for(&self, device: &str, data: &[u8]) -> Option<mpsc::Sender<GattWrite>> {
++        let mut active = self.active();
++        let a = active.as_mut()?;
++        match &a.owner {
++            Some(owner) if owner != device => return None,
++            Some(_) => {}
++            None => {
++                parse_conn_request(data).ok()?;
++                a.owner = Some(device.to_owned());
++            }
++        }
++        a.last_write = Instant::now();
++        Some(a.writes.clone())
++    }
++}
++
++pub(crate) fn to_buffer(bytes: &[u8]) -> windows::core::Result<IBuffer> {
++    let writer = DataWriter::new()?;
++    writer.WriteBytes(bytes)?;
++    writer.DetachBuffer()
++}
++
++pub(crate) fn from_buffer(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
++    let reader = DataReader::FromBuffer(buffer)?;
++    let mut bytes = vec![0u8; reader.UnconsumedBufferLength()? as usize];
++    reader.ReadBytes(&mut bytes)?;
++    Ok(bytes)
++}
++
++/// SECURITY: like on Linux, this id is no IP address and has no ':', so the daemon's
++/// auto-accept for trusted devices never applies to a BLE session.
++fn session_id(number: u32) -> String {
++    format!("ble-{number}")
++}
++
++/// One phone subscription is one session, and at most one is live.
++async fn serve_session(shared: Arc<Shared>, from_phone: GattLocalCharacteristic) {
++    let number = shared.sessions.fetch_add(1, Ordering::Relaxed) + 1;
++    let id = session_id(number);
++    let (writes_tx, writes_rx) = mpsc::channel(WRITES_QUEUE);
++    let (notify_tx, mut notify_rx) = mpsc::channel::<Vec<u8>>(NOTIFY_QUEUE);
++    let (session_end, bridge_end) = tokio::io::duplex(STREAM_BUFFER);
++    let cancel = CancellationToken::new();
++    if !shared.admit(number, writes_tx, cancel.clone(), Instant::now()) {
++        info!("ble receiver: subscription refused, a session is running");
++        return;
++    }
++
++    info!("ble receiver: session {id} started");
++    let log_id = id.clone();
++    shared.tasks.spawn(async move {
++        let exit = BleBridge::new(writes_rx, notify_tx, bridge_end).run().await;
++        info!("ble receiver: session {log_id} ended: {exit:?}");
++    });
++    let request = InboundRequest::new_over(
++        MigratableStream::Duplex(session_end),
++        id,
++        shared.bus.clone(),
++    )
++    .with_stop(shared.service_stop.clone());
++    shared
++        .tasks
++        .spawn(drive_inbound(request, shared.bus.clone()));
++
++    loop {
++        tokio::select! {
++            packet = notify_rx.recv() => {
++                let Some(packet) = packet else { break };
++                let target = from_phone.clone();
++                let sent = tokio::task::spawn_blocking(move || -> windows::core::Result<()> {
++                    target.NotifyValueAsync(&to_buffer(&packet)?)?.get()?;
++                    Ok(())
++                })
++                .await;
++                if let Err(e) = sent.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
++                    debug!("ble receiver: notify failed: {e}");
++                    break;
++                }
++            }
++            () = cancel.cancelled() => break,
++        }
++    }
++    shared.finish(number);
++}
++
++struct Service {
++    provider: GattServiceProvider,
++    publisher: Option<BluetoothLEAdvertisementPublisher>,
++}
++
++fn characteristic(
++    service: &windows::Devices::Bluetooth::GenericAttributeProfile::GattLocalService,
++    uuid: GUID,
++    properties: GattCharacteristicProperties,
++) -> anyhow::Result<GattLocalCharacteristic> {
++    let parameters = GattLocalCharacteristicParameters::new()?;
++    parameters.SetCharacteristicProperties(properties)?;
++    parameters.SetReadProtectionLevel(GattProtectionLevel::Plain)?;
++    parameters.SetWriteProtectionLevel(GattProtectionLevel::Plain)?;
++    let created = service.CreateCharacteristicAsync(uuid, &parameters)?.get()?;
++    created
++        .Characteristic()
++        .context("creating a GATT characteristic")
++}
++
++fn publish(service_data: &[u8], extended: bool) -> anyhow::Result<BluetoothLEAdvertisementPublisher> {
++    let mut payload = SERVICE_UUID.to_le_bytes().to_vec();
++    payload.extend_from_slice(service_data);
++    let advertisement = BluetoothLEAdvertisement::new()?;
++    let section = BluetoothLEAdvertisementDataSection::new()?;
++    section.SetDataType(0x16)?;
++    section.SetData(&to_buffer(&payload)?)?;
++    advertisement.DataSections()?.Append(&section)?;
++    let publisher = BluetoothLEAdvertisementPublisher::Create(&advertisement)?;
++    if extended {
++        publisher.SetUseExtendedAdvertisement(true)?;
++    }
++    publisher.Start()?;
++    Ok(publisher)
++}
++
++/// Starts the publisher with the full record; a controller that cannot advertise it gets the
++/// legacy header instead (the full record is then served from GATT slot 0).
++async fn start_publisher(full: &[u8]) -> anyhow::Result<BluetoothLEAdvertisementPublisher> {
++    for (extended, data) in [(true, full.to_vec()), (false, build_legacy_header(full))] {
++        let publisher = publish(&data, extended)?;
++        for _ in 0..20 {
++            tokio::time::sleep(Duration::from_millis(100)).await;
++            match publisher.Status()? {
++                BluetoothLEAdvertisementPublisherStatus::Started => return Ok(publisher),
++                BluetoothLEAdvertisementPublisherStatus::Aborted => break,
++                _ => {}
++            }
++        }
++        let _ = publisher.Stop();
++        debug!("ble receiver: extended={extended} advertisement refused");
++    }
++    Err(anyhow!("the Bluetooth adapter refused the advertisement"))
++}
++
++fn serve(shared: &Arc<Shared>) -> anyhow::Result<Service> {
++    let created = GattServiceProvider::CreateAsync(SERVICE)?.get()?;
++    let provider = created
++        .ServiceProvider()
++        .context("no Bluetooth LE adapter that can host a GATT service")?;
++    let service = provider.Service()?;
++
++    let slot0 = characteristic(&service, SLOT0, GattCharacteristicProperties::Read)?;
++    let on_read = shared.clone();
++    slot0.ReadRequested(&TypedEventHandler::new(
++        move |_, args: Ref<GattReadRequestedEventArgs>| {
++            let args = args.ok()?;
++            let deferral = args.GetDeferral()?;
++            let request = args.GetRequestAsync()?.get()?;
++            let offset = request.Offset()? as usize;
++            info!("ble receiver: slot 0 read at offset {offset}");
++            match on_read.slot0.get(offset..) {
++                Some(rest) => request.RespondWithValue(&to_buffer(rest)?)?,
++                None => request.RespondWithProtocolError(GattProtocolError::InvalidOffset()?)?,
++            }
++            deferral.Complete()
++        },
++    ))?;
++
++    let to_phone = characteristic(
++        &service,
++        TO_PERIPHERAL,
++        GattCharacteristicProperties::Write,
++    )?;
++    let on_write = shared.clone();
++    to_phone.WriteRequested(&TypedEventHandler::new(
++        move |_, args: Ref<GattWriteRequestedEventArgs>| {
++            let args = args.ok()?;
++            let deferral = args.GetDeferral()?;
++            let request = args.GetRequestAsync()?.get()?;
++            let data = from_buffer(&request.Value()?)?;
++            let device = args.Session()?.DeviceId()?.Id()?.to_string();
++            let mtu = args.Session()?.MaxPduSize()?;
++            let with_response = request.Option()? == GattWriteOption::WriteWithResponse;
++            info!("ble receiver: write of {} bytes from {device}", data.len());
++            // The phone writes right after subscribing, before the session task has run.
++            let found = on_write.runtime.block_on(async {
++                for _ in 0..40 {
++                    if let Some(tx) = on_write.writer_for(&device, &data) {
++                        return Some(tx);
++                    }
++                    tokio::time::sleep(Duration::from_millis(50)).await;
++                }
++                None
++            });
++            let Some(tx) = found else {
++                if with_response {
++                    request.RespondWithProtocolError(GattProtocolError::InsufficientAuthorization()?)?;
++                }
++                return deferral.Complete();
++            };
++            // The response waits for room in the queue: that is the backpressure on the phone.
++            let _ = on_write.runtime.block_on(async {
++                tx.send(GattWrite { data, mtu }).await
++            });
++            if with_response {
++                request.Respond()?;
++            }
++            deferral.Complete()
++        },
++    ))?;
++
++    let from_phone = characteristic(
++        &service,
++        FROM_PERIPHERAL,
++        GattCharacteristicProperties::Notify | GattCharacteristicProperties::Indicate,
++    )?;
++    let on_subscribe = shared.clone();
++    let notifier = from_phone.clone();
++    from_phone.SubscribedClientsChanged(&TypedEventHandler::new(
++        move |sender: Ref<GattLocalCharacteristic>, _| {
++            let characteristic = sender.ok()?;
++            let subscribed = characteristic.SubscribedClients()?.Size()? > 0;
++            info!("ble receiver: subscription changed, subscribed = {subscribed}");
++            if subscribed {
++                let shared = on_subscribe.clone();
++                let characteristic = notifier.clone();
++                on_subscribe.runtime.spawn(serve_session(shared, characteristic));
++            } else if let Some(a) = on_subscribe.active().as_ref() {
++                a.cancel.cancel();
++            }
++            Ok(())
++        },
++    ))?;
++
++    advertise(&provider, &shared.slot0)?;
++    Ok(Service {
++        provider,
++        publisher: None,
++    })
++}
++
++/// One connectable advertisement: the phone connects to the address it saw the service data
++/// at, so the data cannot come from a second, non-connectable advertisement. It carries the
++/// legacy header (it must fit the 31-byte PDU); the phone reads the full record from slot 0.
++fn advertise(provider: &GattServiceProvider, full: &[u8]) -> anyhow::Result<()> {
++    let parameters = GattServiceProviderAdvertisingParameters::new()?;
++    parameters.SetServiceData(&to_buffer(&build_legacy_header(full))?)?;
++    parameters.SetIsConnectable(true)?;
++    parameters.SetIsDiscoverable(true)?;
++    provider.StartAdvertisingWithParameters(&parameters)?;
++    Ok(())
++}
++
++pub fn spawn(
++    tracker: &TaskTracker,
++    ctk: CancellationToken,
++    endpoint_id: [u8; 4],
++    identity: [u8; 16],
++    bus: broadcast::Sender<ChannelMessage>,
++    visibility: tokio::sync::watch::Receiver<Visibility>,
++    link: tokio::sync::watch::Receiver<bool>,
++) {
++    tracker.spawn(async move {
++        let sessions = TaskTracker::new();
++        let start = {
++            let (ctk, sessions) = (ctk.clone(), sessions.clone());
++            move |stop| {
++                run_receiver(
++                    endpoint_id,
++                    identity,
++                    bus.clone(),
++                    stop,
++                    ctk.clone(),
++                    sessions.clone(),
++                )
++            }
++        };
++        tokio::select! {
++            () = ctk.cancelled() => {}
++            () = supervise(start, visibility, link, RETRY_AFTER) => {}
++        }
++        crate::manager::wind_down(&sessions).await;
++    });
++}
++
++async fn run_receiver(
++    endpoint_id: [u8; 4],
++    identity: [u8; 16],
++    bus: broadcast::Sender<ChannelMessage>,
++    stop: CancellationToken,
++    service_stop: CancellationToken,
++    sessions: TaskTracker,
++) -> anyhow::Result<()> {
++    let name = crate::DEVICE_NAME
++        .read()
++        .unwrap_or_else(|e| e.into_inner())
++        .clone();
++    let data =
++        ReceiverAdvertisement::new(endpoint_id, DEVICE_TYPE_LAPTOP, identity, &name).to_bytes();
++    let shared = Arc::new(Shared {
++        slot0: data.clone(),
++        bus,
++        active: Mutex::new(None),
++        sessions: AtomicU32::new(0),
++        closing: AtomicBool::new(false),
++        service_stop,
++        tasks: sessions,
++        runtime: Handle::current(),
++    });
++    let mut service = serve(&shared)?;
++    info!("ble receiver: advertising {name}");
++
++    // A connection can end the connectable advertisement: start it again.
++    loop {
++        tokio::select! {
++            () = stop.cancelled() => break,
++            () = tokio::time::sleep(WATCHDOG) => {
++                let status = service.provider.AdvertisementStatus()?;
++                if status == GattServiceProviderAdvertisementStatus::Stopped
++                    || status == GattServiceProviderAdvertisementStatus::Aborted
++                {
++                    advertise(&service.provider, &data)?;
++                }
++                if let Some(p) = &service.publisher {
++                    if p.Status()? == BluetoothLEAdvertisementPublisherStatus::Aborted {
++                                        }
++                }
++            }
++        }
++    }
++    shared.closing.store(true, Ordering::Relaxed);
++    if let Some(p) = &service.publisher {
++        let _ = p.Stop();
++    }
++    let _ = service.provider.StopAdvertising();
++    while shared.has_live_session() {
++        tokio::time::sleep(DRAIN_POLL).await;
++    }
++    Ok(())
++}
+diff --git a/third_party/rqs_lib/src/hdl/ble_winrt.rs b/third_party/rqs_lib/src/hdl/ble_winrt.rs
+new file mode 100644
+index 0000000..ac662b3
+--- /dev/null
++++ b/third_party/rqs_lib/src/hdl/ble_winrt.rs
+@@ -0,0 +1,492 @@
++//! Windows (WinRT) BLE central: finds phones that are in Receive mode and sends to them over
++//! the GATT weave socket, so a send needs neither a shared network nor administrator rights.
++//! It is the Windows counterpart of `ble_scan` and `ble_send::gatt_dial` (BlueZ); the session
++//! itself is [`send_over_gatt`](super::ble_send::send_over_gatt).
++
++use std::collections::{HashMap, HashSet};
++use std::sync::{Arc, LazyLock, Mutex};
++use std::time::Duration;
++
++use anyhow::{Context, bail};
++use tokio::sync::{broadcast, mpsc};
++use tokio::task::spawn_blocking;
++use tokio::time::Instant;
++use tokio_util::sync::CancellationToken;
++use windows::Devices::Bluetooth::Advertisement::{
++    BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
++    BluetoothLEScanningMode,
++};
++use windows::Devices::Bluetooth::GenericAttributeProfile::{
++    GattCharacteristic, GattCharacteristicProperties, GattDeviceService, GattClientCharacteristicConfigurationDescriptorValue,
++    GattCommunicationStatus, GattSession, GattValueChangedEventArgs,
++};
++use windows::Devices::Bluetooth::{
++    BluetoothAddressType, BluetoothCacheMode, BluetoothLEPreferredConnectionParameters, BluetoothConnectionStatus, BluetoothLEDevice,
++};
++use windows::Foundation::TypedEventHandler;
++use windows::core::{GUID, Ref};
++
++use super::ble_receiver::service_data::{ReceiverAdvertisement, parse_legacy_header};
++use super::ble_receiver::winrt::{FROM_PERIPHERAL, SERVICE, SLOT0, TO_PERIPHERAL, from_buffer, to_buffer};
++use super::ble_send::{GattLink, send_over_gatt};
++use super::{BleTarget, EndpointInfo, OutboundPayload};
++use crate::DeviceType;
++use crate::channel::ChannelMessage;
++
++const INNER_NAME: &str = "BleCentral";
++/// A list window, as on Linux.
++const SCAN_WINDOW: Duration = Duration::from_secs(20);
++/// How long a send looks for its phone.
++const FIND_WINDOW: Duration = Duration::from_secs(12);
++/// Phones that advertise only the legacy header get their slot 0 read, at most this often per window.
++const LEGACY_READS: usize = 8;
++const WRITES_QUEUE: usize = 4;
++const NOTIFY_QUEUE: usize = 64;
++const DEFAULT_PACKET: usize = 20;
++const MAX_PACKET: usize = 509;
++const ATT_OVERHEAD: usize = 3;
++
++#[derive(Debug, Clone, PartialEq)]
++struct Found {
++    endpoint_id: [u8; 4],
++    name: String,
++    device_type: DeviceType,
++    address: u64,
++    address_type: BluetoothAddressType,
++}
++
++struct Raw {
++    rssi: i16,
++    address: u64,
++    address_type: BluetoothAddressType,
++    data: Vec<u8>,
++}
++
++/// Endpoints reported present by earlier windows, so a later window can tell which are gone.
++static PRESENT: LazyLock<Mutex<HashMap<[u8; 4], Found>>> = LazyLock::new(Mutex::default);
++/// One scan or send at a time: a running watcher disturbs a connect.
++/// The list window under way; a send ends it to get the adapter.
++static WINDOW: LazyLock<Mutex<CancellationToken>> = LazyLock::new(Mutex::default);
++static BUSY: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
++
++fn found_from(raw: &Raw, record: &[u8]) -> Option<Found> {
++    let adv = ReceiverAdvertisement::parse(record)?;
++    // A DCT advertisement has no endpoint id: stand in with the address, as on Linux.
++    let endpoint_id = if adv.dct {
++        let a = raw.address.to_be_bytes();
++        [a[4], a[5], a[6], a[7]]
++    } else {
++        adv.endpoint_id
++    };
++    Some(Found {
++        endpoint_id,
++        name: adv.name,
++        device_type: DeviceType::from_raw_value(adv.device_type),
++        address: raw.address,
++        address_type: raw.address_type,
++    })
++}
++
++fn endpoint_info(found: Option<&Found>, id: [u8; 4]) -> EndpointInfo {
++    let target = BleTarget { endpoint_id: id };
++    let id = target.id();
++    EndpointInfo {
++        fullname: format!("{id}._ble"),
++        id,
++        name: found.map(|f| f.name.clone()),
++        ip: None,
++        port: None,
++        rtype: found.map(|f| f.device_type.clone()),
++        present: Some(found.is_some()),
++        ble: Some(target),
++    }
++}
++
++fn start_watcher(
++    tx: mpsc::UnboundedSender<Raw>,
++) -> anyhow::Result<BluetoothLEAdvertisementWatcher> {
++    let watcher = BluetoothLEAdvertisementWatcher::new()?;
++    watcher.SetScanningMode(BluetoothLEScanningMode::Active)?;
++    // A phone may send the full record as an extended advertisement.
++    let _ = watcher.SetAllowExtendedAdvertisements(true);
++    watcher.Received(&TypedEventHandler::new(
++        move |_, args: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
++            let args = args.ok()?;
++            for section in args.Advertisement()?.DataSections()? {
++                if section.DataType()? != 0x16 {
++                    continue;
++                }
++                let data = from_buffer(&section.Data()?)?;
++                if data.len() > 2 && data[..2] == [0xF3, 0xFE] {
++                    let _ = tx.send(Raw {
++                        rssi: args.RawSignalStrengthInDBm()?,
++                        address: args.BluetoothAddress()?,
++                        address_type: args.BluetoothAddressType()?,
++                        data: data[2..].to_vec(),
++                    });
++                }
++            }
++            Ok(())
++        },
++    ))?;
++    watcher.Start()?;
++    Ok(watcher)
++}
++
++/// The phone's 0xFEF3 services. The by-UUID query can answer "none" while the link is still
++/// coming up, so all services are listed (which waits for the connection) and filtered here.
++fn nearby_services(device: &BluetoothLEDevice) -> anyhow::Result<Vec<GattDeviceService>> {
++    let all = device
++        .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)?
++        .get()?;
++    if all.Status()? != GattCommunicationStatus::Success {
++        bail!("listing the GATT services failed: {:?}", all.Status()?);
++    }
++    let mut found = Vec::new();
++    for service in all.Services()? {
++        if service.Uuid()? == SERVICE {
++            found.push(service);
++        }
++    }
++    Ok(found)
++}
++
++/// The full record of a phone that advertises only the legacy header, from GATT slot 0.
++fn read_slot0(address: u64, address_type: BluetoothAddressType) -> anyhow::Result<Vec<u8>> {
++    let device = BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(
++        address,
++        address_type,
++    )?
++    .get()?;
++    let result = (|| -> anyhow::Result<Vec<u8>> {
++        for service in nearby_services(&device)? {
++            let chars = service
++                .GetCharacteristicsWithCacheModeAsync(BluetoothCacheMode::Uncached)?
++                .get()?;
++            for c in chars.Characteristics()? {
++                debug!("{INNER_NAME}: characteristic {:?}", c.Uuid()?);
++                if c.Uuid()? != SLOT0 {
++                    continue;
++                }
++                let read = c.ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached)?.get()?;
++                debug!("{INNER_NAME}: slot 0 read status {:?}", read.Status()?);
++                if read.Status()? == GattCommunicationStatus::Success {
++                    return Ok(from_buffer(&read.Value()?)?);
++                }
++            }
++        }
++        bail!("no readable slot 0")
++    })();
++    let _ = device.Close();
++    result
++}
++
++/// Looks for phones for `window`, calling `on` for each new or changed one. `stop` ends the
++/// window early when it returns true.
++async fn collect(
++    window: Duration,
++    ctk: &CancellationToken,
++    mut on: impl FnMut(Found) -> bool,
++) -> HashSet<[u8; 4]> {
++    let mut seen = HashSet::new();
++    let (tx, mut rx) = mpsc::unbounded_channel();
++    let watcher = match start_watcher(tx) {
++        Ok(w) => w,
++        Err(e) => {
++            debug!("{INNER_NAME}: cannot scan: {e}");
++            return seen;
++        }
++    };
++    let deadline = Instant::now() + window;
++    let mut legacy_tried = HashSet::new();
++    let mut reads = 0;
++    let mut last: HashMap<[u8; 4], Found> = HashMap::new();
++    // Legacy-header phones, strongest signal first: the one the user holds is the closest.
++    let mut pending: HashMap<u64, Raw> = HashMap::new();
++    let started = Instant::now();
++    let mut tick = tokio::time::interval(Duration::from_millis(400));
++    loop {
++        let found = tokio::select! {
++            () = ctk.cancelled() => break,
++            () = tokio::time::sleep_until(deadline) => break,
++            raw = rx.recv() => {
++                let Some(raw) = raw else { break };
++                debug!("{INNER_NAME}: 0xFEF3 from {:x}: {} bytes, {} dBm, {:02x?}", raw.address, raw.data.len(), raw.rssi, &raw.data[..raw.data.len().min(40)]);
++                match found_from(&raw, &raw.data) {
++                    Some(f) => Some(f),
++                    None => {
++                        if raw.data.first() != Some(&0x56) {
++                            debug!("{INNER_NAME}: not listed: {:?}", ReceiverAdvertisement::try_parse(&raw.data).err());
++                        }
++                        // The legacy header names no phone: slot 0 does. (Fast 0x4a records are not connectable.)
++                        debug!("{INNER_NAME}: record {:#x} parse: {:?}", raw.data[0], ReceiverAdvertisement::try_parse(&raw.data).map(|a| (a.name, a.endpoint_id)));
++                        let needs_slot0 = parse_legacy_header(&raw.data).is_some();
++                        if needs_slot0 && !legacy_tried.contains(&raw.address) {
++                            pending.insert(raw.address, raw);
++                        }
++                        None
++                    }
++                }
++            }
++            _ = tick.tick() => {
++                if reads >= LEGACY_READS || started.elapsed() < Duration::from_millis(1500) {
++                    None
++                } else if let Some(best) = pending.values().max_by_key(|r| r.rssi).map(|r| r.address) {
++                    let raw = pending.remove(&best).unwrap();
++                    legacy_tried.insert(raw.address);
++                    reads += 1;
++                    let (address, address_type) = (raw.address, raw.address_type);
++                    // The watcher is stopped while the connection is made.
++                    let _ = watcher.Stop();
++                    debug!("{INNER_NAME}: reading slot 0 of {:x} ({} dBm, record {:#x})", raw.address, raw.rssi, raw.data[0]);
++                    let record = tokio::time::timeout(
++                        Duration::from_secs(6),
++                        spawn_blocking(move || read_slot0(address, address_type)),
++                    )
++                    .await
++                    .map_err(|_| anyhow::anyhow!("timed out"));
++                    let record = record.and_then(|r| r.map_err(Into::into));
++                    let _ = watcher.Start();
++                    match record {
++                        Ok(Ok(record)) => found_from(&raw, &record),
++                        other => {
++                            debug!("{INNER_NAME}: slot 0 of {:x}: {other:?}", raw.address);
++                            None
++                        }
++                    }
++                } else {
++                    None
++                }
++            }
++        };
++        let Some(found) = found else { continue };
++        seen.insert(found.endpoint_id);
++        if last.get(&found.endpoint_id) == Some(&found) {
++            continue;
++        }
++        last.insert(found.endpoint_id, found.clone());
++        if on(found) {
++            break;
++        }
++    }
++    let _ = watcher.Stop();
++    seen
++}
++
++/// One list window: reports phones in Receive mode on `sender` and those that went away.
++pub async fn scan(sender: &broadcast::Sender<EndpointInfo>) {
++    let Ok(_busy) = BUSY.try_lock() else {
++        debug!("{INNER_NAME}: a scan or send is already running");
++        return;
++    };
++    let window = CancellationToken::new();
++    *WINDOW.lock().unwrap() = window.clone();
++    let seen = collect(SCAN_WINDOW, &window, |found| {
++        PRESENT
++            .lock()
++            .unwrap()
++            .insert(found.endpoint_id, found.clone());
++        let _ = sender.send(endpoint_info(Some(&found), found.endpoint_id));
++        false
++    })
++    .await;
++    if window.is_cancelled() {
++        return;
++    }
++    let gone: Vec<[u8; 4]> = PRESENT
++        .lock()
++        .unwrap()
++        .keys()
++        .filter(|id| !seen.contains(*id))
++        .copied()
++        .collect();
++    for id in gone {
++        PRESENT.lock().unwrap().remove(&id);
++        let _ = sender.send(endpoint_info(None, id));
++    }
++}
++
++/// Sends `payload` to the phone `target`: a fresh scan for it, a GATT dial, then the session.
++pub async fn send(
++    target: BleTarget,
++    local_endpoint_id: [u8; 4],
++    id: String,
++    name: String,
++    payload: OutboundPayload,
++    sender: broadcast::Sender<ChannelMessage>,
++    ctk: CancellationToken,
++) -> anyhow::Result<()> {
++    WINDOW.lock().unwrap().cancel();
++    let _busy = tokio::select! {
++        busy = BUSY.lock() => busy,
++        () = ctk.cancelled() => bail!("cancelled before the Bluetooth adapter was free"),
++    };
++    let wanted = target.endpoint_id;
++    let mut phone = PRESENT.lock().unwrap().get(&wanted).cloned();
++    // The address of a phone seen earlier may have rotated: look again, and stop at the first hit.
++    let mut hit = None;
++    collect(FIND_WINDOW, &ctk, |found| {
++        let same = found.endpoint_id == wanted || (found.name == name && phone.is_none());
++        if same {
++            hit = Some(found);
++        }
++        same
++    })
++    .await;
++    if let Some(found) = hit {
++        phone = Some(found);
++    }
++    let Some(phone) = phone else {
++        bail!("{} was not found over Bluetooth", target.id());
++    };
++    let link = dial(phone.address, phone.address_type).await?;
++    send_over_gatt(link, local_endpoint_id, id, name, payload, sender, ctk).await?;
++    Ok(())
++}
++
++/// Connects as GATT central and subscribes to the Nearby characteristics.
++async fn dial(address: u64, address_type: BluetoothAddressType) -> anyhow::Result<GattLink> {
++    let started = Instant::now();
++    let setup = spawn_blocking(move || connect(address, address_type));
++    let (link_parts, keep) = tokio::time::timeout(Duration::from_secs(22), setup)
++        .await
++        .context("no GATT link in time")?
++        .context("the dial task failed")??;
++    let (to_phone, device, session, notify_rx, max_packet) = link_parts;
++    info!(
++        "{INNER_NAME}: link up in {:?}, packets of {max_packet} bytes",
++        started.elapsed()
++    );
++    let (writes_tx, mut writes_rx) = mpsc::channel::<Vec<u8>>(WRITES_QUEUE);
++    tokio::spawn(async move {
++        let _keep = keep;
++        while let Some(packet) = writes_rx.recv().await {
++            let to_phone = to_phone.clone();
++            let sent = spawn_blocking(move || -> anyhow::Result<()> {
++                debug!("{INNER_NAME}: writing {} bytes", packet.len());
++                let result = to_phone.WriteValueWithResultAsync(&to_buffer(&packet)?)?.get()?;
++                debug!("{INNER_NAME}: write status {:?}", result.Status()?);
++                if result.Status()? != GattCommunicationStatus::Success {
++                    bail!("write status {:?}", result.Status()?);
++                }
++                Ok(())
++            })
++            .await;
++            if !matches!(sent, Ok(Ok(()))) {
++                debug!("{INNER_NAME}: write failed: {sent:?}");
++                break;
++            }
++        }
++        drop(session);
++        let _ = device.Close();
++    });
++    Ok(GattLink {
++        writes: writes_tx,
++        notifications: notify_rx,
++        max_packet,
++    })
++}
++
++type Parts = (
++    GattCharacteristic,
++    BluetoothLEDevice,
++    GattSession,
++    mpsc::Receiver<Vec<u8>>,
++    usize,
++);
++
++/// Keeps the notification handler's channel alive; dropped with the pump task.
++struct Keep {
++    _channel: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
++    /// WinRT stops delivering notifications once the service object is released.
++    _services: Vec<GattDeviceService>,
++    _from_phone: GattCharacteristic,
++}
++
++fn connect(address: u64, address_type: BluetoothAddressType) -> anyhow::Result<(Parts, Keep)> {
++    let device = BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(
++        address,
++        address_type,
++    )?
++    .get()
++    .context("no such Bluetooth device")?;
++    let session = GattSession::FromDeviceIdAsync(&device.BluetoothDeviceId()?)?.get()?;
++    session.SetMaintainConnection(true)?;
++    // A phone idles with a high slave latency, which makes every write take a second or more.
++    // Windows 11 can ask for the short interval; older versions keep the default.
++    match BluetoothLEPreferredConnectionParameters::ThroughputOptimized()
++        .and_then(|p| device.RequestPreferredConnectionParameters(&p))
++    {
++        Ok(request) => debug!("{INNER_NAME}: connection parameters requested: {:?}", request.Status()),
++        Err(e) => debug!("{INNER_NAME}: no preferred connection parameters: {e}"),
++    }
++
++    let mut pair = None;
++    let services = nearby_services(&device)?;
++    for service in services.iter() {
++        let find = |uuid: GUID| -> anyhow::Result<Option<GattCharacteristic>> {
++            let found = service
++                .GetCharacteristicsForUuidWithCacheModeAsync(uuid, BluetoothCacheMode::Uncached)?
++                .get()?;
++            Ok(found.Characteristics()?.into_iter().next())
++        };
++        if let (Some(to), Some(from)) = (find(TO_PERIPHERAL)?, find(FROM_PERIPHERAL)?) {
++            pair = Some((to, from));
++            break;
++        }
++    }
++    let (to_phone, from_phone) =
++        pair.context("the phone has no 0xFEF3 service with the Nearby characteristics")?;
++
++    let (notify_tx, notify_rx) = mpsc::channel(NOTIFY_QUEUE);
++    let shared = Arc::new(Mutex::new(Some(notify_tx)));
++    let on_value = shared.clone();
++    from_phone.ValueChanged(&TypedEventHandler::new(
++        move |_, args: Ref<GattValueChangedEventArgs>| {
++            let value = from_buffer(&args.ok()?.CharacteristicValue()?)?;
++            debug!("{INNER_NAME}: notification of {} bytes", value.len());
++            let tx = on_value.lock().unwrap().clone();
++            if let Some(tx) = tx {
++                let _ = tx.blocking_send(value);
++            }
++            Ok(())
++        },
++    ))?;
++    // A lost link closes the notification stream, which ends the session.
++    let on_status = shared.clone();
++    device.ConnectionStatusChanged(&TypedEventHandler::new(
++        move |sender: Ref<BluetoothLEDevice>, _| {
++            if sender.ok()?.ConnectionStatus()? == BluetoothConnectionStatus::Disconnected {
++                on_status.lock().unwrap().take();
++            }
++            Ok(())
++        },
++    ))?;
++    let mode = if from_phone
++        .CharacteristicProperties()?
++        .contains(GattCharacteristicProperties::Indicate)
++    {
++        GattClientCharacteristicConfigurationDescriptorValue::Indicate
++    } else {
++        GattClientCharacteristicConfigurationDescriptorValue::Notify
++    };
++    debug!("{INNER_NAME}: subscribing with {mode:?}");
++    let status = from_phone
++        .WriteClientCharacteristicConfigurationDescriptorAsync(mode)?
++        .get()?;
++    if status != GattCommunicationStatus::Success {
++        bail!("subscribing to the phone failed: {status:?}");
++    }
++    let mtu = session.MaxPduSize()? as usize;
++    let max_packet = mtu
++        .saturating_sub(ATT_OVERHEAD)
++        .clamp(DEFAULT_PACKET, MAX_PACKET);
++    Ok((
++        (to_phone, device, session, notify_rx, max_packet),
++        Keep {
++            _channel: shared,
++            _services: services,
++            _from_phone: from_phone,
++        },
++    ))
++}
+diff --git a/third_party/rqs_lib/src/hdl/mod.rs b/third_party/rqs_lib/src/hdl/mod.rs
+index 983be53..b406f83 100644
+--- a/third_party/rqs_lib/src/hdl/mod.rs
++++ b/third_party/rqs_lib/src/hdl/mod.rs
+@@ -14,6 +14,8 @@ pub(crate) mod ble_receiver;
+ #[cfg(all(feature = "experimental", target_os = "linux"))]
+ pub(crate) mod ble_scan;
+ mod ble_send;
++#[cfg(windows)]
++pub(crate) mod ble_winrt;
+ #[cfg(all(feature = "experimental", target_os = "linux"))]
+ mod blea;
+ #[cfg(all(feature = "experimental", target_os = "linux"))]
+diff --git a/third_party/rqs_lib/src/hdl/outbound.rs b/third_party/rqs_lib/src/hdl/outbound.rs
+index 1bd7c8c..cbcb33e 100644
+--- a/third_party/rqs_lib/src/hdl/outbound.rs
++++ b/third_party/rqs_lib/src/hdl/outbound.rs
+@@ -1,7 +1,6 @@
+ use std::collections::{HashMap, HashSet, VecDeque};
+ use std::fs::File;
+ use std::io::Read;
+-use std::os::unix::fs::MetadataExt;
+ use std::path::Path;
+ use std::time::Duration;
+ 
+@@ -961,7 +960,7 @@ impl OutboundRequest {
+                         id: Some(payload_id),
+                         payload_id: Some(payload_id),
+                         name: Some(fname),
+-                        size: Some(fmetadata.size() as i64),
++                        size: Some(fmetadata.len() as i64),
+                         mime_type: Some(ftype),
+                         r#type: Some(meta_type.into()),
+                     };
+@@ -976,7 +975,7 @@ impl OutboundRequest {
+                         },
+                     );
+                     file_metadata.push(fmeta);
+-                    total_to_send += fmetadata.size();
++                    total_to_send += fmetadata.len();
+                 }
+             }
+             OutboundPayload::Text { text, text_type } => {
+diff --git a/third_party/rqs_lib/src/lib.rs b/third_party/rqs_lib/src/lib.rs
+index 6fe8e6b..6ef5e17 100644
+--- a/third_party/rqs_lib/src/lib.rs
++++ b/third_party/rqs_lib/src/lib.rs
+@@ -93,7 +93,21 @@ fn spawn_ble_scan(
+     });
+ }
+ 
+-#[cfg(not(all(feature = "experimental", target_os = "linux")))]
++#[cfg(windows)]
++fn spawn_ble_scan(
++    tracker: &TaskTracker,
++    ctk: CancellationToken,
++    sender: broadcast::Sender<EndpointInfo>,
++) {
++    tracker.spawn(async move {
++        tokio::select! {
++            () = ctk.cancelled() => {}
++            () = hdl::ble_winrt::scan(&sender) => {}
++        }
++    });
++}
++
++#[cfg(not(any(all(feature = "experimental", target_os = "linux"), windows)))]
+ fn spawn_ble_scan(_: &TaskTracker, _: CancellationToken, _: broadcast::Sender<EndpointInfo>) {
+     debug!("BLE scan not supported in this build");
+ }
+@@ -218,7 +232,7 @@ impl RQS {
+         });
+ 
+         // Receiving from a phone with Wi-Fi off. The advertised endpoint id has to be the mDNS one.
+-        #[cfg(all(feature = "experimental", target_os = "linux"))]
++        #[cfg(any(all(feature = "experimental", target_os = "linux"), windows))]
+         hdl::ble_receiver::spawn(
+             &tracker,
+             ctoken.clone(),
+diff --git a/third_party/rqs_lib/src/manager.rs b/third_party/rqs_lib/src/manager.rs
+index 733e714..fd28e76 100644
+--- a/third_party/rqs_lib/src/manager.rs
++++ b/third_party/rqs_lib/src/manager.rs
+@@ -462,7 +462,7 @@ async fn connect_ble(
+     endpoint_id: [u8; 4],
+     sender: &Sender<ChannelMessage>,
+     #[cfg_attr(
+-        not(all(feature = "experimental", target_os = "linux")),
++        not(any(all(feature = "experimental", target_os = "linux"), windows)),
+         allow(unused_mut)
+     )]
+     mut cancel_rx: BusReceiver<ChannelMessage>,
+@@ -500,7 +500,29 @@ async fn connect_ble(
+             }
+         }
+     }
+-    #[cfg(not(all(feature = "experimental", target_os = "linux")))]
++    #[cfg(windows)]
++    {
++        debug!("{INNER_NAME}: Connecting over BLE to: {}", si.id);
++        let id = si.id.clone();
++        let send = crate::hdl::ble_winrt::send(
++            target,
++            endpoint_id,
++            si.id,
++            si.name,
++            si.ob,
++            sender.clone(),
++            ctk,
++        );
++        tokio::select! {
++            r = send => r,
++            _ = wait_for_cancel(&mut cancel_rx, &id) => {
++                info!("{INNER_NAME}: {id}: cancelled before the Bluetooth session started");
++                report(sender, &id, TransferState::Cancelled);
++                Ok(())
++            }
++        }
++    }
++    #[cfg(not(any(all(feature = "experimental", target_os = "linux"), windows)))]
+     {
+         let _ = (ctk, target, endpoint_id, sender, cancel_rx);
+         anyhow::bail!("sending over Bluetooth is not supported in this build")
+diff --git a/third_party/rqs_lib/src/net.rs b/third_party/rqs_lib/src/net.rs
+index 6316758..8aee379 100644
+--- a/third_party/rqs_lib/src/net.rs
++++ b/third_party/rqs_lib/src/net.rs
+@@ -26,7 +26,9 @@
+ 
+ use std::io;
+ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
++#[cfg(unix)]
+ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
++#[cfg(unix)]
+ use std::path::Path;
+ use std::time::Duration;
+ 
+@@ -59,8 +61,12 @@ pub async fn lan_connect(peer: SocketAddr) -> io::Result<TcpStream> {
+     };
+     debug!("LAN connect over interface {}", route.name);
+     let socket = TcpSocket::new_v4()?;
++    // Windows has no SO_BINDTODEVICE; the source address picks the interface there.
++    #[cfg(unix)]
+     let pinned = bind_to_device(socket.as_fd(), device_name(&route.name))
+         .and_then(|()| socket.bind(SocketAddr::new(IpAddr::V4(route.local_ip), 0)));
++    #[cfg(not(unix))]
++    let pinned = socket.bind(SocketAddr::new(IpAddr::V4(route.local_ip), 0));
+     if let Err(e) = pinned {
+         // A sandbox that refuses the option must not cost the LAN: the plain connect
+         // is what worked before.
+@@ -142,6 +148,13 @@ fn covers(addr: &Ifv4Addr, peer: Ipv4Addr) -> bool {
+ /// A physical interface has a backing device: `/sys/class/net/<name>/device`.
+ /// Where sysfs cannot be read (some containers) nothing counts as physical, and
+ /// the pick takes the first interface that holds the subnet.
++/// Windows lists no sysfs; the first interface that holds the subnet is taken.
++#[cfg(not(unix))]
++fn physical_interface(_name: &str) -> bool {
++    false
++}
++
++#[cfg(unix)]
+ fn physical_interface(name: &str) -> bool {
+     Path::new("/sys/class/net")
+         .join(name)
+@@ -155,13 +168,16 @@ fn physical_interface(name: &str) -> bool {
+ /// is not bound to a device yet.
+ /// The device of an interface name: an IPv4 alias is listed as `eth0:1`, and
+ /// `SO_BINDTODEVICE` takes the device, not the label.
++#[cfg(unix)]
+ fn device_name(name: &str) -> &str {
+     name.split_once(':').map_or(name, |(device, _)| device)
+ }
+ 
+ /// Idle time before the first keep-alive probe on an upgraded stream.
++#[cfg(unix)]
+ const KEEPALIVE_IDLE: Duration = Duration::from_secs(5);
+ /// Time between keep-alive probes.
++#[cfg(unix)]
+ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(2);
+ /// How long sent data or a probe may stay unacknowledged, or data refused by a zero
+ /// window, before the kernel drops the connection. Shorter than the send's 30 s write
+@@ -174,6 +190,13 @@ pub(crate) const PEER_USER_TIMEOUT: Duration = Duration::from_secs(10);
+ /// `KEEPALIVE_IDLE`, and `TCP_USER_TIMEOUT`, which with `SO_KEEPALIVE` on also decides
+ /// when unanswered probes close the connection (tcp(7)), so no probe count is set. The
+ /// next read or write then fails with an I/O error.
++/// Windows keeps its default keep-alive; the transfer's own idle limits end a dead stream.
++#[cfg(not(unix))]
++pub(crate) fn watch_peer(_stream: &TcpStream) -> io::Result<()> {
++    Ok(())
++}
++
++#[cfg(unix)]
+ pub(crate) fn watch_peer(stream: &TcpStream) -> io::Result<()> {
+     let fd = stream.as_fd();
+     set_int_option(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1)?;
+@@ -197,6 +220,7 @@ pub(crate) fn watch_peer(stream: &TcpStream) -> io::Result<()> {
+     )
+ }
+ 
++#[cfg(unix)]
+ fn set_int_option(
+     fd: BorrowedFd<'_>,
+     level: libc::c_int,
+@@ -221,6 +245,7 @@ fn set_int_option(
+     }
+ }
+ 
++#[cfg(unix)]
+ fn bind_to_device(fd: BorrowedFd<'_>, name: &str) -> io::Result<()> {
+     // SAFETY: `fd` is a socket borrowed for the duration of the call, and the option
+     // value points to `name`'s bytes, which outlive the call, with their length
+diff --git a/third_party/rqs_lib/src/safety.rs b/third_party/rqs_lib/src/safety.rs
+index fe5278e..e7adcb1 100644
+--- a/third_party/rqs_lib/src/safety.rs
++++ b/third_party/rqs_lib/src/safety.rs
+@@ -17,21 +17,27 @@
+ //! is per machine), is kept while it may still be in use.
+ 
+ use std::collections::{HashMap, HashSet};
++#[cfg(unix)]
+ use std::ffi::CString;
+ use std::fmt;
++#[cfg(unix)]
+ use std::fs::File;
+ use std::io;
++#[cfg(unix)]
+ use std::os::fd::OwnedFd;
++#[cfg(unix)]
+ use std::os::unix::fs::FileExt;
+ use std::path::{Path, PathBuf};
+ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex, PoisonError};
+ use std::time::Duration;
+ 
++#[cfg(unix)]
+ use rustix::fs::{
+     AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat, flock, fstat,
+     fstatvfs, fsync, mkdirat, open, openat, renameat, renameat_with, stat, statat, unlinkat,
+ };
++#[cfg(unix)]
+ use rustix::io::Errno;
+ 
+ use crate::location_nearby_connections::payload_transfer_frame::{PayloadChunk, PayloadHeader};
+@@ -39,6 +45,12 @@ use crate::sharing_nearby::FileMetadata;
+ use crate::sharing_nearby::connection_response_frame::Status;
+ use crate::utils::received_file_name;
+ 
++#[cfg(windows)]
++#[path = "safety_windows.rs"]
++mod windows_fs;
++#[cfg(windows)]
++pub use windows_fs::{DestDir, Partial, Staging};
++
+ /// The longest file name most file systems take, in bytes.
+ pub const MAX_NAME_BYTES: usize = 255;
+ 
+@@ -67,7 +79,7 @@ fn is_staging_name(name: &[u8]) -> bool {
+ 
+ /// Moves the modification time of `path` (a symlink itself, not its target) past
+ /// `STALE_AFTER`, as a dead session's leftovers would be.
+-#[cfg(test)]
++#[cfg(all(test, unix))]
+ pub(crate) fn backdate(path: &Path) {
+     let now = std::time::SystemTime::now()
+         .duration_since(std::time::UNIX_EPOCH)
+@@ -91,6 +103,7 @@ pub(crate) fn backdate(path: &Path) {
+ 
+ /// Whether the stat's last change is older than `STALE_AFTER`. A clock before the epoch or a
+ /// time in the future counts as recent.
++#[cfg(unix)]
+ fn untouched_for_long(st: &Stat) -> bool {
+     let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+         return false;
+@@ -280,6 +293,8 @@ pub fn check_offer(files: &[FileMetadata], l: &Limits) -> Result<Vec<Offered>, R
+ /// `name`, or `stem (N).ext` for `n >= 1`, cut to fit `MAX_NAME_BYTES`. Always numbered from
+ /// the original name, so a name never nests (`a (1) (1).jpg`).
+ fn candidate(name: &str, n: u32) -> String {
++    #[cfg(windows)]
++    let name = &windows_fs::file_system_name(name);
+     if n == 0 {
+         return name.to_owned();
+     }
+@@ -307,14 +322,17 @@ pub(crate) fn clip(s: &str, max: usize) -> &str {
+ }
+ 
+ /// `(device, inode)` of a stat result.
++#[cfg(unix)]
+ #[allow(clippy::unnecessary_cast)] // the field types differ between platforms
+ fn ident(st: &Stat) -> (u64, u64) {
+     (st.st_dev as u64, st.st_ino as u64)
+ }
+ 
++#[cfg(unix)]
+ const FILE_MODE: Mode = Mode::from_bits_truncate(0o666);
+ 
+ /// Creates a file that must not exist yet, without following a symlink or blocking on a FIFO.
++#[cfg(unix)]
+ const CREATE_NEW: OFlags = OFlags::WRONLY
+     .union(OFlags::CREATE)
+     .union(OFlags::EXCL)
+@@ -325,6 +343,7 @@ const CREATE_NEW: OFlags = OFlags::WRONLY
+ 
+ /// The folder files are saved in, held open by descriptor: every later operation is relative
+ /// to it, so renaming or swapping the folder, or a path component of it, changes nothing.
++#[cfg(unix)]
+ #[derive(Debug)]
+ pub struct DestDir {
+     fd: std::os::fd::OwnedFd,
+@@ -333,6 +352,7 @@ pub struct DestDir {
+     open_files: AtomicUsize,
+ }
+ 
++#[cfg(unix)]
+ impl DestDir {
+     const DIR_FLAGS: OFlags = OFlags::RDONLY
+         .union(OFlags::DIRECTORY)
+@@ -549,6 +569,7 @@ impl DestDir {
+ /// The hidden folder (`.kuickshare-incoming-<random>`) of one receiving session, inside the
+ /// download folder so a rename out of it never crosses a file system. It is locked while the
+ /// session lives and removed with the last [`Partial`] that holds it.
++#[cfg(unix)]
+ #[derive(Debug)]
+ pub struct Staging {
+     fd: OwnedFd,
+@@ -563,6 +584,7 @@ pub struct Staging {
+     sync_warned: AtomicBool,
+ }
+ 
++#[cfg(unix)]
+ impl Staging {
+     /// Reserves a new, empty file for `declared` bytes, staged as `name` or the first free
+     /// `stem (N).ext`. Never opens an existing entry, never follows a symlink. The file is not
+@@ -693,6 +715,7 @@ impl Staging {
+     }
+ }
+ 
++#[cfg(unix)]
+ impl Drop for Staging {
+     fn drop(&mut self) {
+         // Not empty if a file was swapped in or left behind: the next sweep takes it.
+@@ -776,6 +799,7 @@ impl From<io::Error> for ChunkError {
+ /// hidden folder); the data is written through a descriptor opened on the first chunk, and
+ /// `finish` publishes the file under its final name. Dropped before `finish`, it removes its
+ /// staged file (only if the entry still is the one this created).
++#[cfg(unix)]
+ #[derive(Debug)]
+ pub struct Partial {
+     staging: Arc<Staging>,
+@@ -792,6 +816,7 @@ pub struct Partial {
+     done: bool,
+ }
+ 
++#[cfg(unix)]
+ impl Partial {
+     #[cfg(test)]
+     fn staged_path(&self) -> PathBuf {
+@@ -948,6 +973,7 @@ impl Partial {
+     }
+ }
+ 
++#[cfg(unix)]
+ impl Drop for Partial {
+     fn drop(&mut self) {
+         self.release();
+@@ -1048,7 +1074,7 @@ pub fn assemble(
+     Ok(None)
+ }
+ 
+-#[cfg(test)]
++#[cfg(all(test, unix))]
+ mod tests {
+     use std::os::unix::fs::PermissionsExt;
+ 

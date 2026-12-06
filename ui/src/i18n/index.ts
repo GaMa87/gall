@@ -2,7 +2,7 @@
 // English is bundled; other catalogs load on demand (`locales/<code>.json`).
 import { useSyncExternalStore } from "react";
 import en from "./locales/en.json";
-import { platformLabel } from "../core/keymap";
+import { platformLabel, platformText } from "../core/keymap";
 import { own, resolveLocale, translate, type Catalog, type OmarchyLang, type Resolved, type Vars } from "./core";
 
 const loaders = import.meta.glob<{ default: Catalog }>("./locales/*.json");
@@ -29,7 +29,7 @@ export function t(key: string, vars?: Vars): string {
 /** Translates an English text that is its own key; `{name}` is replaced from `vars`. */
 export function tt(text: string, vars?: Vars): string {
   const out = own(texts.get(current.code), text) ?? text;
-  return platformLabel(vars ? out.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)) : out);
+  return platformText(text, vars ? out.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)) : out);
 }
 
 /** The BCP 47 tag numbers and dates are formatted with. */

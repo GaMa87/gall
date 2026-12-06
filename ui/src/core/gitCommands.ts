@@ -35,6 +35,8 @@ const common: Definition[] = [
   def("f", "Fetch remote", "fetch"),
   def("p", "Pull (fast-forward only)", "pull"),
   def("P", "Push branch", "push"),
+  def([], "Create pull request…", "createPullRequest"),
+  def([], "Pull requests of this branch…", "pullRequests"),
   def("R", "Refresh workspace", "refresh"),
   def("m", "Continue / skip / abort", "operation"),
   def("x", "Repository tools…", "tools"),
@@ -255,8 +257,10 @@ export function parseGitKey(text: string): string {
   else key = key[0].toUpperCase() + key.slice(1);
   return `${ctrl ? "Ctrl+" : ""}${alt ? "Alt+" : ""}${shift && (key.length > 1 || ctrl || alt) ? "Shift+" : ""}${key}`;
 }
+/** A key as it is written: Space by name, and the letter of a chord in capitals like every other
+ *  shortcut label (`Ctrl+Shift+p` → `Ctrl+Shift+P`; a plain `p` stays lower case). */
 export function gitKeyName(key: string): string {
-  return key.replace(/ $/, "Space");
+  return key.replace(/ $/, "Space").replace(/^((?:Ctrl|Alt|Shift)\+)+([a-z])$/, (m, _mods, letter: string) => m.slice(0, -1) + letter.toUpperCase());
 }
 const commandId = (scope: GitScope | "common", action: string) => `git.${scope}.${action.replace(/^(file|detail|panel|diff):/, "").replace(/^ $/, "space").replace(/:/g, ".")}`;
 

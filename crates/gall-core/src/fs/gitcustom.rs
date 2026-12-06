@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -141,7 +141,7 @@ pub fn run_in(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Outcome> {
     check(argv)?;
-    let mut command = Command::new(&argv[0]);
+    let mut command = crate::util::hostspawn::host_command(&argv[0]);
     command
         .args(&argv[1..])
         .current_dir(dir)
@@ -238,7 +238,7 @@ fn end_tree(child: &mut std::process::Child) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
+        let _ = std::process::Command::new("taskkill")
             .args(["/F", "/T", "/PID", &child.id().to_string()])
             .creation_flags(0x0800_0000)
             .output();

@@ -1,0 +1,37 @@
+diff --git a/third_party/rqs_lib/src/safety.rs b/third_party/rqs_lib/src/safety.rs
+index e7adcb1..8262656 100644
+--- a/third_party/rqs_lib/src/safety.rs
++++ b/third_party/rqs_lib/src/safety.rs
+@@ -328,6 +328,23 @@ fn ident(st: &Stat) -> (u64, u64) {
+     (st.st_dev as u64, st.st_ino as u64)
+ }
+ 
++/// Writes a received file's data to the disk before it is renamed into the download folder.
++/// On macOS `File::sync_all` issues `F_FULLFSYNC`, which also empties the drive's cache and
++/// costs milliseconds per file while the next file waits. The rename only needs the data
++/// written before it, which `F_BARRIERFSYNC` guarantees; volumes without it fall back.
++#[cfg(unix)]
++fn sync_before_publish(file: &File) -> io::Result<()> {
++    #[cfg(target_os = "macos")]
++    {
++        use std::os::fd::AsRawFd;
++        // SAFETY: the descriptor belongs to `file`, which outlives the call.
++        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
++            return Ok(());
++        }
++    }
++    file.sync_all()
++}
++
+ #[cfg(unix)]
+ const FILE_MODE: Mode = Mode::from_bits_truncate(0o666);
+ 
+@@ -950,7 +967,7 @@ impl Partial {
+         // fsync reports delayed write errors; a close error after a good fsync is not
+         // actionable, and std cannot report one.
+         if self.written > 0 {
+-            self.handle()?.sync_all()?;
++            sync_before_publish(self.handle()?)?;
+         }
+         self.release();
+         // The name must still lead to the file that was written, or what is published would

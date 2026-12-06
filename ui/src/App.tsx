@@ -36,7 +36,7 @@ export function App() {
   const profile = useStore((s) => keyboardProfile(s.settings));
   const keymap = useMemo(() => buildKeymap(shortcuts ?? {}, profile), [shortcuts, profile]);
   const vimOn = useStore((s) => s.settings?.vimKeys ?? false);
-  const leaderSetting = useStore((s) => (s.settings ? (s.settings.vimKeys ? s.settings.leaderKey || "Space" : s.settings.leaderKeyBasic ?? tt("Ctrl Ctrl")) : ""));
+  const leaderSetting = useStore((s) => (s.settings ? (s.settings.vimKeys ? s.settings.leaderKey || "Space" : s.settings.leaderKeyBasic ?? "Ctrl Ctrl") : ""));
   const leaderTok = leaderToken(leaderSetting);
   const vimTree = useMemo(() => (vimOn ? buildVimTree(leaderTok) : buildLeaderTree(leaderTok)), [vimOn, leaderTok]);
   useTheme();

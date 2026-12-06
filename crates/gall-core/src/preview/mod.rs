@@ -195,7 +195,8 @@ pub fn classify(entry: &FileEntry) -> PreviewKind {
         e if AUDIO.contains(&e) => PreviewKind::Audio,
         e if ARCHIVE.contains(&e) => PreviewKind::Archive,
         _ if crate::fs::archive::detect(Path::new(&entry.name))
-            .is_some_and(|(f, _)| crate::fs::archive_view::browsable(f)) =>
+            .is_some_and(|(f, _)| crate::fs::archive_view::browsable(f))
+            && !crate::fs::archive::is_document_container(&entry.name) =>
         {
             PreviewKind::Archive
         }
@@ -245,6 +246,14 @@ pub struct PreviewInfo {
     /// Size of the video or audio file the webview loads. For an item inside an archive this is
     /// the extracted copy, which can be larger than the size the archive declares.
     pub media_bytes: Option<u64>,
+    /// Video or audio inside an archive, played by byte range from the archive (see
+    /// `archive_view::stream`) instead of from an extracted copy.
+    pub stream: bool,
+    /// For a browsable archive: everything it holds unpacked, and the archive's own size.
+    pub archive_unpacked: Option<u64>,
+    pub archive_packed: Option<u64>,
+    /// The archive unpacks to far more than it is: a likely "zip bomb".
+    pub archive_suspicious: bool,
 }
 
 /// Items inside archives larger than this are not extracted just to preview them.
@@ -260,6 +269,17 @@ fn preview_in_archive(archive: &Path, inner: &str, text_limit: usize) -> Result<
             kind: Some(PreviewKind::Folder),
             folder_items: Some(n),
             folder_bytes: Some(bytes),
+            entry: Some(entry),
+            ..Default::default()
+        });
+    }
+    // Video and audio play while they come out of the archive, whatever their size.
+    let kind = classify(&entry);
+    if matches!(kind, PreviewKind::Video | PreviewKind::Audio) {
+        return Ok(PreviewInfo {
+            kind: Some(kind),
+            media_bytes: Some(entry.size),
+            stream: true,
             entry: Some(entry),
             ..Default::default()
         });
@@ -290,28 +310,39 @@ pub fn read_text(path: &Path, max: usize) -> Result<(String, bool, bool)> {
         .ctx("read", path)?;
     let truncated = buf.len() > max;
     buf.truncate(max);
-    let sample = &buf[..buf.len().min(8192)];
-    let binary = sample.contains(&0) || {
-        let ctrl = sample
-            .iter()
-            .filter(|&&b| b < 9 || (b > 13 && b < 32))
-            .count();
-        !sample.is_empty() && ctrl * 10 > sample.len()
-    };
+    let (text, binary) = decode_text_sample(&buf, truncated);
+    Ok((text, truncated, binary))
+}
+
+pub(crate) fn decode_text_sample(sample: &[u8], truncated: bool) -> (String, bool) {
+    // Judge everything that was read, not only its start: a .torrent opens with a long readable
+    // file list and only then holds its binary piece hashes, which would otherwise be sent and
+    // drawn as hundreds of kilobytes of text.
+    let binary = sample_is_binary(sample);
     // Strip UTF-8 BOM.
-    let start = if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+    let start = if sample.starts_with(&[0xEF, 0xBB, 0xBF]) {
         3
     } else {
         0
     };
-    let mut text = String::from_utf8_lossy(&buf[start..]).into_owned();
+    let mut text = String::from_utf8_lossy(&sample[start..]).into_owned();
     if truncated {
         // Don't end on a half-decoded replacement char.
         while text.ends_with('\u{FFFD}') {
             text.pop();
         }
     }
-    Ok((text, truncated, binary))
+    (text, binary)
+}
+
+pub(crate) fn sample_is_binary(sample: &[u8]) -> bool {
+    sample.contains(&0) || {
+        let ctrl = sample
+            .iter()
+            .filter(|&&b| b < 9 || (b > 13 && b < 32))
+            .count();
+        !sample.is_empty() && ctrl * 10 > sample.len()
+    }
 }
 
 pub fn list_archive(path: &Path) -> Result<(Vec<ArchiveItem>, usize)> {
@@ -338,6 +369,15 @@ pub fn preview_info(path: &Path, text_limit: usize) -> Result<PreviewInfo> {
     if let Some((archive, inner)) = crate::fs::archive_view::split(path) {
         if !inner.is_empty() {
             return preview_in_archive(&archive, &inner, text_limit);
+        }
+        if archive != path {
+            // An archive inside an archive: its cached copy, under the virtual path.
+            let mut info = preview_info(&archive, text_limit)?;
+            if let Some(e) = info.entry.as_mut() {
+                e.path = path.to_string_lossy().into_owned();
+                e.readonly = true;
+            }
+            return Ok(info);
         }
     }
     let entry = FileEntry::from_path(path).ctx("stat", path)?;
@@ -378,6 +418,11 @@ pub fn preview_info(path: &Path, text_limit: usize) -> Result<PreviewInfo> {
         PreviewKind::Archive if crate::fs::archive_view::is_browsable_file(path) => {
             // Top level of zip / 7z / tar.*: what pressing Enter will show.
             if let Ok(items) = crate::fs::archive_view::index(path) {
+                let unpacked: u64 = items.iter().map(|i| i.size).sum();
+                let packed = crate::fs::archive_view::packed_size(path);
+                info.archive_unpacked = Some(unpacked);
+                info.archive_packed = Some(packed);
+                info.archive_suspicious = crate::fs::archive_view::looks_like_bomb(unpacked, packed);
                 let top: Vec<_> = items.iter().filter(|i| !i.name.contains('/')).collect();
                 info.archive_total = top.len();
                 info.archive = top
@@ -451,7 +496,7 @@ mod tests {
     /// The UI groups by the same table, which it reads from `kinds.json`. After a change of the
     /// tables: `GALL_WRITE_KINDS=1 cargo test -p gall-core --lib the_ui_has_the_same_kinds`.
     #[test]
-    fn media_size_in_an_archive_is_the_extracted_copy() {
+    fn media_in_an_archive_streams_with_its_declared_size() {
         let dir = tempfile::tempdir().unwrap();
         let clip = dir.path().join("clip.mp4");
         std::fs::write(&clip, vec![0u8; 4096]).unwrap();
@@ -467,7 +512,28 @@ mod tests {
         let member = crate::fs::archive_view::virtual_path(&zip_path, "clip.mp4");
         let info = preview_info(Path::new(&member), 1024).unwrap();
         assert_eq!(info.media_bytes, Some(4096));
-        assert!(info.local_path.is_some());
+        assert!(info.stream);
+        assert!(
+            info.local_path.is_none(),
+            "played by range, not extracted first"
+        );
+    }
+
+    #[test]
+    fn binary_after_a_readable_start_is_not_text() {
+        let dir = tempfile::tempdir().unwrap();
+        // Like a .torrent: a long readable file list, then binary piece hashes.
+        let mut data = b"d8:announce35:udp://tracker.example:1337/announce4:infod5:filesl".to_vec();
+        while data.len() < 12_000 {
+            data.extend_from_slice(b"d6:lengthi1048576e4:pathl14:Chapter 01.mkveee");
+        }
+        data.extend_from_slice(b"6:pieces40:");
+        data.extend((0u16..2000).map(|i| (i.wrapping_mul(97) % 256) as u8));
+        let path = dir.path().join("show.torrent");
+        std::fs::write(&path, &data).unwrap();
+        let info = preview_info(&path, 1 << 20).unwrap();
+        assert_eq!(info.kind, Some(PreviewKind::None));
+        assert!(info.text.is_none());
     }
 
     #[test]

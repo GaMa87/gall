@@ -14,7 +14,6 @@
 
 use crate::error::{CoreError, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Splits a command line into words; double quotes group words with spaces.
 pub fn split_command(line: &str) -> Vec<String> {
@@ -205,15 +204,8 @@ pub fn spawn(argv: &[String], cwd: Option<&Path>) -> Result<()> {
     };
     #[cfg(not(windows))]
     let program = Path::new(bin);
-    let mut cmd = Command::new(program.as_os_str());
+    let mut cmd = crate::util::hostspawn::host_command(program.as_os_str());
     cmd.args(args);
-    #[cfg(target_os = "linux")]
-    {
-        // When Gall itself runs from an AppImage, a launched AppImage must not inherit Gall's vars.
-        for var in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
-            cmd.env_remove(var);
-        }
-    }
     #[cfg(target_os = "linux")]
     let cwd = if sandboxed { None } else { cwd }; // already passed as `--directory`
     if let Some(d) = cwd.filter(|d| d.is_dir()) {

@@ -1,5 +1,6 @@
-// Custom window title bar (the native one is disabled in tauri.conf.json): brand mark,
-// wordmark, the active folder, and window controls. Empty areas drag the window.
+// Custom window title bar (the native one is disabled in tauri.conf.json; on macOS it is laid
+// over the page and only its traffic lights show): brand mark, wordmark, the active folder, and
+// window controls. Empty areas drag the window.
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { bindTitleBarGestures } from "../core/titleBarDrag";
@@ -16,6 +17,9 @@ import { IS_MAC } from "../core/keymap";
 import { Icon } from "./Icon";
 import { PanelMap } from "./PanelMap";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+
+/** The left padding of the macOS title bar (`.titlebar.mac` in `app.css`). */
+const MAC_TITLEBAR_PAD = 14;
 
 const LAYOUTS: { id: Layout; icon: string; label: string }[] = [
   { id: "standard", icon: "layoutStd", label: "layout.standard" },
@@ -86,6 +90,21 @@ export function TitleBar() {
   const shown = tildify(path, home);
 
   const floatingWorkspace = useStore((s) => s.omarchy?.floatingWorkspace ?? false);
+  // macOS hides the traffic lights in full screen, so their room goes too.
+  const [fullscreen, setFullscreen] = useState(false);
+
+  // Where the native traffic lights end (logical px from the window's edge); their size
+  // differs between macOS versions.
+  const [lightsEnd, setLightsEnd] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!IS_MAC) return;
+    let disposed = false;
+    api.windowSetButtonsVisible(showButtons)
+      .then((end) => { if (!disposed && end) setLightsEnd(end); })
+      .catch(() => {});
+    return () => { disposed = true; };
+  }, [showButtons]);
 
   useEffect(() => {
     if (!win) return;
@@ -98,6 +117,8 @@ export function TitleBar() {
       api.windowIsMaximized()
         .catch(() => win.isMaximized())
         .then((next) => { if (!disposed) setMaximized(next); })
+        .then(() => (IS_MAC ? win.isFullscreen() : false))
+        .then((next) => { if (!disposed) setFullscreen(next); })
         .catch(() => {})
         .finally(() => { inFlight = false; });
     };
@@ -135,13 +156,13 @@ export function TitleBar() {
   return (
     <header ref={root} className={`titlebar${IS_MAC ? " mac" : ""}`} data-tauri-drag-region="false">
       <div className="tb-left">
-        {IS_MAC && showButtons && (
-          // macOS: the window has no native frame, so the traffic lights are drawn on the left.
-          <div className="tb-lights">
-            <button className="tb-light close" title={t("window.close")} aria-label={t("window.close")} onClick={() => win?.close()} />
-            <button className="tb-light min" title={t("window.minimize")} aria-label={t("window.minimize")} onClick={() => win?.minimize()} />
-            <button className="tb-light zoom" title={maximized ? t("window.restore") : t("window.zoom")} aria-label={t("window.zoom")} onClick={() => win?.toggleMaximize()} />
-          </div>
+        {IS_MAC && showButtons && !fullscreen && (
+          // macOS: room for the native traffic lights, which the window draws over this spot.
+          <div
+            className="tb-lights"
+            aria-hidden="true"
+            style={lightsEnd ? { width: Math.max(0, lightsEnd - MAC_TITLEBAR_PAD) } : undefined}
+          />
         )}
         <div className="tb-brand">
           <button className="tb-logo" title={settingsKeys ? t("sidebar.settings", { keys: settingsKeys }) : t("titlebar.settings")} onClick={() => openOverlay({ type: "settings" })}>

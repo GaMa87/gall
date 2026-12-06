@@ -7,11 +7,11 @@ import { actionLabel } from "../core/actionsMenu";
 import type { Keyed } from "../core/actionsKeys";
 import { balanceColumns } from "../core/balance";
 import { tildify } from "../core/path";
-import { CUSTOM_ACTIONS_KEY, LEADER_KEYS, NORMAL_KEYS, PREVIOUS_MARK, resolve, shadowed, splitKeys, type KeyNode, type MarkOp } from "../core/vim";
+import { CUSTOM_ACTIONS_KEY, LEADER_KEYS, NORMAL_KEYS, PREVIOUS_MARK, resolve, shadowed, showLeader, splitKeys, type KeyNode, type MarkOp } from "../core/vim";
 import * as A from "../state/actions";
 import { useStore } from "../state/store";
 import { ShortcutKeys, vimSteps, type KeySequence } from "./ShortcutKeys";
-import { platformLabel } from "../core/keymap";
+import { IS_MAC, platformLabel } from "../core/keymap";
 
 const DELAY_MS = 220;
 
@@ -207,7 +207,7 @@ export function KeyHelp() {
   };
   const hasLeader = !!leader;
   const vimRows = specRows(NORMAL_KEYS);
-  const leaderSteps = leader === "Ctrl Ctrl" ? ["Ctrl", "Ctrl"] : vimSteps([leader]);
+  const leaderSteps = leader === "Ctrl Ctrl" || leader === "Ctrl" ? showLeader(leader).split(" ") : vimSteps([leader]);
   // The custom-actions group has no fixed entries (they depend on the selection): one row explains it.
   const leaderRows = [
     ...specRows(LEADER_KEYS, leaderSteps),
@@ -381,7 +381,7 @@ export function KeyHelp() {
         <div className="kh-legend" aria-label={tt("How to read shortcuts")}>
           <div><span className="kh-legend-label">{tt("Together")}</span><ShortcutKeys alternatives={[["Ctrl+C"]]} /><small>{tt("Hold at the same time")}</small></div>
           <div><span className="kh-legend-label">{tt("In order")}</span><ShortcutKeys alternatives={[["g", "g"]]} /><small>{tt("Release between steps")}</small></div>
-          <div><span className="kh-legend-label">{tt("Either one")}</span><ShortcutKeys alternatives={either("Ctrl+C", "Ctrl+Insert")} /><small>{tt("Choose one shortcut")}</small></div>
+          <div><span className="kh-legend-label">{tt("Either one")}</span><ShortcutKeys alternatives={IS_MAC ? either("Ctrl+R", "F5") : either("Ctrl+C", "Ctrl+Insert")} /><small>{tt("Choose one shortcut")}</small></div>
           <div><span className="kh-legend-label">{tt("Letter shortcuts")}</span><small>{tt("Caps Lock is ignored; hold Shift for the shifted-letter shortcut.")}</small></div>
         </div>
         <div className="kh-scroll">

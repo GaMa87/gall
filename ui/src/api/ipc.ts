@@ -2,7 +2,7 @@ import type { ReportSections } from "../core/bugReport";
 // Typed wrappers over Tauri commands. One function per Rust command.
 import type { ArchiveFormat } from "../core/archive";
 import type { ImportChoice, ImportPlace, ImportReceipt, ImportSourceInfo } from "../core/favoritesImport";
-import { invoke as rawInvoke, convertFileSrc } from "@tauri-apps/api/core";
+import { invoke as rawInvoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type * as T from "./types";
 import { operationError } from "../core/operationError";
@@ -90,6 +90,67 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 export const api = {
+  dropPortalCode: () => invoke<string>("drop_portal_code"),
+  dropPortalPhoneAvailable: () => invoke<T.PhoneTransferCapabilities | null>("drop_portal_phone_available"),
+  dropPortalPhoneStart: (protocol: T.PhoneTransferProtocol, receiving: boolean) =>
+    invoke<T.PhoneTransferSession>("drop_portal_phone_start", { protocol, receiving }),
+  dropPortalPhoneVisible: (protocol: T.PhoneTransferProtocol, receiving: boolean) =>
+    invoke<void>("drop_portal_phone_visible", { protocol, receiving }),
+  dropPortalPhoneDevices: (protocol: T.PhoneTransferProtocol, refresh: boolean) =>
+    invoke<T.PhoneTransferDevice[]>("drop_portal_phone_devices", { protocol, refresh }),
+  dropPortalPhoneOffers: (protocol: T.PhoneTransferProtocol) =>
+    invoke<T.PhoneTransferOffer[]>("drop_portal_phone_offers", { protocol }),
+  dropPortalPhoneAnswer: (protocol: T.PhoneTransferProtocol, offerId: string, accept: boolean) =>
+    invoke<void>("drop_portal_phone_answer", { protocol, offerId, accept }),
+  dropPortalPhoneSend: (protocol: T.PhoneTransferProtocol, key: string, paths: string[]) =>
+    invoke<string>("drop_portal_phone_send", { protocol, key, paths }),
+  dropPortalPhoneJob: (protocol: T.PhoneTransferProtocol, jobId: string) =>
+    invoke<T.PhoneTransferJob | null>("drop_portal_phone_job", { protocol, jobId }),
+  dropPortalSystemShare: (paths: string[]) =>
+    invoke<void>("drop_portal_system_share", { paths }),
+  dropPortalSystemReceived: () => invoke<string>("drop_portal_system_received"),
+  dropPortalAirDropStatus: () => invoke<T.AirDropStatus>("drop_portal_airdrop_status"),
+  dropPortalAirDropReceived: (sinceMs: number) => invoke<string[]>("drop_portal_airdrop_received", { sinceMs }),
+  dropPortalOpenAirDrop: () => invoke<void>("drop_portal_open_airdrop"),
+  dropPortalPhoneReceived: (protocol?: T.PhoneTransferProtocol) => invoke<string>("drop_portal_phone_received", { protocol }),
+  dropPortalDevices: () => invoke<T.DropPortalDevice[]>("drop_portal_devices"),
+  dropPortalRemember: (name: string, code: string) =>
+    invoke<T.DropPortalDevice[]>("drop_portal_remember", { name, code }),
+  dropPortalForget: (code: string) =>
+    invoke<{ devices: T.DropPortalDevice[]; cancelledOffer: boolean }>("drop_portal_forget", { code }),
+  dropPortalOffer: (recipient: string, paths: string[]) =>
+    invoke<{ port: number; expiresInMs: number }>("drop_portal_offer", { recipient, paths }),
+  dropPortalCancel: () => invoke<void>("drop_portal_cancel"),
+  dropPortalManifest: (address: string, sender: string) =>
+    invoke<T.DropPortalManifest>("drop_portal_manifest", { address, sender }),
+  dropPortalFind: (sender: string) =>
+    invoke<{ address: string; manifest: T.DropPortalManifest }>("drop_portal_find", { sender }),
+  dropPortalFindSaved: (sender: string | undefined, dismissedOffers: string[]) =>
+    invoke<{ sender: string; address: string; manifest: T.DropPortalManifest } | null>("drop_portal_find_saved", { sender, dismissedOffers }),
+  dropPortalPreview: (address: string, sender: string, offerId: string, entryId: number) =>
+    invoke<{ address: string; value: T.DropPortalPreview }>("drop_portal_preview", { address, sender, offerId, entryId }),
+  dropPortalClosePreview: (token: string) => invoke<void>("drop_portal_close_preview", { token }),
+  dropPortalCompare: (address: string, sender: string, offerId: string, entryId: number, local: string) =>
+    invoke<{ address: string; value: T.DropPortalComparison }>("drop_portal_compare", { address, sender, offerId, entryId, local }),
+  dropPortalPause: (transferId: string) => invoke<void>("drop_portal_pause", { transferId }),
+  dropPortalDownload: (
+    address: string, sender: string, offerId: string, entryId: number, target: string,
+    onProgress: (received: number, pausable: boolean) => void, transferId?: string,
+  ) => {
+    const progress = new Channel<{ received: number; pausable: boolean }>(
+      ({ received, pausable }) => onProgress(received, pausable),
+    );
+    return invoke<{ completed: boolean; address: string }>("drop_portal_download", { address, sender, offerId, entryId, target, progress, transferId });
+  },
+  dropPortalDownloadMany: (
+    address: string, sender: string, offerId: string, entryIds: number[], directory: string,
+    onProgress: (received: number, pausable: boolean) => void, transferId?: string,
+  ) => {
+    const progress = new Channel<{ received: number; pausable: boolean }>(
+      ({ received, pausable }) => onProgress(received, pausable),
+    );
+    return invoke<{ completed: boolean; address: string }>("drop_portal_download_many", { address, sender, offerId, entryIds, directory, progress, transferId });
+  },
   bugReportPrepare: (description: string, includeLog: boolean, snapshot: { viewMode?: string; activeDialog?: string; tabCount?: number; paneCount?: number; taskCount?: number; triggerError?: string }, previous: boolean) => invoke<ReportSections & { title: string; body: string; fullBody: string; log: string; previousUnclean: boolean }>("bug_report_prepare", { description, includeLog, snapshot, previous }),
   bugReportRecord: (kind: string, message: string) => invoke<void>("bug_report_record", { kind, message }),
   bugReportStatus: () => invoke<boolean>("bug_report_status"),
@@ -107,6 +168,8 @@ export const api = {
   windowReady: () => invoke<boolean>("window_ready"),
   windowFrameReady: () => invoke<void>("window_frame_ready"),
   windowMinimize: () => (inBrowser() ? Promise.resolve() : invoke<void>("window_minimize")),
+  windowSetButtonsVisible: (visible: boolean) =>
+    inBrowser() ? Promise.resolve(null) : invoke<number | null>("window_set_buttons_visible", { visible }),
   windowIsMaximized: () => (inBrowser() ? Promise.resolve(false) : invoke<boolean>("window_is_maximized")),
   windowToggleMaximize: () => (inBrowser() ? Promise.resolve(false) : invoke<boolean>("window_toggle_maximize")),
   setWindowBackgroundColor: (r: number, g: number, b: number, a: number) =>
@@ -280,6 +343,8 @@ export const api = {
   undoPeekIn: (dir: string) => invoke<string | null>("undo_peek_in", { dir }),
   shortcutResolve: (path: string) => invoke<T.FileEntry | null>("shortcut_resolve", { path }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
+  /** macOS: Finder's icon for `path` (an application's own icon) as PNG bytes, `size` points. */
+  appIcon: async (path: string, size: number) => new Uint8Array(await invoke<ArrayBuffer>("app_icon", { path, size })),
   openPaths: (paths: string[]) => invoke<void>("open_paths", { paths }),
   openElevated: (path: string) => invoke<void>("open_elevated", { path }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
@@ -297,7 +362,7 @@ export const api = {
   templateAdd: (file: string) => invoke<string>("template_add", { file }),
 
   pathComplete: (typed: string) => invoke<string[]>("path_complete", { typed }),
-  pathResolve: (input: string, base?: string) => invoke<{ path: string; isDir: boolean; exists: boolean }>("path_resolve", { input, base }),
+  pathResolve: (input: string, base?: string, literal?: boolean) => invoke<{ path: string; isDir: boolean; exists: boolean }>("path_resolve", { input, base, literal }),
   pathFormat: (path: string, format?: T.PathFormat) => invoke<string>("path_format", { path, format }),
 
   searchStart: (id: number, root: string, pattern: string, includeHidden: boolean, everything = false) =>
@@ -340,6 +405,7 @@ export const api = {
   clipClearFiles: () => invoke<void>("clip_clear_files"),
   macosDragPaths: () => invoke<string[]>("macos_drag_paths"),
   openFullDiskAccessSettings: () => invoke<void>("open_full_disk_access_settings"),
+  openWifiSettings: () => invoke<void>("open_wifi_settings"),
   /** Reports the active window's folder and selection for `gall selection`. */
   selectionPublish: (folder: string, selection: string[], focused: string | null) =>
     invoke<void>("selection_publish", { folder, selection, focused }),
@@ -393,6 +459,12 @@ export const api = {
   openWithDialog: (path: string) => invoke<boolean>("open_with_dialog", { path }),
   archivePassword: (path: string, password: string) => invoke<void>("archive_password", { path, password }),
   archiveMaterialize: (paths: string[]) => invoke<string[]>("archive_materialize", { paths }),
+  /** Opens an archive on the web (http/https) for browsing; returns the path to navigate to. */
+  archiveOpenUrl: (url: string) => invoke<string>("archive_open_url", { url }),
+  /** What extracting would write; `suspicious` flags a likely zip bomb. */
+  archiveSummary: (path: string) => invoke<{ files: number; unpacked: number; packed: number; suspicious: boolean }>("archive_summary", { path }),
+  /** An archive (or a folder inside one) extracted as a real folder, for comparing. */
+  archiveTree: (path: string) => invoke<string>("archive_tree", { path }),
   openWithCommand: (path: string, command: string) => invoke<void>("open_with_command", { path, command }),
 };
 
@@ -463,6 +535,7 @@ export const events = {
   cliArgs: (cb: (a: T.CliArgs) => void) => listen<T.CliArgs>("cli-args", (e) => cb(e.payload)),
   compareWaitClose: (cb: () => void) => listen("compare-wait-close", cb),
   fileManagerAction: (cb: (a: T.FileManagerAction) => void) => listen<T.FileManagerAction>("filemanager-action", (e) => cb(e.payload)),
+  dropPortalPhone: (cb: (e: T.PhoneTransferEvent) => void) => listen<T.PhoneTransferEvent>("drop-portal-phone", (e) => cb(e.payload)),
   omarchyStateChanged: (cb: (s: T.OmarchyState) => void) => listen<T.OmarchyState>("omarchy-state-changed", (e) => cb(e.payload)),
   folderSizeProgress: (cb: (p: { path: string; size: T.DirSize; ticket: number }) => void) =>
     listen<{ path: string; size: T.DirSize; ticket: number }>("folder-size-progress", (e) => cb(e.payload)),
@@ -481,5 +554,13 @@ export const getMediaBase = (): string | null => mediaBase;
 
 /** Source for `<video>`/`<audio>`. WebKitGTK cannot play media from the asset protocol, so on
  *  Linux it comes from the loopback media server; elsewhere it is the asset URL. */
+/** Source for video or audio inside an archive, read by byte range while it unpacks
+ *  (`gallar://`; on Linux the loopback media server, which WebKitGTK can play from). */
+export const archiveMediaSrc = (path: string) =>
+  mediaBase ? mediaBase + "_ar/" + path.split("/").map(encodeURIComponent).join("/").replace(/^\//, "") : convertFileSrc(path, "gallar");
+
+export const dropPortalMediaSrc = (token: string) =>
+  mediaBase ? mediaBase + "_peer/" + encodeURIComponent(token) : convertFileSrc(token, "gallpeer");
+
 export const mediaSrc = (path: string) =>
   mediaBase ? mediaBase + path.split("/").map(encodeURIComponent).join("/").replace(/^\//, "") : fileSrc(path);

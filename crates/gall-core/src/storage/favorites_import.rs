@@ -468,7 +468,7 @@ impl Source for QuickAccess {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         let program = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let child = Command::new(program)
+        let child = crate::util::hostspawn::host_command(program)
             .args([
                 "-NoProfile",
                 "-NonInteractive",

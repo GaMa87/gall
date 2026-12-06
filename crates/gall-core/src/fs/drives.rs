@@ -615,8 +615,8 @@ fn proc_holders(proc: &std::path::Path, mount: &std::path::Path) -> Vec<String> 
 /// macOS: `lsof +f -- <mount>` lists the processes with files open on that file system.
 #[cfg(target_os = "macos")]
 fn lsof_holders(mount: &str) -> Vec<String> {
-    use std::process::{Command, Stdio};
-    let Ok(mut child) = Command::new("lsof")
+    use std::process::Stdio;
+    let Ok(mut child) = crate::util::hostspawn::host_command("lsof")
         .args(["-w", "-F", "pc", "+f", "--", mount])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -682,7 +682,6 @@ fn linux_unmount_attempts(mount: &str) -> Vec<Vec<&str>> {
 }
 
 fn eject_inner(mount: &str) -> crate::Result<()> {
-    use std::process::Command;
     #[cfg(windows)]
     return eject_windows(mount);
     #[cfg(target_os = "linux")]
@@ -701,7 +700,10 @@ fn eject_inner(mount: &str) -> crate::Result<()> {
     };
     let mut first_error = None;
     for cmd in attempts {
-        match Command::new(cmd[0]).args(&cmd[1..]).output() {
+        match crate::util::hostspawn::host_command(cmd[0])
+            .args(&cmd[1..])
+            .output()
+        {
             Ok(o) if o.status.success() => return Ok(()),
             Ok(o) => {
                 first_error

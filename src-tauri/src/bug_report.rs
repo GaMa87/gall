@@ -39,7 +39,7 @@ fn packaged() -> &'static str {
         .or_else(|| std::env::current_exe().ok())
     {
         for (command, query, kind) in [("dpkg-query", "-S", "deb"), ("rpm", "-qf", "rpm")] {
-            if std::process::Command::new(command)
+            if gall_core::util::hostspawn::host_command(command)
                 .arg(query)
                 .arg(&exe)
                 .stdout(std::process::Stdio::null())

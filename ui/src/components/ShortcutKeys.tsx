@@ -1,5 +1,6 @@
 import { Fragment } from "react";
-import { platformLabel } from "../core/keymap";
+import { IS_MAC, macSystemChord, platformLabel } from "../core/keymap";
+import { showLeader } from "../core/vim";
 
 export type KeySequence = readonly string[];
 
@@ -11,6 +12,12 @@ const KEY_NAMES: Record<string, string> = {
 /** The text of one key cap: arrows as arrows, Ctrl and Alt as Cmd and Option on macOS. */
 export function keyCap(key: string, mac?: boolean): string {
   return platformLabel(KEY_NAMES[key] ?? key, mac);
+}
+
+/** The key caps of one chord; Ctrl+Tab and Ctrl+Space keep Control on macOS (see `platformLabel`). */
+function chordCaps(keys: string[], mac = IS_MAC): string[] {
+  const system = mac && macSystemChord(keys);
+  return keys.map((k, i) => (system && i === 0 ? "Control" : keyCap(k, mac)));
 }
 
 function chordKeys(chord: string): string[] {
@@ -25,7 +32,7 @@ function chordKeys(chord: string): string[] {
 }
 
 export function vimSteps(tokens: readonly string[], leader = "Ctrl"): string[] {
-  return tokens.flatMap((token) => token === "CtrlTap" ? leader.split(" ")
+  return tokens.flatMap((token) => token === "CtrlTap" ? (leader === "Space" ? leader : showLeader(leader)).split(" ")
     : /^[A-Z]$/.test(token) ? [`Shift+${token.toLowerCase()}`] : [token]);
 }
 
@@ -33,7 +40,7 @@ export function vimSteps(tokens: readonly string[], leader = "Ctrl"): string[] {
 export function ShortcutKeys({ alternatives }: { alternatives: readonly KeySequence[] }) {
   const description = alternatives.map((steps) => steps.map((step) => {
     const keys = chordKeys(step);
-    const names = keys.map((k) => keyCap(k));
+    const names = chordCaps(keys);
     return keys.length > 1 ? `${names.join(" and ")} together` : names[0];
   }).join(", then ")).join(", or ");
   return (
@@ -46,10 +53,10 @@ export function ShortcutKeys({ alternatives }: { alternatives: readonly KeySeque
               <Fragment key={index}>
                 {index > 0 && <span className="key-then">→</span>}
                 <span className="key-chord">
-                  {chordKeys(step).map((key, part) => (
+                  {chordCaps(chordKeys(step)).map((cap, part) => (
                     <Fragment key={part}>
                       {part > 0 && <span className="key-plus">+</span>}
-                      <kbd>{keyCap(key)}</kbd>
+                      <kbd>{cap}</kbd>
                     </Fragment>
                   ))}
                 </span>

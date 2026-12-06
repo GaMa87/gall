@@ -30,6 +30,10 @@ pub enum ArchiveFormat {
     TarBz2,
     TarZst,
     SevenZ,
+    /// RAR 1.5 to 7 (read-only).
+    Rar,
+    /// ISO 9660 disc image (read-only).
+    Iso,
     /// Single compressed file (not a tar).
     Gz,
     Xz,
@@ -52,6 +56,8 @@ impl ArchiveFormat {
             Self::TarBz2 => "tar.bz2",
             Self::TarZst => "tar.zst",
             Self::SevenZ => "7z",
+            Self::Rar => "rar",
+            Self::Iso => "iso",
             Self::Gz => "gz",
             Self::Xz => "xz",
             Self::Bz2 => "bz2",
@@ -62,8 +68,33 @@ impl ArchiveFormat {
 
 /// The last extensions of the names `detect` recognises.
 pub(crate) const EXTENSIONS: &[&str] = &[
-    "tgz", "txz", "tbz2", "tbz", "tzst", "tar", "zip", "7z", "gz", "xz", "bz2", "zst",
+    "tgz", "txz", "tbz2", "tbz", "tzst", "tar", "zip", "7z", "gz", "xz", "bz2", "zst", "rar",
+    "iso", "cbz", "cbr", "cb7", "cbt", "jar", "war", "ear", "apk", "aar", "ipa", "whl", "egg",
+    "nupkg", "vsix", "xpi", "appx", "msix",
 ];
+
+/// Files that are zip archives under another name: packages, office documents, e-books.
+const ZIP_CONTAINERS: &[&str] = &[
+    "jar", "war", "ear", "apk", "aar", "ipa", "whl", "egg", "nupkg", "vsix", "xpi", "appx", "msix",
+    "cbz", "epub", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt", "ods", "odp", "odg",
+    "kmz", "3mf", "xps", "oxps",
+];
+
+/// Containers whose own program is what Enter should start (a document, an e-book, a
+/// comic): Gall can still browse them, from the menu or by typing a path into them.
+const DOCUMENT_CONTAINERS: &[&str] = &[
+    "cbz", "cbr", "cb7", "cbt", "epub", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt",
+    "ods", "odp", "odg", "kmz", "3mf", "xps", "oxps",
+];
+
+/// Is `name` a document-like container (see [`DOCUMENT_CONTAINERS`])?
+pub fn is_document_container(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        DOCUMENT_CONTAINERS
+            .iter()
+            .any(|d| ext.eq_ignore_ascii_case(d))
+    })
+}
 
 /// Recognises an archive by its file name. Returns the format and the name without
 /// the archive extension (`photos.tar.gz` → `photos`).
@@ -83,12 +114,17 @@ pub fn detect(path: &Path) -> Option<(ArchiveFormat, String)> {
         (".tar", Tar),
         (".zip", Zip),
         (".7z", SevenZ),
+        (".cb7", SevenZ),
+        (".cbt", Tar),
+        (".rar", Rar),
+        (".cbr", Rar),
+        (".iso", Iso),
         (".gz", Gz),
         (".xz", Xz),
         (".bz2", Bz2),
         (".zst", Zst),
     ];
-    SUFFIXES.iter().find_map(|(suf, f)| {
+    let by_suffix = SUFFIXES.iter().find_map(|(suf, f)| {
         let cut = name
             .len()
             .checked_sub(suf.len())
@@ -96,6 +132,11 @@ pub fn detect(path: &Path) -> Option<(ArchiveFormat, String)> {
         name[cut..]
             .eq_ignore_ascii_case(suf)
             .then(|| (*f, name[..cut].to_string()))
+    });
+    by_suffix.or_else(|| {
+        let (stem, ext) = name.rsplit_once('.')?;
+        (!stem.is_empty() && ZIP_CONTAINERS.iter().any(|z| ext.eq_ignore_ascii_case(z)))
+            .then(|| (Zip, stem.to_string()))
     })
 }
 
@@ -581,6 +622,15 @@ fn extract_with_publisher(
                 read_single(zstd_reader(r, cancel)?, &stage.join(&stem), cancel)?;
                 true
             }
+            ArchiveFormat::Rar => {
+                drop(r);
+                read_rar(archive, &stage, cancel)?;
+                true
+            }
+            ArchiveFormat::Iso => {
+                read_iso(r, &stage, cancel)?;
+                true
+            }
         }
     };
     let top: Vec<PathBuf> = fs::read_dir(&stage)
@@ -617,6 +667,74 @@ fn zstd_reader<R: Read>(
         cancel,
         "zstd",
     )
+}
+
+/// Extracts a RAR archive with rar-rs, which keeps every name and link inside `stage`.
+fn read_rar(archive: &Path, stage: &Path, cancel: &AtomicBool) -> Result<()> {
+    let mut reader = super::archive_view::rar_open(archive)?;
+    let flag = std::sync::Arc::new(AtomicBool::new(false));
+    reader.set_cancel_flag(Some(flag.clone()));
+    let done = AtomicBool::new(false);
+    let result = std::thread::scope(|scope| {
+        // rar-rs watches a shared flag; mirror the task's flag into it.
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    flag.store(true, Ordering::Relaxed);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+        let opts = rar_rs::ExtractOptions {
+            safe_paths: true,
+            allow_unsafe_links: false,
+            ..Default::default()
+        };
+        let r = reader.extract_all_with_options(stage, opts);
+        done.store(true, Ordering::Relaxed);
+        r
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CoreError::Cancelled);
+    }
+    result.map_err(|e| super::archive_view::rar_err(archive, e))?;
+    Ok(())
+}
+
+/// Extracts an ISO image: folders and files (no links, devices or permissions).
+fn read_iso<R: Read + Seek>(mut r: R, stage: &Path, cancel: &AtomicBool) -> Result<()> {
+    let items = super::iso::entries(&mut r).map_err(|e| CoreError::Other(e.to_string()))?;
+    for it in items {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CoreError::Cancelled);
+        }
+        let Some(rel) = safe_relative(&it.name) else {
+            continue;
+        };
+        let out = stage.join(local_name(rel));
+        if it.is_dir {
+            fs::create_dir_all(&out).ctx("create", &out)?;
+            continue;
+        }
+        if let Some(p) = out.parent() {
+            fs::create_dir_all(p).ctx("create", p)?;
+        }
+        let mut w = fs::File::create(&out).ctx("create", &out)?;
+        check(
+            io::copy(
+                &mut super::iso::ExtentReader::new(&mut r, &it.extents),
+                &mut w,
+            ),
+            cancel,
+            "iso",
+        )?;
+        if let Some(ms) = it.modified.filter(|&ms| ms > 0) {
+            let _ =
+                w.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms as u64));
+        }
+    }
+    Ok(())
 }
 
 fn read_single<R: Read>(mut r: R, out: &Path, cancel: &AtomicBool) -> Result<()> {
@@ -752,60 +870,189 @@ fn read_zip<R: Read + Seek>(
     archive: &Path,
 ) -> Result<bool> {
     let mut z = check(zip::ZipArchive::new(r), cancel, "zip")?;
-    // Write files and create real directories before installing archive links.
-    let mut links = Vec::new();
-    // Entries of a folder come one after another: create it once, not once per file.
-    let mut made_dir = PathBuf::new();
-    for i in 0..z.len() {
-        // Encrypted entries use the password typed while browsing the archive.
-        let mut f = super::archive_view::zip_entry(&mut z, i, archive)?;
-        let Some(rel) = f.enclosed_name().filter(|p| !p.as_os_str().is_empty()) else {
-            continue;
-        };
-        let rel = local_name(rel);
-        let out = stage.join(&rel);
-        if f.is_dir() {
-            fs::create_dir_all(&out).ctx("create", &out)?;
-            continue;
+    let writer_count = if z.len() >= MANY_ENTRIES {
+        file_writer_threads()
+    } else {
+        1
+    };
+    std::thread::scope(|scope| {
+        // Small files go to writer threads (where the system creates files faster in
+        // parallel) while this thread goes on decompressing.
+        let mut writers =
+            (writer_count > 1).then(|| FileWriters::start(scope, writer_count, cancel));
+        // Write files and create real directories before installing archive links.
+        let mut links = Vec::new();
+        // Entries of a folder come one after another: create it once, not once per file.
+        let mut made_dir = PathBuf::new();
+        for i in 0..z.len() {
+            // Encrypted entries use the password typed while browsing the archive.
+            let mut f = super::archive_view::zip_entry(&mut z, i, archive)?;
+            let Some(rel) = f.enclosed_name().filter(|p| !p.as_os_str().is_empty()) else {
+                continue;
+            };
+            let rel = local_name(rel);
+            let out = stage.join(&rel);
+            if f.is_dir() {
+                fs::create_dir_all(&out).ctx("create", &out)?;
+                continue;
+            }
+            if f.is_symlink() {
+                links.push((i, rel));
+                continue;
+            }
+            if let Some(p) = out.parent().filter(|p| *p != made_dir) {
+                fs::create_dir_all(p).ctx("create", p)?;
+                made_dir = p.to_path_buf();
+            }
+            let unix_mode = f.unix_mode().map(|m| m & 0o777);
+            let mut start = Vec::new();
+            if let Some(w) = writers.as_mut().filter(|_| f.size() <= SMALL_ENTRY as u64) {
+                start.reserve_exact(f.size() as usize);
+                let limit = SMALL_ENTRY as u64 + 1;
+                check((&mut f).take(limit).read_to_end(&mut start), cancel, "zip")?;
+                if start.len() <= SMALL_ENTRY {
+                    let file = SmallFile {
+                        out,
+                        data: start,
+                        mode: unix_mode,
+                    };
+                    if !w.write(file) {
+                        // A writer stopped on an error: report it.
+                        return writers
+                            .take()
+                            .map_or(Ok(()), FileWriters::finish)
+                            .and(Err(CoreError::Other("zip: a file writer stopped".into())));
+                    }
+                    continue;
+                }
+                // Larger than its header said: write it here, starting with what was read.
+            }
+            let mut w = fs::File::create(&out).ctx("create", &out)?;
+            io::Write::write_all(&mut w, &start).ctx("write", &out)?;
+            check(io::copy(&mut f, &mut w), cancel, "zip")?;
+            set_unix_mode(&w, unix_mode);
         }
-        if f.is_symlink() {
-            links.push((i, rel));
-            continue;
+        if let Some(w) = writers.take() {
+            w.finish()?;
         }
-        if let Some(p) = out.parent().filter(|p| *p != made_dir) {
-            fs::create_dir_all(p).ctx("create", p)?;
-            made_dir = p.to_path_buf();
+        // Bound the bytes read for each link independently of the archive's size hint.
+        const MAX_LINK_BYTES: u64 = 16 * 1024;
+        let mut symlinks = Vec::new();
+        for (i, rel) in links {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CoreError::Cancelled);
+            }
+            let f = super::archive_view::zip_entry(&mut z, i, archive)?;
+            if f.size() > MAX_LINK_BYTES {
+                continue;
+            }
+            let mut target = String::new();
+            check(
+                f.take(MAX_LINK_BYTES + 1).read_to_string(&mut target),
+                cancel,
+                "zip",
+            )?;
+            if target.len() as u64 <= MAX_LINK_BYTES {
+                symlinks.push((rel, PathBuf::from(target)));
+            }
         }
-        let mut w = fs::File::create(&out).ctx("create", &out)?;
-        check(io::copy(&mut f, &mut w), cancel, "zip")?;
-        #[cfg(unix)]
-        if let Some(mode) = f.unix_mode() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = w.set_permissions(fs::Permissions::from_mode(mode & 0o777));
-        }
+        install_archive_links(stage, mode, &[], &symlinks, cancel)
+    })
+}
+
+/// Archives with fewer entries are written on the reading thread alone.
+const MANY_ENTRIES: usize = 64;
+
+/// Entries up to this size are read into memory and written by the writer threads; with 16
+/// queued per thread that is at most 4 MiB a thread in flight.
+const SMALL_ENTRY: usize = 256 * 1024;
+
+/// Files queued per writer thread before the reading thread waits.
+const WRITER_QUEUE: usize = 16;
+
+/// How many threads write the small files of an extracted archive. APFS creates files from
+/// several threads in parallel: 5 000 small files took 397 ms on one thread and 131 ms on
+/// four on an Apple M1 (six were slower again). Other systems were not measured and keep
+/// writing on the reading thread.
+fn file_writer_threads() -> usize {
+    if cfg!(target_os = "macos") {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+    } else {
+        1
     }
-    // Bound the bytes read for each link independently of the archive's size hint.
-    const MAX_LINK_BYTES: u64 = 16 * 1024;
-    let mut symlinks = Vec::new();
-    for (i, rel) in links {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(CoreError::Cancelled);
-        }
-        let f = super::archive_view::zip_entry(&mut z, i, archive)?;
-        if f.size() > MAX_LINK_BYTES {
-            continue;
-        }
-        let mut target = String::new();
-        check(
-            f.take(MAX_LINK_BYTES + 1).read_to_string(&mut target),
-            cancel,
-            "zip",
-        )?;
-        if target.len() as u64 <= MAX_LINK_BYTES {
-            symlinks.push((rel, PathBuf::from(target)));
-        }
+}
+
+/// A small extracted file, decompressed and waiting to be written.
+struct SmallFile {
+    out: PathBuf,
+    data: Vec<u8>,
+    mode: Option<u32>,
+}
+
+/// Sets the archive's permission bits exactly (the umask does not apply, as before).
+fn set_unix_mode(w: &fs::File, mode: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = w.set_permissions(fs::Permissions::from_mode(mode));
     }
-    install_archive_links(stage, mode, &[], &symlinks, cancel)
+    #[cfg(not(unix))]
+    let _ = (w, mode);
+}
+
+/// Threads that write small extracted files. A path always goes to the same thread, so when
+/// an archive holds the same name twice, the later entry still wins.
+struct FileWriters<'scope> {
+    queues: Vec<std::sync::mpsc::SyncSender<SmallFile>>,
+    threads: Vec<std::thread::ScopedJoinHandle<'scope, Result<()>>>,
+}
+
+impl<'scope> FileWriters<'scope> {
+    fn start<'env>(
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        count: usize,
+        cancel: &'env AtomicBool,
+    ) -> Self {
+        let (mut queues, mut threads) = (Vec::new(), Vec::new());
+        for _ in 0..count {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<SmallFile>(WRITER_QUEUE);
+            queues.push(tx);
+            threads.push(scope.spawn(move || {
+                for file in rx {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(CoreError::Cancelled);
+                    }
+                    let mut w = fs::File::create(&file.out).ctx("create", &file.out)?;
+                    io::Write::write_all(&mut w, &file.data).ctx("write", &file.out)?;
+                    set_unix_mode(&w, file.mode);
+                }
+                Ok(())
+            }));
+        }
+        Self { queues, threads }
+    }
+
+    /// Queues `file`; `false` when its thread has stopped on an error (see `finish`).
+    fn write(&mut self, file: SmallFile) -> bool {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        file.out.hash(&mut h);
+        let i = (h.finish() % self.queues.len() as u64) as usize;
+        self.queues[i].send(file).is_ok()
+    }
+
+    /// Waits until every queued file is written; the first error of any thread.
+    fn finish(self) -> Result<()> {
+        drop(self.queues);
+        let mut result = Ok(());
+        for t in self.threads {
+            let r = t.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+            if result.is_ok() {
+                result = r;
+            }
+        }
+        result
+    }
 }
 
 fn read_7z<R: Read + Seek>(r: R, stage: &Path, cancel: &AtomicBool, archive: &Path) -> Result<()> {
@@ -1160,6 +1407,59 @@ mod tests {
     }
 
     #[test]
+    fn detects_containers_rar_and_iso() {
+        let f = |n: &str| detect(Path::new(n)).map(|(f, _)| f);
+        assert_eq!(f("app.jar"), Some(ArchiveFormat::Zip));
+        assert_eq!(f("Report.DOCX"), Some(ArchiveFormat::Zip));
+        assert_eq!(f("book.epub"), Some(ArchiveFormat::Zip));
+        assert_eq!(f("comic.cbr"), Some(ArchiveFormat::Rar));
+        assert_eq!(f("movie.part1.rar"), Some(ArchiveFormat::Rar));
+        assert_eq!(f("ubuntu.iso"), Some(ArchiveFormat::Iso));
+        assert_eq!(f("comic.cb7"), Some(ArchiveFormat::SevenZ));
+        assert_eq!(f(".jar"), None);
+        assert_eq!(f("notes.txt"), None);
+        assert!(is_document_container("a.docx"));
+        assert!(is_document_container("b.CBZ"));
+        assert!(!is_document_container("c.jar"));
+        assert!(!is_document_container("d.zip"));
+    }
+
+    #[test]
+    fn rar_and_iso_extract() {
+        let t = tempfile::tempdir().unwrap();
+        let rar = t.path().join("pack.rar");
+        let mut w = rar_rs::ArchiveWriter::create(&rar).unwrap();
+        w.add_bytes("dir/one.txt", b"one", rar_rs::EntryWriteOptions::new())
+            .unwrap();
+        w.add_bytes("two.txt", b"two", rar_rs::EntryWriteOptions::new())
+            .unwrap();
+        w.finish().unwrap();
+        let iso = t.path().join("disc.iso");
+        fs::write(&iso, super::super::iso::tests::sample(false)).unwrap();
+        for (archive, file, want) in [
+            (&rar, "dir/one.txt", &b"one"[..]),
+            (&iso, "docs/notes.md", &b"# notes"[..]),
+        ] {
+            let out = tempfile::tempdir().unwrap();
+            let cancel = AtomicBool::new(false);
+            let made = extract(
+                archive,
+                out.path(),
+                ExtractMode::Folder,
+                &cancel,
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read(made[0].join(file)).unwrap(),
+                want,
+                "{}",
+                archive.display()
+            );
+        }
+    }
+
+    #[test]
     fn names_windows_cannot_store() {
         assert_eq!(windows_component("a:b?.txt"), "a_b_.txt");
         assert_eq!(windows_component("notes. "), "notes");
@@ -1466,6 +1766,50 @@ mod tests {
             fs::metadata(tool).unwrap().permissions().mode() & 0o7777,
             0o750
         );
+    }
+
+    /// Enough entries for the writer threads (on systems that use them): every file arrives
+    /// whole with its permissions, a large one written on the reading thread among them, and
+    /// links are installed after the files they point to.
+    #[cfg(unix)]
+    #[test]
+    fn zip_with_many_files_extracts_every_file_with_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let t = tempfile::tempdir().unwrap();
+        let archive = t.path().join("many.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let body = |i: usize| format!("file {i}\n").repeat(i % 7 + 1).into_bytes();
+        let large = vec![b'x'; SMALL_ENTRY + 1];
+        for i in 0..(MANY_ENTRIES * 3) {
+            let mode = if i % 2 == 0 { 0o640 } else { 0o755 };
+            let opts = zip::write::SimpleFileOptions::default().unix_permissions(mode);
+            zip.start_file(format!("d{}/f{i:03}", i % 5), opts).unwrap();
+            zip.write_all(&body(i)).unwrap();
+        }
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o600);
+        zip.start_file("d0/large", opts).unwrap();
+        zip.write_all(&large).unwrap();
+        zip.add_symlink("first", "d0/f000", opts).unwrap();
+        zip.finish().unwrap();
+
+        let placed = extract(
+            &archive,
+            t.path(),
+            ExtractMode::Folder,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        let root = &placed[0];
+        for i in 0..(MANY_ENTRIES * 3) {
+            let file = root.join(format!("d{}/f{i:03}", i % 5));
+            assert_eq!(fs::read(&file).unwrap(), body(i), "{}", file.display());
+            let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, if i % 2 == 0 { 0o640 } else { 0o755 });
+        }
+        assert_eq!(fs::read(root.join("d0/large")).unwrap(), large);
+        assert_eq!(fs::read(root.join("first")).unwrap(), body(0));
     }
 
     #[cfg(unix)]

@@ -17,56 +17,60 @@ mod service {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
-    use zbus::zvariant::{ObjectPath, OwnedValue, Value};
     use zbus::ObjectServer;
+    use zbus::{ObjectPath, OwnedVariant, Variant};
 
     pub const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.gall";
     pub const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 
-    type Results = HashMap<String, OwnedValue>;
+    type Results = HashMap<String, OwnedVariant>;
 
-    fn as_bool(v: &Value<'_>) -> Option<bool> {
+    fn as_bool(v: &Variant<'_>) -> Option<bool> {
         match v {
-            Value::Bool(b) => Some(*b),
+            Variant::Bool(b) => Some(*b),
             _ => None,
         }
     }
 
-    fn as_string(v: &Value<'_>) -> Option<String> {
+    fn as_string(v: &Variant<'_>) -> Option<String> {
         match v {
-            Value::Str(s) => Some(s.to_string()),
+            Variant::Str(s) => Some(s.to_string()),
             _ => None,
         }
     }
 
-    fn as_bytes(v: &Value<'_>) -> Option<Vec<u8>> {
-        let Value::Array(a) = v else { return None };
+    fn as_bytes(v: &Variant<'_>) -> Option<Vec<u8>> {
+        let Variant::Array(a) = v else { return None };
         a.iter()
             .map(|b| match b {
-                Value::U8(b) => Some(*b),
+                Variant::U8(b) => Some(*b),
                 _ => None,
             })
             .collect()
     }
 
     /// `a(sa(us))`: filters as the portal sends them (kind 0 is a glob, 1 a MIME type).
-    fn as_filters(v: &Value<'_>) -> Vec<Filter> {
-        let Value::Array(list) = v else { return vec![] };
+    fn as_filters(v: &Variant<'_>) -> Vec<Filter> {
+        let Variant::Array(list) = v else {
+            return vec![];
+        };
         list.iter()
             .filter_map(|item| {
-                let Value::Structure(s) = item else {
+                let Variant::Structure(s) = item else {
                     return None;
                 };
                 let [name, rules] = s.fields() else {
                     return None;
                 };
-                let (Value::Str(name), Value::Array(rules)) = (name, rules) else {
+                let (Variant::Str(name), Variant::Array(rules)) = (name, rules) else {
                     return None;
                 };
                 let mut patterns = Vec::new();
                 for rule in rules.iter() {
-                    let Value::Structure(r) = rule else { continue };
-                    if let [Value::U32(kind), Value::Str(text)] = r.fields() {
+                    let Variant::Structure(r) = rule else {
+                        continue;
+                    };
+                    if let [Variant::U32(kind), Variant::Str(text)] = r.fields() {
                         match kind {
                             0 => patterns.push(text.to_string()),
                             _ => patterns.extend(request::mime_globs(text)),
@@ -82,14 +86,16 @@ mod service {
     }
 
     /// `a(ssa(ss)s)`: extra options as the portal sends them: id, label, choices (empty: a checkbox), initial.
-    fn as_choices(v: &Value<'_>) -> Vec<Choice> {
-        let Value::Array(list) = v else { return vec![] };
+    fn as_choices(v: &Variant<'_>) -> Vec<Choice> {
+        let Variant::Array(list) = v else {
+            return vec![];
+        };
         list.iter()
             .filter_map(|item| {
-                let Value::Structure(s) = item else {
+                let Variant::Structure(s) = item else {
                     return None;
                 };
-                let [Value::Str(id), Value::Str(label), Value::Array(options), Value::Str(initial)] =
+                let [Variant::Str(id), Variant::Str(label), Variant::Array(options), Variant::Str(initial)] =
                     s.fields()
                 else {
                     return None;
@@ -97,9 +103,9 @@ mod service {
                 let options = options
                     .iter()
                     .filter_map(|o| {
-                        let Value::Structure(o) = o else { return None };
+                        let Variant::Structure(o) = o else { return None };
                         match o.fields() {
-                            [Value::Str(oid), Value::Str(olabel)] => {
+                            [Variant::Str(oid), Variant::Str(olabel)] => {
                                 Some((oid.to_string(), olabel.to_string()))
                             }
                             _ => None,
@@ -116,7 +122,7 @@ mod service {
             .collect()
     }
 
-    pub fn parse_options(opts: &HashMap<String, OwnedValue>) -> Options {
+    pub fn parse_options(opts: &HashMap<String, OwnedVariant>) -> Options {
         let get = |k: &str| opts.get(k).map(|v| &**v);
         Options {
             multiple: get("multiple").and_then(as_bool).unwrap_or(false),
@@ -134,7 +140,7 @@ mod service {
             modal: get("modal").and_then(as_bool).unwrap_or(false),
             parent_window: None,
             files: match get("files") {
-                Some(Value::Array(list)) => list
+                Some(Variant::Array(list)) => list
                     .iter()
                     .filter_map(as_bytes)
                     .filter_map(|b| request::path_from_bytes(&b))
@@ -291,17 +297,17 @@ mod service {
         if answer.response != request::RESPONSE_OK {
             return out;
         }
-        if let Ok(v) = OwnedValue::try_from(Value::new(answer.uris.clone())) {
+        if let Ok(v) = OwnedVariant::try_from(Variant::new(answer.uris.clone())) {
             out.insert("uris".into(), v);
         }
         if !answer.choices.is_empty() {
-            if let Ok(v) = OwnedValue::try_from(Value::new(answer.choices.clone())) {
+            if let Ok(v) = OwnedVariant::try_from(Variant::new(answer.choices.clone())) {
                 out.insert("choices".into(), v);
             }
         }
         if let Some(f) = answer.filter.and_then(|i| filters.get(i)) {
             let rules: Vec<(u32, String)> = f.patterns.iter().map(|p| (0u32, p.clone())).collect();
-            if let Ok(v) = OwnedValue::try_from(Value::new((f.name.clone(), rules))) {
+            if let Ok(v) = OwnedVariant::try_from(Variant::new((f.name.clone(), rules))) {
                 out.insert("current_filter".into(), v);
             }
         }
@@ -314,7 +320,7 @@ mod service {
         kind: Kind,
         title: String,
         parent_window: String,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> (u32, Results) {
         let mut opts = parse_options(&options);
         opts.parent_window = Some(parent_window).filter(|w| !w.is_empty());
@@ -335,6 +341,9 @@ mod service {
                 },
             )
             .await
+            // `None` means the object was registered; `Some` hands back an interface that
+            // already lived at this path, which is then left alone.
+            .map(|existing| existing.is_none())
             .unwrap_or(false);
         let (flag, o2) = (closed.clone(), opts.clone());
         let answer = blocking::unblock(move || ask(kind, &title, &o2, &flag, file)).await;
@@ -354,7 +363,7 @@ mod service {
             _app_id: String,
             parent_window: String,
             title: String,
-            options: HashMap<String, OwnedValue>,
+            options: HashMap<String, OwnedVariant>,
             #[zbus(object_server)] server: &ObjectServer,
         ) -> (u32, Results) {
             run(server, handle, Kind::Open, title, parent_window, options).await
@@ -366,7 +375,7 @@ mod service {
             _app_id: String,
             parent_window: String,
             title: String,
-            options: HashMap<String, OwnedValue>,
+            options: HashMap<String, OwnedVariant>,
             #[zbus(object_server)] server: &ObjectServer,
         ) -> (u32, Results) {
             run(server, handle, Kind::Save, title, parent_window, options).await
@@ -378,7 +387,7 @@ mod service {
             _app_id: String,
             parent_window: String,
             title: String,
-            options: HashMap<String, OwnedValue>,
+            options: HashMap<String, OwnedVariant>,
             #[zbus(object_server)] server: &ObjectServer,
         ) -> (u32, Results) {
             run(
@@ -400,14 +409,17 @@ mod service {
     }
 
     pub fn serve() -> zbus::Result<()> {
-        let _connection = zbus::blocking::connection::Builder::session()?
-            .name(BUS_NAME)?
-            .serve_at(OBJECT_PATH, FileChooser)?
-            .build()?;
-        eprintln!("xdg-desktop-portal-gall: serving {BUS_NAME}");
-        loop {
-            std::thread::park();
-        }
+        // zbus 6 has no blocking API. The connection is built and kept alive inside
+        // `block_on`, so this thread drives it and answers calls for as long as it runs.
+        zbus::block_on(async {
+            let _connection = zbus::connection::Builder::session()
+                .name(BUS_NAME)
+                .serve_at(OBJECT_PATH, FileChooser)
+                .build()
+                .await?;
+            eprintln!("xdg-desktop-portal-gall: serving {BUS_NAME}");
+            std::future::pending::<zbus::Result<()>>().await
+        })
     }
 }
 

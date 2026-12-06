@@ -32,7 +32,7 @@ const AUDIO_BYTES_PER_SEC: f64 = 44_100.0 * 8.0;
 
 /// Starts the server on a free loopback port and returns the URL prefix
 /// (`http://127.0.0.1:PORT/TOKEN/`). The path of the file follows, percent-encoded.
-pub fn start() -> std::io::Result<String> {
+pub fn start(peer_media: crate::drop_portal::media::MediaStore) -> std::io::Result<String> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
     let port = listener.local_addr()?.port();
     let token = random_token()?;
@@ -46,11 +46,12 @@ pub fn start() -> std::io::Result<String> {
                 for stream in listener.incoming().flatten() {
                     let prefix = prefix.clone();
                     let host = expected_host.clone();
+                    let peer_media = peer_media.clone();
                     let _ =
                         std::thread::Builder::new()
                             .name("media-conn".into())
                             .spawn(move || {
-                                let _ = serve(stream, &prefix, &host);
+                                let _ = serve(stream, &prefix, &host, &peer_media);
                             });
                 }
             }
@@ -198,7 +199,7 @@ fn ffmpeg_command(args: &[String]) -> Command {
         .chain(args.iter().cloned())
         .collect();
     let wrapped = gall_core::util::hostspawn::wrap_argv(argv, None, &[]);
-    let mut cmd = Command::new(&wrapped[0]);
+    let mut cmd = gall_core::util::hostspawn::host_command(&wrapped[0]);
     cmd.args(&wrapped[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -256,7 +257,7 @@ fn is_rotated(path: &str) -> bool {
         path,
     ];
     let wrapped = gall_core::util::hostspawn::wrap_argv(argv.map(String::from).into(), None, &[]);
-    let mut cmd = Command::new(&wrapped[0]);
+    let mut cmd = gall_core::util::hostspawn::host_command(&wrapped[0]);
     cmd.args(&wrapped[1..])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
@@ -598,7 +599,53 @@ fn reply(stream: &mut TcpStream, status: &str, extra: &str) -> std::io::Result<(
     )
 }
 
-fn serve(mut stream: TcpStream, prefix: &str, expected_host: &str) -> std::io::Result<()> {
+/// Video or audio inside an archive (`_ar/<path>`), by range (see `archive_scheme`).
+fn serve_archive_member(
+    stream: &mut TcpStream,
+    encoded: &str,
+    req: &Request,
+    cors: &str,
+) -> std::io::Result<()> {
+    let path = crate::archive_scheme::percent_decode(encoded)
+        .map(|p| format!("/{}", p.trim_start_matches('/')));
+    let Some(member) = path
+        .as_deref()
+        .and_then(|p| crate::archive_scheme::open_media(Path::new(p)))
+    else {
+        return reply(stream, "404 Not Found", cors);
+    };
+    let (status, headers, body) = gall_core::fs::archive_view::stream::answer_range(
+        &member,
+        req.range.as_deref(),
+        crate::archive_scheme::MAX_CHUNK,
+    );
+    let reason = match status {
+        200 => "OK",
+        206 => "Partial Content",
+        416 => "Range Not Satisfiable",
+        _ => "Internal Server Error",
+    };
+    let mut out = format!("HTTP/1.1 {status} {reason}\r\n");
+    for (k, v) in headers {
+        out.push_str(&format!("{k}: {v}\r\n"));
+    }
+    out.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n{cors}\r\n",
+        body.len()
+    ));
+    stream.write_all(out.as_bytes())?;
+    if !req.head_only {
+        stream.write_all(&body)?;
+    }
+    Ok(())
+}
+
+fn serve(
+    mut stream: TcpStream,
+    prefix: &str,
+    expected_host: &str,
+    peer_media: &crate::drop_portal::media::MediaStore,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     let Some(head) = read_head(&mut stream)? else {
@@ -624,6 +671,26 @@ fn serve(mut stream: TcpStream, prefix: &str, expected_host: &str) -> std::io::R
         Some((p, q)) => (p, Some(q)),
         None => (rest_no_hash, None),
     };
+    if let Some(token) = route_path.strip_prefix("_peer/") {
+        let response = peer_media.respond(token, req.range.as_deref(), req.head_only);
+        let status = response.status();
+        write!(
+            stream,
+            "HTTP/1.1 {} {}\r\n",
+            status.as_u16(),
+            status.canonical_reason().unwrap_or("")
+        )?;
+        for (key, value) in response.headers() {
+            if let Ok(value) = value.to_str() {
+                write!(stream, "{key}: {value}\r\n")?;
+            }
+        }
+        write!(stream, "Connection: close\r\n{cors}\r\n")?;
+        return stream.write_all(response.body());
+    }
+    if let Some(encoded) = route_path.strip_prefix("_ar/") {
+        return serve_archive_member(&mut stream, encoded, &req, &cors);
+    }
     let (ff_mode, encoded_path) = split_ff_route(route_path);
     let Some(path) = percent_decode(encoded_path).and_then(|b| String::from_utf8(b).ok()) else {
         return reply(&mut stream, "400 Bad Request", &cors);
@@ -869,7 +936,7 @@ mod tests {
             .is_ok_and(|s| s.success());
         assert!(generated, "ffmpeg failed to create test mp4");
 
-        let base = start().unwrap();
+        let base = start(crate::drop_portal::media::MediaStore::default()).unwrap();
         let url = base.strip_prefix("http://").unwrap();
         let (host, prefix) = url.split_once('/').unwrap();
         let enc = mp4.to_string_lossy().trim_start_matches('/').to_string();
@@ -968,7 +1035,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("clip één.mp4");
         std::fs::write(&file, (0..=255u8).cycle().take(5000).collect::<Vec<_>>()).unwrap();
-        let base = start().unwrap();
+        let base = start(crate::drop_portal::media::MediaStore::default()).unwrap();
         let enc = file
             .to_string_lossy()
             .bytes()

@@ -18,6 +18,22 @@ const POLL_LIMIT_MS = 4000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Writes what a launch selection did, and whether it was still there a moment later, into Gall.log.
+ * A selection that something else replaced right after `--select` shows up as `kept=false`.
+ */
+function logSelectOutcome(b: number, dir: string, first: string, count: number, listed: number, waited: number) {
+  api.uiLog("info", `launch select: ${first} (+${count - 1}) in ${dir}, ${listed} listed, after ${waited} ms`).catch(() => {});
+  for (const after of [300, 1500]) {
+    setTimeout(() => {
+      const now = controller(b);
+      const sel = now ? now.selection().map((e) => e.path) : [];
+      const kept = now?.path() === dir && sel.includes(first);
+      api.uiLog("info", `launch select +${after} ms: kept=${kept} selection=${JSON.stringify(sel.slice(0, 3))}`).catch(() => {});
+    }, after);
+  }
+}
+
+/**
  * Waits for `dir` to be listed in browser `b`, then selects `paths` (focusing the first).
  * Gives up when a newer request arrived, the browser moved elsewhere, or after 4 s.
  * Resolves with the entry of the first path, if it is there.
@@ -30,13 +46,29 @@ export async function selectWhenListed(b: number, dir: string, paths: string[], 
     if (c && c.path() === dir) {
       const entry = c.entries().find((e) => e.path === first);
       if (entry) {
-        c.select(paths.filter((p) => c.entries().some((e) => e.path === p)), first);
+        const wanted = paths.filter((p) => c.entries().some((e) => e.path === p));
+        c.select(wanted, first);
+        logSelectOutcome(b, dir, first, wanted.length, c.entries().length, waited);
         return entry;
       }
     }
     await sleep(POLL_MS);
   }
   return null;
+}
+
+/** Opens the parent of the first received file and selects the files in that folder. */
+export async function revealReceivedPaths(paths: string[]) {
+  const first = paths[0];
+  if (!first) return;
+  const dir = parent(first);
+  if (!dir) return;
+  const browser = A.activeBrowser();
+  const seq = ++launchSeq;
+  const current = controller(browser);
+  if (current?.path() === dir) current.reload();
+  else A.navigate(browser, dir);
+  await selectWhenListed(browser, dir, paths, seq);
 }
 
 async function isDir(path: string): Promise<boolean | null> {

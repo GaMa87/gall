@@ -553,7 +553,7 @@ fn run_now(
     }
     let (success, mut output) = transfer(&root, &args, cancel, &progress)?;
     if !success {
-        return Err(failure(output.trim().to_owned()));
+        return Err(failure(reason_first(output.trim())));
     }
     if let Some(target) = &pull_target {
         let latest = super::gitrepository::snapshot(&root)?;
@@ -817,6 +817,26 @@ fn keep_output(output: &mut String, chunk: &str) {
             .map(|(i, _)| i)
             .unwrap_or(0);
         output.drain(..cut);
+    }
+}
+
+/// Git's output with the line that says why it failed first: the error bar shows only the first
+/// line until it is opened, and for fetch and push that is the bare `From <url>` / `To <url>`.
+fn reason_first(output: &str) -> String {
+    let mut lines: Vec<&str> = output.lines().collect();
+    let reason = lines.iter().position(|line| {
+        let l = line.trim_start();
+        l.starts_with("! [") || l.starts_with("error:") || l.starts_with("fatal:")
+    });
+    match reason {
+        Some(i) if i > 0 => {
+            let line = lines.remove(i);
+            std::iter::once(line.trim_start())
+                .chain(lines)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        _ => output.to_owned(),
     }
 }
 
@@ -1493,5 +1513,16 @@ mod tests {
             .refs
             .iter()
             .all(|r| r.full_name != "refs/remotes/origin/topic/one"));
+    }
+
+    #[test]
+    fn reason_first_puts_the_rejection_before_from() {
+        let out = "From ../remote\n ! [rejected]        review-tag -> review-tag  (would clobber existing tag)";
+        assert_eq!(
+            super::reason_first(out),
+            "! [rejected]        review-tag -> review-tag  (would clobber existing tag)\nFrom ../remote"
+        );
+        assert_eq!(super::reason_first("fatal: no remote"), "fatal: no remote");
+        assert_eq!(super::reason_first("something odd"), "something odd");
     }
 }

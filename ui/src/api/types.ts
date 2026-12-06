@@ -596,6 +596,13 @@ export interface PreviewInfo {
   useFfmpeg?: boolean;
   /** Size of the media file the webview loads; for an archive member, of the extracted copy. */
   mediaBytes?: number;
+  /** Video or audio inside an archive: played by byte range from the archive. */
+  stream?: boolean;
+  /** A browsable archive: everything it holds unpacked, and its own size. */
+  archiveUnpacked?: number | null;
+  archivePacked?: number | null;
+  /** Unpacks to far more than it is: a likely "zip bomb". */
+  archiveSuspicious?: boolean;
 }
 
 /** "Always open … with …" (Open with › Ctrl+Enter). target: "ext:md" or "path:<file>"; dir limits it to a folder. */
@@ -683,6 +690,64 @@ export interface TrashEntry {
 export interface Tagged {
   path: string;
   color: number;
+}
+
+export interface DropPortalDevice { name: string; code: string }
+
+export type PhoneTransferProtocol = "quickshare";
+export interface PhoneTransferSession { alias: string; protocols: string[] }
+export interface PhoneTransferDevice {
+  key: string;
+  name: string;
+  protocol: PhoneTransferProtocol;
+  model?: string | null;
+}
+export interface PhoneTransferOffer {
+  id: string;
+  protocol: PhoneTransferProtocol;
+  from: string;
+  pin: string | null;
+  files: { id: string; name: string; size: number | null }[];
+}
+/** Who may send to this Mac with AirDrop. */
+export interface AirDropStatus {
+  discoverable: "everyone" | "contacts" | "off";
+  /** How phones list this Mac: its computer name. */
+  name: string | null;
+}
+
+export interface PhoneTransferCapabilities {
+  quickShare: boolean;
+}
+
+export type PhoneTransferEvent =
+  | { kind: "devices"; protocol: PhoneTransferProtocol; devices: PhoneTransferDevice[] }
+  | { kind: "offers"; protocol: PhoneTransferProtocol; offers: PhoneTransferOffer[] }
+  | { kind: "job"; protocol: PhoneTransferProtocol; job: PhoneTransferJob }
+  | { kind: "error"; protocol: PhoneTransferProtocol; message: string };
+
+export interface PhoneTransferJob {
+  id: string;
+  state: string;
+  error?: string | null;
+  pin?: string | null;
+  progress?: { file: string; done: number; size: number } | null;
+  saved_paths?: string[];
+}
+
+export type DropPortalPreview =
+  | { kind: "text"; text: string | null; truncated: boolean }
+  | { kind: "image"; png: string }
+  | { kind: "media"; token: string; mime: string };
+
+export interface DropPortalComparison {
+  identical: boolean;
+  diff: NonNullable<DiffResult["text"]>;
+}
+
+export interface DropPortalManifest {
+  offerId: string;
+  entries: { entry_id: number; revision: number; name: string; folders: string[]; is_directory: boolean; size: number }[];
 }
 
 export interface AppInfo {

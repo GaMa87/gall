@@ -8,6 +8,7 @@ pub mod compare;
 pub mod compare_ai;
 pub mod diagnostics;
 pub mod doc_compare;
+pub mod drop_portal;
 pub mod error;
 pub mod fs;
 pub mod generated_compare;

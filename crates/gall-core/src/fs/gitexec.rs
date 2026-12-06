@@ -119,7 +119,7 @@ pub(super) fn command_with_options(
         None if crate::util::hostspawn::in_flatpak() => {
             return host_git(index.as_deref(), attr_source);
         }
-        None => Command::new(native),
+        None => host_program(native),
     };
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
@@ -187,8 +187,16 @@ pub(super) fn plain(native: &Path) -> Command {
     if crate::util::hostspawn::in_flatpak() {
         host_git(None, None)
     } else {
-        Command::new(native)
+        host_program(native)
     }
+}
+
+/// `native` started with the host's libraries. An AppImage points `LD_LIBRARY_PATH` at its bundled
+/// libraries (a newer libpcre2, readline, WebKitGTK); Git and the `sh` it starts for hooks, helpers
+/// and transports would load those instead of their own and fail with "no version information
+/// available" or "undefined symbol". Gall itself keeps the variables for its web view.
+pub(super) fn host_program(native: &Path) -> Command {
+    crate::util::hostspawn::host_command(native)
 }
 
 /// Prepares WSL forwarding after the caller has set the command's environment.

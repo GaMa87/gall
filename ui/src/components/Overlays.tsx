@@ -53,8 +53,10 @@ const focusOnMount = (el: HTMLElement | null) => el?.focus();
 function useCtrlHeld() {
   const [held, setHeld] = useState(false);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => setHeld(e.ctrlKey);
-    const m = (e: MouseEvent) => setHeld(e.ctrlKey);
+    // Cmd counts as Ctrl, as in every shortcut: the menu says "Hold Cmd" on macOS, where a
+    // Control-click is a right-click.
+    const k = (e: KeyboardEvent) => setHeld(primaryMod(e));
+    const m = (e: MouseEvent) => setHeld(primaryMod(e));
     const off = () => setHeld(false);
     window.addEventListener("keydown", k, true);
     window.addEventListener("keyup", k, true);
@@ -143,7 +145,7 @@ function MenuList({ items, anchor, onClose, depth = 0, active = true, onBack, st
       else if (k === "ArrowUp") setKb((k) => usable[(usable.indexOf(k) - 1 + usable.length) % usable.length]);
       else if ((k === "ArrowRight" || k === "Enter") && cur?.submenu) openSub(kb, true);
       else if ((k === "Enter" || (vim && k === "ArrowRight")) && cur) {
-        (e.ctrlKey && cur.ctrl ? cur.ctrl.run : cur.run)?.();
+        (primaryMod(e) && cur.ctrl ? cur.ctrl.run : cur.run)?.();
         onClose();
       } else return;
       e.preventDefault();
@@ -169,7 +171,7 @@ function MenuList({ items, anchor, onClose, depth = 0, active = true, onBack, st
             onClick={(e) => {
               if (it.disabled || (it.submenu && !it.run)) return;
               onClose();
-              (e.ctrlKey && it.ctrl ? it.ctrl.run : it.run)?.();
+              (primaryMod(e) && it.ctrl ? it.ctrl.run : it.run)?.();
             }}
           >
             <span style={{ width: 16, display: "inline-flex" }}>{it.swatch ? <span className={`swatch ${it.checked ? "on" : ""}`} style={{ background: it.swatch }} /> : it.checked ? <Icon name="check" size={14} /> : it.icon ? <Icon name={it.icon} size={14} /> : null}</span>

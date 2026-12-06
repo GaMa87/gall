@@ -156,7 +156,7 @@ fn block_fingerprint() -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn run_lsblk() -> Vec<BlockDev> {
-    let out = std::process::Command::new("lsblk")
+    let out = crate::util::hostspawn::host_command("lsblk")
         .args([
             "-J",
             "-b",
@@ -232,8 +232,8 @@ pub fn udisks_path_after(text: &str, word: &str) -> Option<String> {
 #[cfg(target_os = "linux")]
 fn udisksctl(args: &[&str], stdin: Option<&str>) -> std::result::Result<String, String> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("udisksctl")
+    use std::process::Stdio;
+    let mut child = crate::util::hostspawn::host_command("udisksctl")
         .args(args)
         .stdin(if stdin.is_some() {
             Stdio::piped()
@@ -410,7 +410,7 @@ pub fn repair_mount_volume(id: &str) -> Result<String> {
                     .into(),
             )
         })?;
-        let o = std::process::Command::new("pkexec")
+        let o = crate::util::hostspawn::host_command("pkexec")
             .arg(ntfsfix)
             .args(["-d", id])
             .stdin(std::process::Stdio::null())
@@ -499,9 +499,9 @@ fn kwallet_default_name() -> String {
 #[cfg(target_os = "linux")]
 fn run_secret_lookup(program: &std::path::Path, args: &[&str]) -> (Option<i32>, Option<String>) {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    let Ok(mut child) = Command::new(program)
+    let Ok(mut child) = crate::util::hostspawn::host_command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -571,10 +571,10 @@ pub fn preferred_keyring(
 #[cfg(target_os = "linux")]
 fn run_secret_store(program: &std::path::Path, args: &[&str], secret: &str) -> bool {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let Ok(mut child) = Command::new(program)
+    let Ok(mut child) = crate::util::hostspawn::host_command(program)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

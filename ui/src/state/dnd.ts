@@ -17,11 +17,12 @@ import { getState } from "./store";
 import { fail, named, notify, refreshUndo, showMenuAt, transfer } from "./actions";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api/ipc";
+import type { FileEntry } from "../api/types";
 import { isInside } from "../core/path";
 import { platformLabel } from "../core/keymap";
 
 type Internal =
-  | { kind: "files"; paths: string[] }
+  | { kind: "files"; paths: string[]; entries: readonly FileEntry[] }
   | { kind: "tab"; b: number; idx: number }
   | { kind: "fav"; g: number; i: number }
   | { kind: "workspace"; idx: number };
@@ -232,7 +233,7 @@ function begin(e: React.DragEvent, payload: Internal, text: string, uris?: strin
 /** A system drag is under way (Windows, macOS): see [`startDrag`]. */
 let nativeActive = false;
 
-export function startDrag(e: React.DragEvent, paths: string[]) {
+export function startDrag(e: React.DragEvent, paths: string[], entries: readonly FileEntry[] = []) {
   // Windows and macOS: the page's drag carries only text, which Explorer / Finder and
   // mail cannot take as files. The app starts a system drag of the files instead; drops
   // inside Gall still see it as our own drag (`current`). Synthetic events (selftest)
@@ -240,7 +241,7 @@ export function startDrag(e: React.DragEvent, paths: string[]) {
   const platform = getState().info?.platform;
   if ((platform === "windows" || platform === "macos") && e.isTrusted) {
     e.preventDefault();
-    current = { kind: "files", paths };
+    current = { kind: "files", paths, entries };
     nativeActive = true;
     startPolling();
     api.startNativeDrag(paths)
@@ -251,7 +252,7 @@ export function startDrag(e: React.DragEvent, paths: string[]) {
       });
     return;
   }
-  begin(e, { kind: "files", paths }, paths.join("\n"), paths.map(fileUri).join("\r\n"));
+  begin(e, { kind: "files", paths, entries }, paths.join("\n"), paths.map(fileUri).join("\r\n"));
 }
 
 /** `file://` URI of an absolute (Unix) path. Each name is encoded whole: `encodeURI` keeps
@@ -282,6 +283,11 @@ export function draggedTab(): { b: number; idx: number } | null {
 
 export function draggedFav(): { g: number; i: number } | null {
   return current?.kind === "fav" ? { g: current.g, i: current.i } : null;
+}
+
+/** Entries from a drag that started in a Gall pane. */
+export function internalFileDrag(): readonly FileEntry[] {
+  return current?.kind === "files" ? current.entries : [];
 }
 
 /** Paths being dragged: our own drag, or files from another app (uri-list). */

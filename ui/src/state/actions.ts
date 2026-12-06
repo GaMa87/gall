@@ -1,5 +1,6 @@
 // Application actions: everything that changes state or touches the backend.
-import { archiveOf, createFormatFor, isBrowsableArchive, type ArchiveFormat } from "../core/archive";
+import { isAppBundle } from "../core/appBundle";
+import { archiveOf, createFormatFor, isArchiveUrl, opensAsFolder, type ArchiveFormat } from "../core/archive";
 import { api, events, setMediaBase, type FavCmd, type MarkCmd, type SessionCmd, type WorkspaceCmd } from "../api/ipc";
 import type { ConflictInfo, ConflictPolicy, DiffSource, Drive, FileEntry, FlowDirection, FlowOp, Layout, PairMode, Settings, TaskKind, Volume, WorkspaceSnapshot } from "../api/types";
 import { activePair as findActivePair, flowSourceTabIsActive, nextPairMode, resolveFlowDispatch } from "../core/pairs";
@@ -1057,7 +1058,29 @@ export function navigate(b: number, path: string) {
     openOverlay({ type: "trash" });
     return;
   }
+  // An archive on the web (typed or pasted into the path bar): browse it in place.
+  if (isArchiveUrl(path)) {
+    void openArchiveUrl(b, path);
+    return;
+  }
   sessionCmd({ op: "navigate", b, path: resolveSpecial(path) });
+}
+
+/** Browses an archive on the web without downloading it: only the listing and the
+ *  members that are opened are fetched (by HTTP range requests). Asks for the address
+ *  when none is given. */
+export async function openArchiveUrl(b: number, url?: string) {
+  const address = url ?? (await promptText(tt("Open archive from the web"), "https://", tt("Open")))?.trim();
+  if (!address || address === "https://") return;
+  const n = setTimeout(() => notify(tt("Reading the archive's listing…")), 400);
+  try {
+    const path = await api.archiveOpenUrl(address);
+    sessionCmd({ op: "navigate", b, path });
+  } catch (e) {
+    fail(e);
+  } finally {
+    clearTimeout(n);
+  }
 }
 
 /**
@@ -1373,6 +1396,15 @@ export function compareFolders(left: string, right: string, wait?: boolean) {
   // A folder and one inside it: a sync would copy the folder into itself or trash its own files.
   if (isInside(left, right) || isInside(right, left))
     return reject(`“${basename(isInside(left, right) ? left : right)}” is inside the other folder: compare two separate folders`);
+  // Archives (and folders inside them) are compared through their extracted trees.
+  if (archiveOf(left) || archiveOf(right)) {
+    const n = setTimeout(() => notify(tt("Extracting archives to compare them…")), 400);
+    void Promise.all([api.archiveTree(left), api.archiveTree(right)])
+      .then(([l, r]) => openOverlay({ type: "dircmp", left: l, right: r, wait }))
+      .catch(fail)
+      .finally(() => clearTimeout(n));
+    return;
+  }
   void api.gravityRecord(left, right, 1.5, false).catch(() => {});
   openOverlay({ type: "dircmp", left, right, wait });
 }
@@ -1824,6 +1856,22 @@ export async function extract(paths: string[], dest: string, mode: "smart" | "fo
     dest = parent(outer) ?? dest;
     trashArchive = false;
   }
+  // A "zip bomb" unpacks to far more than it is: ask before filling the disk.
+  for (const p of paths) {
+    const s = await api.archiveSummary(p).catch(() => null);
+    if (s?.suspicious) {
+      const ok = await confirm(
+        tt("Extract “{value}”?", { value: basename(p) }),
+        tt("It is {packed} but unpacks to {unpacked} ({ratio}× as much). Archives built to fill the disk look like this.", {
+          packed: formatSize(s.packed),
+          unpacked: formatSize(s.unpacked),
+          ratio: Math.round(s.unpacked / Math.max(1, s.packed)),
+        }),
+        tt("Extract anyway"),
+      );
+      if (!ok) return;
+    }
+  }
   const sources = await realPaths(paths).catch((e) => (fail(e), null));
   if (!sources) return;
   await api.startTask({ kind: "extract", sources, dest, extractMode: mode, trashArchive }).catch(fail);
@@ -2107,13 +2155,14 @@ export async function openEntries(b: number, entries: FileEntry[]) {
   if (files.length >= 10 && !(await confirm(tt("Open many files?"), tt("Open {length} files at once?", { length: files.length }), "Open"))) return;
   // macOS: `.app` bundles are directories on disk, but Finder launches them on Open
   // (Show package contents navigates inside).
-  if (platform === "macos" && dirs.length === 1 && !files.length && dirs[0].name.toLowerCase().endsWith(".app")) {
+  if (dirs.length === 1 && !files.length && isAppBundle(dirs[0], platform)) {
     api.openPath(dirs[0].path).catch(fail);
     return;
   }
   if (dirs.length === 1 && !files.length) return navigate(b, dirs[0].path);
   // An archive opens like a folder (Open with… still hands it to another program).
-  if (entries.length === 1 && isBrowsableArchive(files[0].name)) return navigate(b, files[0].path);
+  // Documents, e-books and comics are zip or RAR files too, but their program opens them.
+  if (entries.length === 1 && opensAsFolder(files[0].name)) return navigate(b, files[0].path);
   for (const d of dirs) sessionCmd({ op: "newTab", b, path: d.path, activate: false });
   const toOpen: FileEntry[] = [];
   for (const f of files) {

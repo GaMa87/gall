@@ -3,7 +3,9 @@
 //! A parallel walk that does not follow symlinks and stays on the folder's file system
 //! (like `du -x`: `/` does not count `/proc` or mounted drives), counts a file with
 //! several hard links once, reports running totals while it counts, and stops when
-//! cancelled.
+//! cancelled. On Unix a file counts the space it takes on disk when that is less than
+//! its length (sparse files, cloud placeholders, compressed files), like `du`: otherwise
+//! `~/Library` on macOS adds up to more than the whole disk.
 
 use serde::Serialize;
 use std::path::Path;
@@ -14,7 +16,8 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirSize {
-    /// Sum of the file sizes (apparent size, as shown for files).
+    /// Sum of the file sizes: each file's length, or on Unix the space it takes on disk
+    /// when that is smaller (see [`counted_bytes`]).
     pub bytes: u64,
     pub files: u64,
     pub dirs: u64,
@@ -89,7 +92,7 @@ pub fn dir_size(
                         files.fetch_add(1, Ordering::Relaxed);
                         match e.metadata() {
                             Ok(m) if counted_once(&m, &linked) => {
-                                bytes.fetch_add(m.len(), Ordering::Relaxed);
+                                bytes.fetch_add(counted_bytes(&m), Ordering::Relaxed);
                             }
                             Ok(_) => {}
                             Err(_) => {
@@ -152,6 +155,22 @@ fn is_kernel_filesystem(_path: &Path) -> bool {
     false
 }
 
+/// Bytes a file adds to a folder's total. On Unix the smaller of its length and its
+/// allocated blocks: a sparse disk image, an iCloud or OneDrive placeholder (no blocks
+/// on disk) or a compressed file then counts what it really occupies, while an
+/// ordinary small file keeps its exact length instead of a whole block.
+fn counted_bytes(m: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        m.len().min(m.blocks().saturating_mul(512))
+    }
+    #[cfg(not(unix))]
+    {
+        m.len()
+    }
+}
+
 /// False for the second and later hard links of a file (Unix).
 fn counted_once(
     m: &std::fs::Metadata,
@@ -207,6 +226,19 @@ mod tests {
         let s = dir_size(t.path(), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!(s.bytes, 700);
         assert_eq!(s.files, 3, "f, f-link and the symlink");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sparse_files_count_the_space_they_take() {
+        let t = tempfile::tempdir().unwrap();
+        let f = fs::File::create(t.path().join("sparse.img")).unwrap();
+        // 4 GiB long, nothing written: a placeholder or VM image must not add 4 GiB.
+        f.set_len(4 << 30).unwrap();
+        drop(f);
+        let s = dir_size(t.path(), &AtomicBool::new(false), &|_| {}).unwrap();
+        assert!(s.bytes < 1 << 20, "counted {} bytes", s.bytes);
+        assert_eq!(s.files, 1);
     }
 
     #[test]

@@ -26,3 +26,24 @@ describe("new folder vs new window", () => {
     expect(km.has("Ctrl+Alt+N")).toBe(false);
   });
 });
+
+import { normalizeChord as normalizeChordAlias } from "./keymap";
+describe("normalizeChord on macOS spellings", () => {
+  it("reads Cmd as Ctrl and Option as Alt, as the shortcut fields show them", () => {
+    expect(normalizeChordAlias("Cmd+R")).toBe("Ctrl+R");
+    expect(normalizeChordAlias("Cmd+Shift+Option+c")).toBe("Ctrl+Shift+Alt+C");
+    expect(normalizeChordAlias("option+ArrowUp")).toBe("Alt+ArrowUp");
+  });
+});
+
+import { platformLabel as platformLabelMac } from "./keymap";
+describe("platformLabel on macOS", () => {
+  it("writes Cmd and Option, but keeps Control where Cmd belongs to the system", () => {
+    expect(platformLabelMac("Ctrl+Shift+C", true)).toBe("Cmd+Shift+C");
+    expect(platformLabelMac("Alt+N", true)).toBe("Option+N");
+    expect(platformLabelMac("Ctrl+Tab / Ctrl+Shift+Tab", true)).toBe("Control+Tab / Control+Shift+Tab");
+    expect(platformLabelMac("Ctrl+Space", true)).toBe("Control+Space");
+    expect(platformLabelMac("Ctrl+Tab", false)).toBe("Ctrl+Tab");
+    expect(platformLabelMac("Ctrl/Cmd+Shift+Enter: stop", true)).toBe("Cmd+Shift+Enter: stop");
+  });
+});

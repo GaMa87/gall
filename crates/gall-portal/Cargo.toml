@@ -15,7 +15,10 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json.workspace = true
-zbus = "5"
+
+# Only the Linux backend talks D-Bus; other targets build an empty program.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "6"
 blocking = "1"
 
 [dev-dependencies]

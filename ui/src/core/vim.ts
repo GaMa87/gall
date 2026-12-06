@@ -5,7 +5,7 @@
 // commands. Sequences are resolved here as pure data so they are testable;
 // App.tsx feeds key tokens in and runs the resulting action.
 import { ACTION_KEYS } from "./actionsKeys";
-import { altGrChar, buildKeymap, IS_MAC, normalizeChord, optionChar, type Action, type Keymap } from "./keymap";
+import { altGrChar, buildKeymap, ctrlTapName, IS_MAC, normalizeChord, optionChar, type Action, type Keymap } from "./keymap";
 
 export interface KeyNode {
   label: string;
@@ -173,6 +173,7 @@ export const LEADER_KEYS: Spec[] = [
   ["oE", "Edit with…", "editWith"],
   ["od", "Default programs", "openWithSettings"],
   ["om", "Context menu", "contextMenu"],
+  ["ou", "Open archive from the web…", "openArchiveUrl"],
   ["f", "+file/find"],
   ["ff", "Go to file", "quickOpen"],
   ["fn", "New file", "newFile"],
@@ -276,6 +277,12 @@ export const CUSTOM_ACTIONS_KEY = "x";
 /** Internal token for a tap of the Ctrl key (used as a leader). */
 export const CTRL_TAP = "CtrlTap";
 
+/** A leader setting as it is shown: "Space" → "␣", "Ctrl Ctrl" → "Control Control" on macOS. */
+export function showLeader(setting: string, mac = IS_MAC): string {
+  if (setting === "Space") return "␣";
+  return setting === "Ctrl" || setting === "Ctrl Ctrl" ? setting.replace(/Ctrl/g, ctrlTapName(mac)) : setting;
+}
+
 /** Settings value → leader token: "Ctrl" / "Ctrl Ctrl" (tap / double tap) → CTRL_TAP. */
 export function leaderToken(setting: string): string {
   return setting === "Ctrl" || setting === "Ctrl Ctrl" ? CTRL_TAP : setting;
@@ -337,7 +344,7 @@ export function keysForAction(action: Action, c: KeyLabelCtx): string | null {
   }
   for (const [chord, a] of c.keymap) if (a === action && !shadowed(chord, c)) return chord;
   const l = c.leader && LEADER_KEYS.find(([, , a]) => a === action);
-  if (l) return `${c.leader === "Space" ? "␣" : c.leader} ${showSpec(l[0])}`;
+  if (l) return `${showLeader(c.leader)} ${showSpec(l[0])}`;
   return null;
 }
 
@@ -468,7 +475,7 @@ export function showKeys(seq: string[]): string {
 }
 
 export function showKey(t: string): string {
-  return t === "Space" ? "␣" : t === CTRL_TAP ? "Ctrl" : t;
+  return t === "Space" ? "␣" : t === CTRL_TAP ? ctrlTapName() : t;
 }
 
 /** Flattens the tree into [keys, label] rows (for the help sheet / palette). */

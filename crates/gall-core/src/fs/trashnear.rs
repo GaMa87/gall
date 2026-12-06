@@ -24,7 +24,7 @@ pub(crate) fn items_for(paths: &[PathBuf]) -> Vec<trash::TrashItem> {
     if let Some(root) = crate::fs::ops::test_support::isolated_near_root() {
         let mut out = Vec::new();
         if let Some(root) = root {
-            read_trash(&root, &root, &mut out);
+            read_trash(&root, &root, true, &mut out);
         }
         return out;
     }
@@ -38,7 +38,7 @@ pub(crate) fn items_for(paths: &[PathBuf]) -> Vec<trash::TrashItem> {
     if let Some(home) = home_trash() {
         // Paths in the home trash are absolute; a relative one counts from the data folder.
         if let Some(data) = home.parent() {
-            read_trash(&home, data, &mut out);
+            read_trash(&home, data, true, &mut out);
         }
     }
     let mut topdirs: Vec<&Path> = paths
@@ -49,7 +49,7 @@ pub(crate) fn items_for(paths: &[PathBuf]) -> Vec<trash::TrashItem> {
     topdirs.dedup();
     for top in topdirs {
         for dir in volume_trashes(top, uid) {
-            read_trash(&dir, top, &mut out);
+            read_trash(&dir, top, false, &mut out);
         }
     }
     out
@@ -63,7 +63,7 @@ pub(crate) fn local_items() -> (Vec<trash::TrashItem>, bool) {
     if let Some(root) = crate::fs::ops::test_support::isolated_near_root() {
         let mut out = Vec::new();
         if let Some(root) = root {
-            read_trash(&root, &root, &mut out);
+            read_trash(&root, &root, true, &mut out);
         }
         return (out, false);
     }
@@ -77,7 +77,7 @@ pub(crate) fn local_items() -> (Vec<trash::TrashItem>, bool) {
     if let Some(home) = home_trash() {
         if let Some(data) = home.parent() {
             if !on_slow_mount(&resolve_existing_local(&home, &table), &table) {
-                read_trash(&home, data, &mut out);
+                read_trash(&home, data, true, &mut out);
             }
         }
     }
@@ -91,7 +91,7 @@ pub(crate) fn local_items() -> (Vec<trash::TrashItem>, bool) {
     tops.dedup();
     for top in tops {
         for dir in volume_trashes(top, uid) {
-            read_trash(&dir, top, &mut out);
+            read_trash(&dir, top, false, &mut out);
         }
     }
     let left_out = table.iter().any(|(_, fs)| is_slow_fs(fs));
@@ -198,7 +198,10 @@ fn volume_trashes(top: &Path, uid: u32) -> Vec<PathBuf> {
     out
 }
 
-fn read_trash(trash_dir: &Path, base: &Path, out: &mut Vec<trash::TrashItem>) {
+/// `absolute`: whether a record may name an absolute place, as the specification allows in the
+/// home trash only. The trash of a drive counts every place from its mount point, so a crafted
+/// drive cannot propose a place outside itself.
+fn read_trash(trash_dir: &Path, base: &Path, absolute: bool, out: &mut Vec<trash::TrashItem>) {
     let Ok(entries) = std::fs::read_dir(trash_dir.join("info")) else {
         return;
     };
@@ -214,7 +217,7 @@ fn read_trash(trash_dir: &Path, base: &Path, out: &mut Vec<trash::TrashItem>) {
         let Ok(text) = std::fs::read(&info) else {
             continue;
         };
-        if let Some(item) = parse_info(&text, info.into_os_string(), base) {
+        if let Some(item) = parse_info(&text, info.into_os_string(), base, absolute) {
             out.push(item);
         }
     }
@@ -222,7 +225,7 @@ fn read_trash(trash_dir: &Path, base: &Path, out: &mut Vec<trash::TrashItem>) {
 
 /// One `.trashinfo` file. The first `Path` and `DeletionDate` count; a file that is still being
 /// written lacks one of them and is left out.
-fn parse_info(text: &[u8], id: OsString, base: &Path) -> Option<trash::TrashItem> {
+fn parse_info(text: &[u8], id: OsString, base: &Path, absolute: bool) -> Option<trash::TrashItem> {
     let mut lines = text.split(|&b| b == b'\n');
     if lines.next()?.trim_ascii() != b"[Trash Info]" {
         return None;
@@ -241,6 +244,7 @@ fn parse_info(text: &[u8], id: OsString, base: &Path) -> Option<trash::TrashItem
     }
     let path = PathBuf::from(OsString::from_vec(path?));
     if path.as_os_str().as_bytes().contains(&0)
+        || (path.is_absolute() && !absolute)
         || (path.is_relative() && path.components().any(|c| c == Component::ParentDir))
     {
         return None;
@@ -337,12 +341,17 @@ mod tests {
             "[Trash Info]\nPath=../x\nDeletionDate=2026-01-02T03:04:05\n",
         )
         .unwrap();
+        std::fs::write(
+            info.join("abs.trashinfo"),
+            "[Trash Info]\nPath=/home/u/.config/autostart/x.desktop\nDeletionDate=2026-01-02T03:04:05\n",
+        )
+        .unwrap();
         std::fs::write(info.join("note.txt"), "[Trash Info]").unwrap();
 
         let dirs = volume_trashes(top.path(), 7);
         let mut items = Vec::new();
         for dir in &dirs {
-            read_trash(dir, top.path(), &mut items);
+            read_trash(dir, top.path(), false, &mut items);
         }
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(

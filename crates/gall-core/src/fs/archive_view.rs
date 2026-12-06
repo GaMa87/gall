@@ -4,6 +4,8 @@
 //! Copying, opening and previewing an entry extract just that entry (or folder) into
 //! a cache folder, whose real paths then go through the normal file operations.
 
+pub mod stream;
+
 use super::archive::{detect, local_name, safe_relative, ArchiveFormat};
 use super::entry::{extension_of, is_hidden_name, EntryKind, FileEntry};
 use crate::error::{CoreError, IoContext, Result};
@@ -31,13 +33,29 @@ pub struct Item {
 /// Formats that can be browsed (single-file .gz/.xz/… cannot: they hold one stream).
 pub fn browsable(format: ArchiveFormat) -> bool {
     use ArchiveFormat::*;
-    matches!(format, Zip | SevenZ | Tar | TarGz | TarXz | TarBz2 | TarZst)
+    matches!(
+        format,
+        Zip | SevenZ | Tar | TarGz | TarXz | TarBz2 | TarZst | Rar | Iso
+    )
 }
+
+/// How deep archives inside archives are followed (`a.zip/b.tar.gz/c.7z/…`).
+const MAX_NESTING: usize = 8;
 
 /// Splits a path that leads into an archive into (archive file, inner path). The inner
 /// path is empty for the archive itself. None for ordinary paths (an existing folder is
 /// never inside an archive, so ordinary listings pay one `is_dir` only).
+///
+/// An archive inside an archive (`a.zip/b.tar.gz/bin`) is followed: the inner archive
+/// is extracted into the cache once, and the pair names that copy and the path inside
+/// it. Listings still show the virtual path (see [`virtual_path`]).
 pub fn split(path: &Path) -> Option<(PathBuf, String)> {
+    let (archive, inner) = split_outer(path)?;
+    Some(descend(archive, inner, 0))
+}
+
+/// [`split`] without following archives inside archives: the real archive file on disk.
+pub fn split_outer(path: &Path) -> Option<(PathBuf, String)> {
     if path.is_dir() {
         return None;
     }
@@ -63,6 +81,54 @@ pub fn split(path: &Path) -> Option<(PathBuf, String)> {
         }
     }
     None
+}
+
+/// Follows an archive member that is itself an archive, extracting it into the cache.
+/// Anything that fails (a password, a damaged archive) leaves the pair as it is, so the
+/// caller meets the same error when it reads the outer archive.
+fn descend(archive: PathBuf, inner: String, depth: usize) -> (PathBuf, String) {
+    if inner.is_empty() || depth >= MAX_NESTING {
+        return (archive, inner);
+    }
+    let Ok(items) = index(&archive) else {
+        return (archive, inner);
+    };
+    let mut end = 0;
+    loop {
+        let next = inner[end..].find('/').map_or(inner.len(), |i| end + i);
+        let prefix = &inner[..next];
+        let is_archive_file = items
+            .binary_search_by(|it| it.name.as_str().cmp(prefix))
+            .ok()
+            .is_some_and(|at| !items[at].is_dir)
+            && detect(Path::new(prefix)).is_some_and(|(f, _)| browsable(f));
+        if is_archive_file {
+            let member = PathBuf::from(virtual_path(&archive, prefix));
+            let Ok(real) = materialize_member(&archive, prefix) else {
+                return (archive, inner);
+            };
+            aliases()
+                .lock()
+                .unwrap()
+                .insert(real.clone(), member.to_string_lossy().into_owned());
+            let rest = inner.get(next + 1..).unwrap_or("").to_string();
+            return descend(real, rest, depth + 1);
+        }
+        if next >= inner.len() {
+            return (archive, inner);
+        }
+        end = next + 1;
+    }
+}
+
+/// Archives extracted from other archives: the cached copy → its virtual path.
+fn aliases() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static A: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    A.get_or_init(Default::default)
+}
+
+fn alias_of(archive: &Path) -> Option<String> {
+    aliases().lock().unwrap().get(archive).cloned()
 }
 
 /// Is `path` an archive Gall can browse (by name)?
@@ -336,14 +402,17 @@ fn clean_checked(name: &str) -> Option<String> {
 }
 
 fn read_index(archive: &Path, format: ArchiveFormat) -> Result<Vec<Item>> {
-    let file = fs::File::open(archive).ctx("open", archive)?;
+    if format == ArchiveFormat::Rar {
+        return rar_index(archive);
+    }
+    let file = open_source(archive)?;
     let err = |what: &str, e: &dyn std::fmt::Display| CoreError::Other(format!("{what}: {e}"));
     let mut out = Vec::new();
     match format {
         ArchiveFormat::Zip => {
             // The list comes from the directory at the end of the file alone: asking for
             // an entry itself would seek to it and read its header, once per entry.
-            let z = zip::ZipArchive::new(SeekBuffered::new(file)).map_err(|e| err("zip", &e))?;
+            let z = zip::ZipArchive::new(file).map_err(|e| err("zip", &e))?;
             // Files packed together often carry the same date; converting one to local
             // time is the dearest step per entry.
             let mut last_time: Option<(zip::DateTime, Option<i64>)> = None;
@@ -387,6 +456,20 @@ fn read_index(archive: &Path, format: ArchiveFormat) -> Result<Vec<Item>> {
                 });
             }
         }
+        ArchiveFormat::Iso => {
+            let mut file = file;
+            for it in super::iso::entries(&mut file).map_err(|e| err("iso", &e))? {
+                let Some(name) = clean(&it.name) else {
+                    continue;
+                };
+                out.push(Item {
+                    name,
+                    is_dir: it.is_dir,
+                    size: it.size,
+                    modified: it.modified,
+                });
+            }
+        }
         _ => {
             let mut ar = tar::Archive::new(tar_stream(file, format)?);
             for e in ar.entries().map_err(|e| err("tar", &e))? {
@@ -419,8 +502,71 @@ fn zip_time(d: zip::DateTime) -> Option<i64> {
     Some(Local.from_local_datetime(&n).earliest()?.timestamp_millis())
 }
 
+fn rar_index(archive: &Path) -> Result<Vec<Item>> {
+    let reader = rar_open(archive)?;
+    let mut out = Vec::new();
+    for e in reader.entries() {
+        let Some(name) = clean(e.name()) else {
+            continue;
+        };
+        // RAR5 stores Unix time; older versions the local wall clock.
+        let secs = match e.version() {
+            rar_rs::ArchiveVersion::V50 | rar_rs::ArchiveVersion::V70 => e.mtime(),
+            _ => rar_rs::time::local_civil_to_epoch(e.mtime()),
+        };
+        out.push(Item {
+            name,
+            is_dir: e.is_dir(),
+            size: e.size(),
+            modified: (secs > 0).then_some(secs as i64 * 1000),
+        });
+    }
+    Ok(out)
+}
+
+/// Opens a RAR archive with the password typed for it, if any.
+pub(crate) fn rar_open(archive: &Path) -> Result<rar_rs::ArchiveReader> {
+    if super::remote::url_of(archive).is_some() {
+        return Err(CoreError::Other(
+            "RAR archives cannot be read from a web address; download it first".into(),
+        ));
+    }
+    let opts = match password_for(archive) {
+        Some(p) => rar_rs::OpenOptions::new().password(p),
+        None => rar_rs::OpenOptions::new(),
+    };
+    rar_rs::ArchiveReader::open_with(archive, opts).map_err(|e| rar_err(archive, e))
+}
+
+/// A RAR error, as "ask for the password" where that is the cause.
+pub(crate) fn rar_err(archive: &Path, e: rar_rs::RarError) -> CoreError {
+    use rar_rs::ErrorCode;
+    match e.code() {
+        ErrorCode::Encrypted | ErrorCode::WrongPassword => need_password(archive),
+        // A wrong password for file data (not headers) shows up as bad checksums.
+        ErrorCode::CrcMismatch | ErrorCode::HashMismatch if password_for(archive).is_some() => {
+            need_password(archive)
+        }
+        ErrorCode::Cancelled => CoreError::Cancelled,
+        _ => CoreError::Other(format!("rar: {e}")),
+    }
+}
+
+/// Something to read an archive from: a local file, or a web address (see `remote`).
+pub(crate) trait Source: Read + io::Seek + Send {}
+impl<T: Read + io::Seek + Send> Source for T {}
+
+/// Opens `archive` for reading, buffered: a local file, or a remote archive's stub.
+pub(crate) fn open_source(archive: &Path) -> Result<Box<dyn Source>> {
+    if let Some(remote) = super::remote::url_of(archive) {
+        return Ok(Box::new(super::remote::RangeReader::open(&remote)?));
+    }
+    let file = fs::File::open(archive).ctx("open", archive)?;
+    Ok(Box::new(SeekBuffered::new(file)))
+}
+
 /// The decompressed tar stream of a (compressed) tar archive.
-fn tar_stream(file: fs::File, format: ArchiveFormat) -> Result<Box<dyn Read>> {
+fn tar_stream(file: Box<dyn Source>, format: ArchiveFormat) -> Result<Box<dyn Read>> {
     let r = io::BufReader::new(file);
     Ok(match format {
         ArchiveFormat::Tar => Box::new(r),
@@ -440,7 +586,7 @@ fn tar_stream(file: fs::File, format: ArchiveFormat) -> Result<Box<dyn Read>> {
 /// The virtual path of an item: the archive path, then the inner path with the
 /// system's separator.
 pub fn virtual_path(archive: &Path, inner: &str) -> String {
-    let mut s = archive.to_string_lossy().into_owned();
+    let mut s = alias_of(archive).unwrap_or_else(|| archive.to_string_lossy().into_owned());
     if !inner.is_empty() {
         s.push(MAIN_SEPARATOR);
         s.push_str(&inner.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -503,6 +649,57 @@ pub fn stat(archive: &Path, inner: &str) -> Result<Option<FileEntry>> {
         .iter()
         .find(|i| i.name == inner)
         .map(|i| entry(archive, i)))
+}
+
+/// A real folder with the same tree as `path`: an archive (its whole content), or a
+/// folder inside one, extracted into the cache; an ordinary path unchanged. Folder
+/// comparison walks real folders, so archives are compared through this.
+pub fn materialize_tree(path: &Path) -> Result<PathBuf> {
+    let Some((archive, inner)) = split(path) else {
+        return Ok(path.to_path_buf());
+    };
+    if !inner.is_empty() {
+        return Ok(materialize(&[path.to_path_buf()])?.remove(0));
+    }
+    let items = index(&archive)?;
+    let tops: Vec<PathBuf> = items
+        .iter()
+        .filter(|i| !i.name.contains('/'))
+        .map(|i| PathBuf::from(virtual_path(&archive, &i.name)))
+        .collect();
+    let first = materialize(&tops)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| CoreError::Other(format!("{} is empty", path.display())))?;
+    // Top-level members lie directly in the cache's `entries` folder.
+    first
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| CoreError::Other("archive cache has no folder".into()))
+}
+
+/// The archive's own size: the stub's remote size for a web archive, else the file's.
+pub fn packed_size(archive: &Path) -> u64 {
+    super::remote::url_of(archive)
+        .map(|r| r.len)
+        .or_else(|| fs::metadata(archive).ok().map(|m| m.len()))
+        .unwrap_or(0)
+}
+
+/// Unpacks to over 1 GiB at more than 100 times its own size: what "zip bombs" do, and
+/// what real archives practically never do (even plain text compresses 5 to 10 times).
+pub fn looks_like_bomb(unpacked: u64, packed: u64) -> bool {
+    unpacked > 1 << 30 && unpacked / packed.max(1) > 100
+}
+
+/// What extracting `archive` would write: (files, bytes unpacked, archive size,
+/// suspicious). Lets the UI warn before extracting a likely zip bomb.
+pub fn summary(archive: &Path) -> Result<(usize, u64, u64, bool)> {
+    let items = index(archive)?;
+    let files = items.iter().filter(|i| !i.is_dir).count();
+    let unpacked: u64 = items.iter().map(|i| i.size).sum();
+    let packed = packed_size(archive);
+    Ok((files, unpacked, packed, looks_like_bomb(unpacked, packed)))
 }
 
 /// How many items a folder inside the archive holds, and their total size.
@@ -1057,7 +1254,7 @@ fn resolve_cache_paths(
 #[cfg(test)]
 fn cache_base() -> Result<PathBuf> {
     let temp = std::env::temp_dir();
-    Ok(resolve_cache_paths(dirs::cache_dir(), &temp, process_fallback_cache_base)?.base)
+    Ok(resolve_cache_paths(user_cache_dir(), &temp, process_fallback_cache_base)?.base)
 }
 
 fn is_cache_bucket_name(name: &std::ffi::OsStr) -> bool {
@@ -1425,43 +1622,75 @@ fn prune_once(paths: &CachePaths) {
     });
 }
 
+/// The user's cache folder; a private temporary one in tests, which must not write
+/// into the real cache.
+fn user_cache_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        static T: OnceLock<PathBuf> = OnceLock::new();
+        Some(
+            T.get_or_init(|| tempfile::tempdir().unwrap().keep())
+                .clone(),
+        )
+    }
+    #[cfg(not(test))]
+    dirs::cache_dir()
+}
+
 /// Real files for virtual paths: each entry (a folder with everything in it) is
 /// extracted into the cache once, and its cached path returned in the same order.
 /// Ordinary paths are returned unchanged, so callers can pass a mixed selection.
 pub fn materialize(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    let mut by_archive: HashMap<PathBuf, Vec<(usize, String)>> = HashMap::new();
+    let (paths, by_archive) = group_by_archive(paths);
+    if by_archive.is_empty() {
+        return Ok(paths);
+    }
+    let temp = std::env::temp_dir();
+    let cache = resolve_cache_paths(user_cache_dir(), &temp, process_fallback_cache_base)?;
+    prune_once(&cache);
+    materialize_grouped(&paths, by_archive, &cache.base)
+}
+
+type ByArchive = HashMap<PathBuf, Vec<(usize, String)>>;
+
+/// Extracts one member of a real archive (or cached copy) into the cache, without
+/// looking inside it: `split` would follow it when it is an archive itself.
+fn materialize_member(archive: &Path, inner: &str) -> Result<PathBuf> {
+    let placeholder = vec![archive.to_path_buf()];
+    let mut by_archive: ByArchive = HashMap::new();
+    by_archive.insert(archive.to_path_buf(), vec![(0, inner.to_string())]);
+    let temp = std::env::temp_dir();
+    let cache = resolve_cache_paths(user_cache_dir(), &temp, process_fallback_cache_base)?;
+    prune_once(&cache);
+    Ok(materialize_grouped(&placeholder, by_archive, &cache.base)?.remove(0))
+}
+
+/// The wanted members per archive. An archive taken from another archive stands for
+/// itself as its cached copy, which goes into the returned paths at once.
+fn group_by_archive(paths: &[PathBuf]) -> (Vec<PathBuf>, ByArchive) {
+    let mut out = paths.to_vec();
+    let mut by_archive: ByArchive = HashMap::new();
     for (i, p) in paths.iter().enumerate() {
         if let Some((ar, inner)) = split(p) {
             if inner.is_empty() {
+                if alias_of(&ar).is_some() {
+                    out[i] = ar; // the cached copy of an archive inside an archive
+                }
                 continue; // the archive file itself
             }
             by_archive.entry(ar).or_default().push((i, inner));
         }
     }
-    if by_archive.is_empty() {
-        return Ok(paths.to_vec());
-    }
-    let temp = std::env::temp_dir();
-    let cache = resolve_cache_paths(dirs::cache_dir(), &temp, process_fallback_cache_base)?;
-    prune_once(&cache);
-    materialize_grouped(paths, by_archive, &cache.base)
+    (out, by_archive)
 }
 
 #[cfg(test)]
 fn materialize_in(paths: &[PathBuf], base: &Path) -> Result<Vec<PathBuf>> {
-    let mut by_archive: HashMap<PathBuf, Vec<(usize, String)>> = HashMap::new();
-    for (i, p) in paths.iter().enumerate() {
-        if let Some((ar, inner)) = split(p) {
-            if inner.is_empty() {
-                continue;
-            }
-            by_archive.entry(ar).or_default().push((i, inner));
-        }
-    }
+    let (paths, by_archive) = group_by_archive(paths);
     if by_archive.is_empty() {
-        return Ok(paths.to_vec());
+        return Ok(paths);
     }
-    materialize_grouped(paths, by_archive, base)
+    materialize_grouped(&paths, by_archive, base)
 }
 
 fn materialize_grouped(
@@ -1595,7 +1824,11 @@ fn extract_entries(
         _ => false,
     };
     let (format, _) = detect(archive).ok_or_else(|| not_archive(archive))?;
-    let file = fs::File::open(archive).ctx("open", archive)?;
+    let file: Box<dyn Source> = if format == ArchiveFormat::Rar {
+        Box::new(io::Cursor::new(Vec::new())) // read by path below
+    } else {
+        open_source(archive)?
+    };
     let err = |what: &str, e: &dyn std::fmt::Display| CoreError::Other(format!("{what}: {e}"));
     enum WriteErr {
         Stream(CoreError),
@@ -1620,35 +1853,38 @@ fn extract_entries(
             }
         }
     }
+    let write_fill = |name: &str,
+                      is_dir: bool,
+                      fill: &mut dyn FnMut(&mut fs::File) -> io::Result<()>|
+     -> std::result::Result<(), WriteErr> {
+        let member_rel = &members[name];
+        let out = entries_dir.join(member_rel);
+        if is_dir {
+            return ensure_private_dir_chain(&entries_dir, member_rel).map_err(WriteErr::Cache);
+        }
+        if let Some(parent_rel) = member_rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+            ensure_private_dir_chain(&entries_dir, parent_rel).map_err(WriteErr::Cache)?;
+        }
+        if fs::symlink_metadata(&out).is_ok() {
+            validate_private_file(&out).map_err(WriteErr::Cache)?;
+        }
+        let (tmp, mut w) = create_private_staging_file(root).map_err(WriteErr::Cache)?;
+        let guard = StagingFile(Some(tmp.clone()));
+        fill(&mut w).ctx("write", &tmp).map_err(WriteErr::Stream)?;
+        drop(w);
+        fs::rename(&tmp, &out)
+            .ctx("move", &out)
+            .map_err(WriteErr::Cache)?;
+        guard.disarm();
+        Ok(())
+    };
     let write =
         |name: &str, is_dir: bool, data: &mut dyn Read| -> std::result::Result<(), WriteErr> {
-            let member_rel = &members[name];
-            let out = entries_dir.join(member_rel);
-            if is_dir {
-                return ensure_private_dir_chain(&entries_dir, member_rel).map_err(WriteErr::Cache);
-            }
-            if let Some(parent_rel) = member_rel.parent().filter(|p| !p.as_os_str().is_empty()) {
-                ensure_private_dir_chain(&entries_dir, parent_rel).map_err(WriteErr::Cache)?;
-            }
-            if fs::symlink_metadata(&out).is_ok() {
-                validate_private_file(&out).map_err(WriteErr::Cache)?;
-            }
-            let (tmp, mut w) = create_private_staging_file(root).map_err(WriteErr::Cache)?;
-            let guard = StagingFile(Some(tmp.clone()));
-            io::copy(data, &mut w)
-                .ctx("write", &tmp)
-                .map_err(WriteErr::Stream)?;
-            drop(w);
-            fs::rename(&tmp, &out)
-                .ctx("move", &out)
-                .map_err(WriteErr::Cache)?;
-            guard.disarm();
-            Ok(())
+            write_fill(name, is_dir, &mut |w| io::copy(data, w).map(|_| ()))
         };
     match format {
         ArchiveFormat::Zip => {
-            let mut z =
-                zip::ZipArchive::new(SeekBuffered::new(file)).map_err(|e| err("zip", &e))?;
+            let mut z = zip::ZipArchive::new(file).map_err(|e| err("zip", &e))?;
             for i in 0..z.len() {
                 // Names come from the directory: only wanted entries are read and decrypted.
                 let (name, skip) = {
@@ -1734,6 +1970,43 @@ fn extract_entries(
                             .map_err(WriteErr::into_core)?;
                     }
                 }
+            }
+        }
+        ArchiveFormat::Rar => {
+            let mut reader = rar_open(archive)?;
+            let wanted_ids: Vec<(rar_rs::EntryId, String, bool)> = reader
+                .entries()
+                .filter_map(|e| {
+                    let name = clean(e.name()).filter(|n| wanted_by(n, wanted))?;
+                    Some((e.id(), name, e.is_dir()))
+                })
+                .collect();
+            for (id, name, is_dir) in wanted_ids {
+                let mut failed: Option<rar_rs::RarError> = None;
+                let r = write_fill(&name, is_dir, &mut |w| {
+                    reader.copy_entry_to(id, w).map(|_| ()).map_err(|e| {
+                        let msg = e.to_string();
+                        failed = Some(e);
+                        io::Error::other(msg)
+                    })
+                });
+                if let Err(e) = r {
+                    return Err(match failed {
+                        Some(rar) => rar_err(archive, rar),
+                        None => e.into_core(),
+                    });
+                }
+            }
+        }
+        ArchiveFormat::Iso => {
+            let mut file = file;
+            let items = super::iso::entries(&mut file).map_err(|e| err("iso", &e))?;
+            for it in items {
+                let Some(name) = clean(&it.name).filter(|n| wanted_by(n, wanted)) else {
+                    continue;
+                };
+                let mut r = super::iso::ExtentReader::new(&mut file, &it.extents);
+                write(&name, it.is_dir, &mut r).map_err(WriteErr::into_core)?;
             }
         }
         _ => {
@@ -2599,5 +2872,216 @@ mod tests {
                 "do not delete"
             );
         }
+    }
+
+    // ───────────── RAR, ISO, nesting, web archives, streaming ─────────────
+
+    fn rar_with(dir: &Path, entries: &[(&str, &[u8])]) -> PathBuf {
+        let path = dir.join("members.rar");
+        let mut w = rar_rs::ArchiveWriter::create(&path).unwrap();
+        for (name, data) in entries {
+            w.add_bytes(name, data, rar_rs::EntryWriteOptions::new())
+                .unwrap();
+        }
+        w.finish().unwrap();
+        path
+    }
+
+    fn deflated_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut writer = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn names(archive: &Path, inner: &str) -> Vec<String> {
+        let mut v: Vec<String> = list(archive, inner)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn rar_archives_list_and_materialize() {
+        let t = tempfile::tempdir().unwrap();
+        let ar = rar_with(
+            t.path(),
+            &[("a.txt", b"alpha"), ("sub/b.txt", b"beta beta")],
+        );
+        assert!(split(&ar.join("sub")).is_some());
+        assert_eq!(names(&ar, ""), ["a.txt", "sub"]);
+        assert_eq!(names(&ar, "sub"), ["b.txt"]);
+        let got = materialize(&[ar.join("sub").join("b.txt")]).unwrap();
+        assert_eq!(fs::read(&got[0]).unwrap(), b"beta beta");
+    }
+
+    #[test]
+    fn iso_images_list_materialize_and_stream_in_place() {
+        let t = tempfile::tempdir().unwrap();
+        let iso = t.path().join("disc.iso");
+        fs::write(&iso, crate::fs::iso::tests::sample(true)).unwrap();
+        assert_eq!(names(&iso, ""), ["docs", "readme.txt"]);
+        assert_eq!(names(&iso, "docs"), ["notes.md"]);
+        let got = materialize(&[iso.join("docs").join("notes.md")]).unwrap();
+        assert_eq!(fs::read(&got[0]).unwrap(), b"# notes");
+        let s = stream::open(&iso.join("readme.txt")).unwrap();
+        assert!(matches!(s.kind_name(), "direct"));
+        let mut buf = [0u8; 3];
+        assert_eq!(s.read_exact_at(6, &mut buf).unwrap(), 3);
+        assert_eq!(&buf, b"iso");
+    }
+
+    #[test]
+    fn archives_inside_archives_open_like_folders() {
+        let t = tempfile::tempdir().unwrap();
+        let inner_zip = t.path().join("inner.zip");
+        deflated_zip(&inner_zip, &[("deep/x.txt", b"nested!")]);
+        let outer = t.path().join("outer.zip");
+        deflated_zip(
+            &outer,
+            &[
+                ("pkg/inner.zip", &fs::read(&inner_zip).unwrap()),
+                ("top.txt", b"t"),
+            ],
+        );
+        let nested = outer.join("pkg").join("inner.zip");
+        // The nested archive's top level, with virtual paths under the outer archive.
+        let (ar, inner) = split(&nested).unwrap();
+        assert_ne!(ar, nested);
+        assert_eq!(inner, "");
+        let top = list(&ar, "").unwrap();
+        assert_eq!(top.len(), 1);
+        assert_eq!(PathBuf::from(&top[0].path), nested.join("deep"));
+        let file = nested.join("deep").join("x.txt");
+        let (ar2, inner2) = split(&file).unwrap();
+        assert_eq!(inner2, "deep/x.txt");
+        assert_eq!(
+            stat(&ar2, &inner2).unwrap().unwrap().path,
+            file.to_string_lossy()
+        );
+        assert_eq!(
+            fs::read(&materialize(&[file]).unwrap()[0]).unwrap(),
+            b"nested!"
+        );
+        // The nested archive itself materializes to its cached copy (to copy it out).
+        let me = materialize(&[nested]).unwrap();
+        assert_eq!(fs::read(&me[0]).unwrap(), fs::read(&inner_zip).unwrap());
+        // The outer archive is what lies on disk.
+        assert_eq!(
+            split_outer(&outer.join("pkg/inner.zip/deep")).unwrap().0,
+            outer
+        );
+    }
+
+    #[test]
+    fn web_archives_are_browsed_through_range_requests() {
+        let m = crate::fs::remote::tests::memory();
+        let t = tempfile::tempdir().unwrap();
+        let local = t.path().join("big.zip");
+        // Many members, so the listing is a small part of the archive.
+        let blob: Vec<u8> = (0..300_000u32).flat_map(|i| i.to_le_bytes()).collect();
+        let mut entries: Vec<(String, Vec<u8>)> = (0..6)
+            .map(|i| (format!("part{i}.bin"), blob.clone()))
+            .collect();
+        entries.push(("hello.txt".into(), b"hi from the web".to_vec()));
+        let refs: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.as_slice()))
+            .collect();
+        zip_stored(&local, &refs);
+        let bytes = fs::read(&local).unwrap();
+        let url = "https://example.test/files/big.zip";
+        m.files.lock().unwrap().insert(url.into(), bytes.clone());
+        let root = crate::fs::remote::test_stub_root();
+        let stub = crate::fs::remote::write_stub(root, url, "big.zip", bytes.len() as u64).unwrap();
+        let before = m.requests.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(names(&stub, "").len(), 7);
+        let got = materialize(&[stub.join("hello.txt")]).unwrap();
+        assert_eq!(fs::read(&got[0]).unwrap(), b"hi from the web");
+        let used = m.requests.load(std::sync::atomic::Ordering::Relaxed) - before;
+        let blocks = bytes.len().div_ceil(256 * 1024);
+        assert!(used < blocks, "{used} requests for {blocks} blocks");
+        assert_eq!(packed_size(&stub), bytes.len() as u64);
+    }
+
+    fn zip_stored(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut writer = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn streams_read_stored_members_in_place_and_extract_the_rest() {
+        let t = tempfile::tempdir().unwrap();
+        let data: Vec<u8> = (0..2_000_000u32).map(|i| (i * 7 % 256) as u8).collect();
+        let stored = t.path().join("stored.zip");
+        zip_stored(&stored, &[("clip.mp4", &data)]);
+        let s = stream::open(&stored.join("clip.mp4")).unwrap();
+        assert_eq!(s.kind_name(), "direct");
+        let mut buf = vec![0u8; 1000];
+        s.read_exact_at(1_500_000, &mut buf).unwrap();
+        assert_eq!(buf, data[1_500_000..1_501_000]);
+
+        let deflated = t.path().join("deflated.zip");
+        deflated_zip(&deflated, &[("clip.mp4", &data)]);
+        let member = deflated.join("clip.mp4");
+        let s = stream::open(&member).unwrap();
+        assert_eq!(s.kind_name(), "growing");
+        let mut all = vec![0u8; data.len()];
+        assert_eq!(s.read_exact_at(0, &mut all).unwrap(), data.len());
+        assert_eq!(all, data);
+        drop(s);
+        // Once complete the member is in the cache, and the next open reads that file.
+        let mut reopened = None;
+        for _ in 0..200 {
+            let s = stream::open(&member).unwrap();
+            if s.kind_name() == "file" {
+                reopened = Some(s);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let s = reopened.expect("the streamed member is cached");
+        let (status, headers, body) = stream::answer_range(&s, Some("bytes=10-19"), 1 << 20);
+        assert_eq!(status, 206);
+        assert_eq!(body, data[10..20]);
+        assert!(headers
+            .iter()
+            .any(|(k, v)| *k == "Content-Range" && v == "bytes 10-19/2000000"));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| *k == "Content-Type" && v == "video/mp4"));
+    }
+
+    #[test]
+    fn whole_archives_materialize_as_one_tree() {
+        let t = tempfile::tempdir().unwrap();
+        let ar = t.path().join("tree.zip");
+        deflated_zip(&ar, &[("a.txt", b"a"), ("d/b.txt", b"b")]);
+        let root = materialize_tree(&ar).unwrap();
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"a");
+        assert_eq!(fs::read(root.join("d").join("b.txt")).unwrap(), b"b");
+        let sub = materialize_tree(&ar.join("d")).unwrap();
+        assert_eq!(fs::read(sub.join("b.txt")).unwrap(), b"b");
+        assert_eq!(materialize_tree(t.path()).unwrap(), t.path());
+    }
+
+    #[test]
+    fn zip_bombs_are_recognised() {
+        assert!(looks_like_bomb(10 << 30, 1 << 20));
+        assert!(!looks_like_bomb(10 << 30, 1 << 30));
+        assert!(!looks_like_bomb(100 << 20, 1 << 10)); // small, whatever the ratio
     }
 }

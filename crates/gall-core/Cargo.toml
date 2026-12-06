@@ -19,9 +19,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-rusqlite = { version = "0.41.1", features = ["bundled"] }
-notify = "8.2.1"
-notify-debouncer-full = "0.7.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+notify = "9.0.0"
+notify-debouncer-full = "0.8.0"
 trash = "5.2.9"
 walkdir = "2.5.0"
 unicode-normalization = "0.1"
@@ -39,7 +39,7 @@ imara-diff = "0.2"
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "yaml-load"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-calamine = "0.38.0"
+calamine = "0.39.0"
 csv = "1.4.0"
 tar = "0.4.46"
 flate2 = "1.1.10"
@@ -47,9 +47,14 @@ flate2 = "1.1.10"
 # commit objects for Git versions that cannot merge intermediate trees directly.
 sha1 = "0.11.0"
 sha2 = "0.11.1"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+socket2 = "0.6"
 tempfile = "3"
-lzma-rust2 = "0.25"
-sevenz-rust2 = { version = "0.25.0", default-features = false, features = ["aes256", "compress", "util", "deflate", "ppmd"] }
+lzma-rust2 = "0.26"
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["aes256", "compress", "util", "deflate", "ppmd"] }
+# Pure-Rust RAR reader (RAR 1.5 to 7), no native code; BSD-2-Clause and Apache-2.0.
+rar-rs = { version = "0.18.0", default-features = false }
 ruzstd = "0.9.1"
 bzip2-rs = "0.1.2"
 fontdb = "0.24.0"
@@ -82,4 +87,4 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 dunce = "1.0.5"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }

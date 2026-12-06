@@ -126,6 +126,7 @@ macos	nested submodule: working changes	0.32
 macos	operation journal	0.01
 macos	patch of a changed file	1.40
 macos	patch of one file of a commit	0.14
+macos	pull request draft	1.30
 macos	push one commit (local remote)	3.17
 macos	rebase 3 commits onto a branch	3.35
 macos	reflog as a list	0.06

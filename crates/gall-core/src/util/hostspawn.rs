@@ -49,6 +49,25 @@ pub fn wrap_argv(argv: Vec<String>, cwd: Option<&Path>, env: &[(&str, &str)]) ->
     wrap_argv_if(in_flatpak(), argv, cwd, env)
 }
 
+/// Removes what an AppImage sets for Gall's own use (`LD_LIBRARY_PATH` with its bundled libraries,
+/// `APPDIR`, GIO module paths) from the environment of a program of the host. Without it the program
+/// and the shell it starts load Gall's libraries instead of their own and fail with "no version
+/// information available" or "undefined symbol". Gall keeps the variables for its web view.
+/// A no-op outside an AppImage. Not for starting Gall itself (updates, the compare window).
+pub fn scrub_appimage_env(cmd: &mut std::process::Command) {
+    for var in crate::fs::gvfs::appimage_gio_env_removals(std::env::var_os("APPIMAGE").is_some()) {
+        cmd.env_remove(var);
+    }
+}
+
+/// `Command::new(program)` for a program of the host, with [`scrub_appimage_env`] applied. Use it
+/// for every external program Gall starts, so none inherits the AppImage's libraries.
+pub fn host_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    scrub_appimage_env(&mut cmd);
+    cmd
+}
+
 /// True when `program` can be started on the host. Only meaningful in the sandbox, where the
 /// program is not on this process's `PATH`; it asks the host's shell.
 pub fn host_has(program: &str) -> bool {

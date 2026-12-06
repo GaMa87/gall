@@ -95,7 +95,7 @@ the original is still against the manual only (`M:`), not against live observati
 | P-04 | PDF preview | I | ✅ | manual | pdf.js |
 | P-05 | Video/audio | I | ✅ | unit (Linux media server), manual | Depends on GStreamer codecs. On Linux media plays from a loopback HTTP server because WebKitGTK cannot play from the asset protocol |
 | P-06 | Preview window (Space) | I | ✅ | manual | External viewers ➖ |
-| P-07 | Archive listing | O | ✅ | unit | zip, 7z and tar (gz/xz/bz2/zst) open as read-only folders; encrypted zip/7z ask for the password (memory only) |
+| P-07 | Archive listing | O | 🟡 | unit | zip, 7z, RAR (rar-rs), ISO 9660 (Joliet/Rock Ridge) and tar (gz/xz/bz2/zst) open as read-only folders, also zip-based packages and documents (Browse contents), archives inside archives (unpacked to the cache) and archives on the web over HTTP range requests (not RAR); encrypted zip/7z/RAR ask for the password (memory only); media members stream by range (`gallar://`, Linux media server `_ar/`); compression ratio and zip-bomb warning. RAR, ISO, nesting, web and streaming are unit-tested; running-app checks pending |
 | P-08 | Email preview | O | ❌ | | |
 | P-11 | STL model preview | O | ✅ | unit (parser), manual | Binary and ASCII STL, own WebGL viewer: drag rotates, wheel zooms, double-click resets |
 | O-01 | Open | E | 🟡 | manual | Open-with chooser ✅ (Ctrl+Enter; remember per type, project, folder or file). Run-with-args ❌ |
@@ -115,7 +115,7 @@ the original is still against the manual only (`M:`), not against live observati
 | O-15 | Undo | I | ✅ | unit | Create, copy, move, rename, batch rename, folder merge, extract, trash |
 | O-16 | Task queue with progress | I | ✅ | unit | |
 | O-17 | Paste as links | O | ✅ | unit | Symlinks |
-| O-18 | Archives compress/extract | O | ✅ | unit | Compress to zip, tar.gz or 7z; extract zip, tar (gz/xz/bz2/zst), 7z and single gz/xz/bz2/zst files here, per archive or to the other browser; undoable |
+| O-18 | Archives compress/extract | O | ✅ | unit | Compress to zip, tar.gz or 7z; extract zip, tar (gz/xz/bz2/zst), 7z, RAR, ISO and single gz/xz/bz2/zst files here, per archive or to the other browser; asks before a likely zip bomb; undoable |
 | O-19 | URL video download | O | ❌ | | |
 | O-20 | Symlink | O | ✅ | unit | Hard links ❌ |
 | O-21 | Context menus | E | ✅ | manual | Own menu; desktop service menus ❌ |

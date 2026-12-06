@@ -65,13 +65,14 @@ def package_layout(platform, version):
         rpm = f"Gall-{version}-1.{arch}.rpm"
         update = f"{prefix}_linux_{arch}_update.tar.gz"
         report = f"{prefix}_linux_{arch}_webkitgtk.txt"
-        return {
+        files = {
             image: bundle / "appimage" / image,
             deb: bundle / "deb" / deb,
             rpm: bundle / "rpm" / rpm,
             update: dist / update,
             report: dist / report,
-        }, {
+        }
+        return files, {
             platform: image,
             f"{platform}-appimage": image,
             f"{platform}-deb": deb,
@@ -84,11 +85,13 @@ def package_layout(platform, version):
         msi = f"{prefix}_x64_en-US.msi"
         update = f"{prefix}_windows_x64_update.zip"
         portable = f"Gall-{version}-windows-x64-portable.zip"
+        source = f"{prefix}_quickshare-windows-source.tar.gz"
         return {
             nsis: bundle / "nsis" / nsis,
             msi: bundle / "msi" / msi,
             update: dist / update,
             portable: dist / portable,
+            source: dist / source,
         }, {
             platform: nsis,
             f"{platform}-nsis": nsis,
@@ -183,6 +186,8 @@ Run `uname -m` in a terminal: `x86_64` means the Intel/AMD column, `aarch64` the
 | Fedora, openSUSE (`.rpm`) | {link(find(linux_x86, ".rpm"))} | {link(find(linux_arm, ".rpm"))} |
 
 Prefer a package manager? See [Install](https://gama87.github.io/gall/#install).
+
+[Corresponding source for the bundled Quick Share service on every platform (GPL)]({base}/Gall_{version}_quickshare-windows-source.tar.gz)
 """
     section = changelog_section(version, changelog)
     if section:

@@ -888,7 +888,7 @@ pub fn linux_set_default_in(env: &LinuxEnv, data_dir: &Path) -> Result<DefaultFi
         let desktop_path = local_apps.join(&expected);
         write_file_atomic(&desktop_path, &linux_desktop_entry_content(exe))?;
         if env.refresh_desktop_db {
-            let _ = std::process::Command::new("update-desktop-database")
+            let _ = crate::util::hostspawn::host_command("update-desktop-database")
                 .arg(&local_apps)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -1422,6 +1422,22 @@ mod macos_impl {
         (!val.is_empty()).then_some(val)
     }
 
+    /// Best effort: points the LaunchServices `public.folder` role handler at `bundle_id`.
+    /// Recent macOS versions answer `paramErr` (-50) for folders whatever the handler, so a
+    /// failure is logged and never stops the `NSFileViewer` change, which is what opens folders.
+    fn set_folder_handler_best_effort(bundle_id: &str) {
+        let current = crate::util::openwith::macos_default_uti_handler("public.folder");
+        if current.is_some_and(|id| id.eq_ignore_ascii_case(bundle_id)) {
+            return;
+        }
+        let status = crate::util::openwith::macos_set_uti_handler("public.folder", bundle_id);
+        if status != 0 {
+            log::warn!(
+                "macOS kept its default folder handler; LaunchServices status {status} for {bundle_id}"
+            );
+        }
+    }
+
     fn display_name_for_bundle_id(bundle_id: &str) -> String {
         if bundle_id.eq_ignore_ascii_case(MACOS_FINDER_BUNDLE_ID) {
             return "Finder".to_string();
@@ -1522,27 +1538,14 @@ mod macos_impl {
                 stderr
             }));
         }
-        let ls_status =
-            crate::util::openwith::macos_set_uti_handler("public.folder", MACOS_BUNDLE_ID);
-        if ls_status != 0 {
-            return Err(CoreError::Other(format!(
-                "cannot set macOS default folder handler (LaunchServices status {ls_status})"
-            )));
-        }
+        set_folder_handler_best_effort(MACOS_BUNDLE_ID);
         Ok(status(data_dir))
     }
 
     pub fn restore_default(data_dir: &Path) -> Result<DefaultFileManagerStatus> {
         let mut backup = read_backup(data_dir);
         let macos_backup = backup.macos.take().unwrap_or_default();
-        let previous_folder_handler = macos_backup.previous_folder_handler();
-        let ls_status =
-            crate::util::openwith::macos_set_uti_handler("public.folder", previous_folder_handler);
-        if ls_status != 0 {
-            return Err(CoreError::Other(format!(
-                "cannot restore macOS default folder handler (LaunchServices status {ls_status})"
-            )));
-        }
+        set_folder_handler_best_effort(macos_backup.previous_folder_handler());
         let prev = macos_backup.previous_bundle_id.filter(|id| {
             !id.eq_ignore_ascii_case(MACOS_BUNDLE_ID)
                 && !id.eq_ignore_ascii_case(MACOS_FINDER_BUNDLE_ID)

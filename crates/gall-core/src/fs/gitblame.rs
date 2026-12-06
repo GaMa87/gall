@@ -238,9 +238,13 @@ pub fn blame(
     let total_lines = raw_lines.min(MAX_LINES) as u64;
     let listed = root.join(IGNORE_REVS).is_file();
     let run = |ignoring: bool, part: &mut dyn FnMut(BlamePart)| {
-        let mut args = ["blame", "--incremental", "--no-textconv"]
-            .map(String::from)
-            .to_vec();
+        // Blame of the file on disk compares it with HEAD, which runs the repository's clean
+        // filters; they are switched off here as for `git status` (see `gitstatus::status`).
+        let mut args: Vec<String> = super::gitfacts::filters(&root)
+            .iter()
+            .flat_map(|(key, _)| ["-c".to_owned(), format!("{key}=")])
+            .collect();
+        args.extend(["blame", "--incremental", "--no-textconv"].map(String::from));
         if !ignoring {
             args.push("--ignore-revs-file=".into());
         }
@@ -344,6 +348,36 @@ mod tests {
         })
         .unwrap();
         (lines, commits, end)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_of_the_repository_is_not_run_by_blame() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = repository();
+        let p = d.path();
+        let marker = p.join("filter-ran");
+        let program = p.join("filter.sh");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\n: > '{}'\ncat\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        commit(p, "f.txt", "a\nb\n", "one");
+        git(
+            p,
+            &["config", "filter.trap.clean", &program.to_string_lossy()],
+        )
+        .unwrap();
+        std::fs::write(p.join(".git/info/attributes"), "*.txt filter=trap\n").unwrap();
+        std::fs::write(p.join("f.txt"), "a\nb\nmine\n").unwrap();
+        let (lines, _, _) = collect(p, None, "f.txt");
+        assert_eq!(lines.len(), 3);
+        assert!(
+            !marker.exists(),
+            "blame ran a clean filter of the repository"
+        );
     }
 
     #[test]

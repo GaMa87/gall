@@ -1,6 +1,7 @@
 # Time limits of the app speed test (crates/gall-core/tests/app_speed.rs), as multiples
 # of the reference time (reading and stat-ing a folder of 40 000 files, measured before
-# each row; on all threads of the machine for a row that uses threads, else on one):
+# each row; on all threads of the machine for a row that uses threads, else on one;
+# copying 256 MiB through memory for a row bound by memory):
 # 150 % of the slowest recorded run. Written by
 # GALL_SPEED_RECORD=1; delete a line to record that row again from scratch.
 linux	Quick Open: file01234	0.218
@@ -10,7 +11,7 @@ linux	Quick Open: two words	0.590
 linux	build the file index (115 000 entries)	11.247
 linux	compare a tree of 60 000 files with a profile folder, many folders (hidden files not shown)	10.911
 linux	compare two 12 megapixel pictures	2.788
-linux	compare two binary files of 128 MiB byte by byte	0.713
+linux	compare two binary files of 128 MiB byte by byte	7.454
 linux	compare two folders of 5 000 files (content)	3.482
 linux	compare two folders of 5 000 files (content, read again)	2.344
 linux	compare two folders of 5 000 files (content, read again, several at once)	2.573
@@ -63,7 +64,7 @@ macos	compress a folder of 5 000 files to a tar.gz	2.355
 macos	compress a folder of 5 000 files to a zip	4.116
 macos	diff two files of 40 000 lines	1.954
 macos	diff two files of 40 000 lines by tokens (structural)	1.806
-macos	extract a zip of 5 000 files	23.935
+macos	extract a zip of 5 000 files	7.444
 macos	find names: *.md in 60 000 files	2.225
 macos	find names: file01234*	1.349
 macos	highlight 40 000 lines	27.704

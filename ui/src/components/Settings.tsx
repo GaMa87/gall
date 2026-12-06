@@ -8,7 +8,7 @@ import type { DefaultFileManagerStatus, FontFamily, OpenRule, Settings } from ".
 import { platformScopeNote, restoreActionLabel, unavailableExplanation } from "../core/defaultFileManager";
 import { ruleLabel } from "../core/openRules";
 import { AVAILABLE, languageName, tt } from "../i18n";
-import { ACTION_LABELS, DEFAULT_KEYMAP, KEYBOARD_PROFILES, buildKeymap, defaultKeymap, keyboardProfile, normalizeChord, type Action, type KeyboardProfile } from "../core/keymap";
+import { ACTION_LABELS, DEFAULT_KEYMAP, KEYBOARD_PROFILES, buildKeymap, defaultKeymap, keyboardProfile, normalizeChord, platformLabel, type Action, type KeyboardProfile } from "../core/keymap";
 import * as A from "../state/actions";
 import { getState, useStore } from "../state/store";
 import { CUSTOM_SCOPE, GIT_RESERVED, GIT_SCOPE_LABELS, builtinKeys, gitCommandList, gitKeyName, parseGitKey } from "../core/gitCommands";
@@ -513,13 +513,14 @@ function gitGroups(shortcuts: Record<string, string>, q: string) {
 /** One action's chords: edited as text and saved on Enter or blur (not on every key, so
  *  clearing the field to type a new chord does not snap back to the default). */
 function ChordRow({ id, label, defaults, s, clash }: { id: string; label: string; defaults: string; s: Settings; clash?: string }) {
-  const saved = s.shortcuts[id] ?? defaults;
+  // Shown as the platform writes chords (Cmd and Option on macOS); both spellings are read back.
+  const saved = platformLabel(s.shortcuts[id] ?? defaults);
   const [text, setText] = useState(saved);
   useEffect(() => setText(saved), [saved]);
   const commit = (t = text) => {
     const sc = { ...getState().settings!.shortcuts };
     const v = t.trim();
-    if (v === "" || v === defaults) delete sc[id];
+    if (v === "" || v === defaults || v === platformLabel(defaults)) delete sc[id];
     else sc[id] = v;
     if (JSON.stringify(sc) !== JSON.stringify(getState().settings!.shortcuts)) A.updateSettings({ shortcuts: sc });
     else setText(saved);

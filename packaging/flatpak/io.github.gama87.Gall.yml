@@ -33,6 +33,11 @@ finish-args:
   - --talk-name=org.gtk.vfs.*
   - --talk-name=org.kde.KIOFuse
   - --talk-name=org.freedesktop.UDisks2
+  # The embedded Quick Share service (scripts/build-quickshare.sh, GALL_QUICKSHARE_BIN) finds
+  # phones over the network and over Bluetooth through BlueZ, and joins a phone's hotspot
+  # through NetworkManager.
+  - --system-talk-name=org.bluez
+  - --system-talk-name=org.freedesktop.NetworkManager
   # "Open with", "Terminal here", editors and Git run on the host: the app starts them with
   # `flatpak-spawn --host` when /.flatpak-info exists (crates/gall-core/src/util/hostspawn.rs).
   - --talk-name=org.freedesktop.Flatpak
@@ -69,11 +74,11 @@ modules:
       - install -Dm644 THIRD-PARTY-NOTICES.md /app/share/licenses/io.github.gama87.Gall/THIRD-PARTY-NOTICES.md
 
     sources:
-      # The tagged release (commit of v0.3.1); point it at the release being submitted.
+      # The tagged release (commit of v0.3.3); point it at the release being submitted.
       - type: git
         url: https://github.com/GaMa87/gall.git
-        tag: v0.3.1
-        commit: f216ba0c2ca523b8008728adcb4655417dad4560
+        tag: v0.3.3
+        commit: 5ace4a17a67eda8feec6dc1e41527c30a0c538da
       # Generated, not committed (see packaging/README.md, "Flathub"):
       - cargo-sources.json
       - node-sources.json

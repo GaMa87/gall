@@ -303,3 +303,21 @@ describe("leader group for custom actions (actions.d)", () => {
     expect([...ACTION_KEYS].every((k) => k.length === 1)).toBe(true);
   });
 });
+
+import { platformText } from "./keymap";
+import { showLeader } from "./vim";
+
+describe("the Ctrl-tap leader on macOS", () => {
+  it("is written as Control, the key App.tsx listens for, not as Cmd", () => {
+    expect(showLeader("Ctrl Ctrl", true)).toBe("Control Control");
+    expect(showLeader("Ctrl", true)).toBe("Control");
+    expect(showLeader("Ctrl Ctrl", false)).toBe("Ctrl Ctrl");
+    expect(showLeader("Space", true)).toBe("␣");
+    expect(showLeader(";", true)).toBe(";");
+  });
+  it("names Control in texts about the tap and Cmd in chords", () => {
+    expect(platformText("Ctrl twice (default)", "Ctrl dvakrat (privzeto)", true)).toBe("Control dvakrat (privzeto)");
+    expect(platformText("Ctrl twice (default)", "Ctrl twice (default)", false)).toBe("Ctrl twice (default)");
+    expect(platformText("Hold Ctrl: {label}", "Hold Ctrl: Edit with…", true)).toBe("Hold Cmd: Edit with…");
+  });
+});

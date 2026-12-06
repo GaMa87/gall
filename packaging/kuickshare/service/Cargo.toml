@@ -1,0 +1,39 @@
+[package]
+name = "gall-quickshare"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Quick Share service for Gall on Windows, macOS and Linux, built on KuickShare's rqs_lib"
+publish = false
+
+[[bin]]
+name = "gall-quickshare"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+rqs_lib = { path = "../third_party/rqs_lib", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "sync", "time", "io-util", "io-std", "signal"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Linux finds phones over Bluetooth through BlueZ and joins a phone's hotspot through
+# NetworkManager (KuickShare's src/core/link.rs), both part of desktop systems.
+[target.'cfg(target_os = "linux")'.dependencies]
+rqs_lib = { path = "../third_party/rqs_lib", default-features = false, features = ["experimental"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+rand = "0.10"
+tracing = "0.1"
+zbus = { version = "6.6", default-features = false, features = ["tokio", "proxy"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_WiFi"] }
+
+[profile.release]
+lto = true
+opt-level = 3
+codegen-units = 1
+
+# The service is built from KuickShare's sources; it is not a member of any other workspace.
+[workspace]

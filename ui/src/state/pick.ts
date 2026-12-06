@@ -21,6 +21,7 @@ export function pickOpenEntries(b: number, entries: FileEntry[]): boolean {
     A.navigate(b, dirs[0].path);
     return true;
   }
+  if ("complete" in pick && pick.mode !== "open") return true;
   if (pick.mode === "save") {
     // Enter on a file in a save dialog takes its name, to replace it.
     const f = entries.find((e) => !e.isDir);

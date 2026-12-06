@@ -5,7 +5,7 @@ use notify::{
     event::{AccessKind, AccessMode},
     Event, EventKind, RecursiveMode,
 };
-use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult, Debouncer, NoCache};
+use notify_debouncer_full::{new_debouncer_opt, Config, DebounceEventResult, Debouncer, NoCache};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -113,11 +113,11 @@ impl FolderWatcher {
             }
         };
         let mut debouncer = new_debouncer_opt::<_, notify::RecommendedWatcher, NoCache>(
-            self.debounce,
-            None,
+            Config::default()
+                .with_timeout(self.debounce)
+                .with_notify_config(notify::Config::default()),
             handler,
             NoCache::new(),
-            notify::Config::default(),
         )?;
         debouncer.watch(dir, RecursiveMode::NonRecursive)?;
         Ok(debouncer)

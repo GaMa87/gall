@@ -61,6 +61,14 @@ fi
 install -Dpm644 %{SOURCE1} %{buildroot}%{_licensedir}/%{name}/LICENSE
 
 : > packaged.files
+# Tauri resources in the RPM builds include the Quick Share service's notices.
+for share_dir in %{_prefix}/lib/gall %{_prefix}/lib/Gall; do
+  for notices in quickshare-licenses.txt kuickshare-licenses.txt; do
+    if [ -f "%{buildroot}$share_dir/$notices" ]; then
+      printf '%%dir %s\n%%license %s/%s\n' "$share_dir" "$share_dir" "$notices" >> packaged.files
+    fi
+  done
+done
 if [ -f "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/gall.svg" ]; then
   echo '%{_datadir}/icons/hicolor/scalable/apps/gall.svg' >> packaged.files
 fi

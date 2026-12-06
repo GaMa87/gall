@@ -787,7 +787,7 @@ impl Limits {
 
     fn save(&self) {
         let mut text = String::from(
-            "# Time limits of the app speed test (crates/gall-core/tests/app_speed.rs), as multiples\n# of the reference time (reading and stat-ing a folder of 40 000 files, measured before\n# each row; on all threads of the machine for a row that uses threads, else on one):\n# 150 % of the slowest recorded run. Written by\n# GALL_SPEED_RECORD=1; delete a line to record that row again from scratch.\n",
+            "# Time limits of the app speed test (crates/gall-core/tests/app_speed.rs), as multiples\n# of the reference time (reading and stat-ing a folder of 40 000 files, measured before\n# each row; on all threads of the machine for a row that uses threads, else on one;\n# copying 256 MiB through memory for a row bound by memory):\n# 150 % of the slowest recorded run. Written by\n# GALL_SPEED_RECORD=1; delete a line to record that row again from scratch.\n",
         );
         for ((platform, row), factor) in &self.values {
             writeln!(text, "{platform}\t{row}\t{factor:.3}").unwrap();
@@ -827,6 +827,31 @@ fn reference(dir: &Path, threaded: bool) -> f64 {
         start.elapsed().as_secs_f64() * 1000.0
     };
     pass().min(pass())
+}
+
+/// The reference of a row that is bound by memory, not by system calls: the faster of two
+/// passes that copy 256 MiB from one buffer to another (the byte-by-byte comparison reads
+/// two files of 128 MiB). Another user of the memory slows such a row and this reference
+/// alike, where the folder reference, mostly system calls, would hardly move and so fail
+/// the row alone.
+fn memory_reference() -> f64 {
+    const SIZE: usize = 256 << 20;
+    let from = vec![1u8; SIZE];
+    let mut to = vec![0u8; SIZE];
+    let mut pass = || {
+        let start = Instant::now();
+        to.copy_from_slice(&from);
+        assert_eq!(std::hint::black_box(&to)[SIZE - 1], 1);
+        start.elapsed().as_secs_f64() * 1000.0
+    };
+    let first = pass();
+    first.min(pass())
+}
+
+/// Rows measured against [`memory_reference`]. Keep in step with the code: a row moves here
+/// when its time is mostly copying through memory.
+fn memory_bound(row: &str) -> bool {
+    row.ends_with("byte by byte")
 }
 
 /// Rows whose work is shared between threads; the others (diff, folder compare) run on
@@ -871,7 +896,11 @@ fn the_app_stays_fast_outside_git() {
         if !only.is_empty() && !only.split(',').any(|part| name.contains(part)) {
             continue;
         }
-        let reference = reference(&fixture.big, threaded(name));
+        let reference = if memory_bound(name) {
+            memory_reference()
+        } else {
+            reference(&fixture.big, threaded(name))
+        };
         let time = |run: &dyn Fn() -> bool| -> (Duration, bool) {
             let start = Instant::now();
             let ok = run();
