@@ -6,7 +6,7 @@ import type { JournalView } from "../core/gitJournal";
 import { reflogRows, searchReflog, type ReflogEntry, type ReflogRow } from "../core/gitReflog";
 import { useGitKeys } from "../state/gitKeys";
 import * as A from "../state/actions";
-import { tt } from "../i18n";
+import { formatLocale, tt } from "../i18n";
 import "./GitJournal.css";
 import "./GitReflog.css";
 
@@ -76,7 +76,7 @@ export function GitReflog({ path, revision, busy, onShow, onRestore, onTimeline,
     <div className="gj-list gr-list" role="listbox" aria-label={tt("Reflog entries, newest first")} onScroll={(e) => { const el = e.currentTarget; if (el.scrollTop + el.clientHeight > el.scrollHeight - 200 && count < found.length) setCount((n) => n + PAGE); }}>
       {found.slice(0, count).map((item, i) => <div key={item.key} role="option" aria-selected={i === index} className={`gr-row ${i === index ? "on" : ""} ${item.gall ? "gall" : ""}`} onClick={() => { setAt(i); root.current?.focus(); }} onDoubleClick={() => onShow(item.id)} onContextMenu={(e) => { e.preventDefault(); setAt(i); restore(item, e); }} title={`${item.gall ? tt("State before this operation of Gall") : item.key}\n${item.id}\n${item.message}`}>
         <div><code>{item.id.slice(0, 8)}</code><b>{item.gall ? tt(item.action) : item.action}</b><span>{item.message}</span></div>
-        <small>{item.gall ? tt("Gall") : item.key} · <time title={new Date(item.time * 1000).toLocaleString()}>{age(item.time * 1000, now).label}</time></small>
+        <small>{item.gall ? tt("Gall") : item.key} · <time title={new Date(item.time * 1000).toLocaleString(formatLocale())}>{age(item.time * 1000, now).label}</time></small>
       </div>)}
       {entries && !found.length && <p className="gj-empty">{query ? tt("No entry matches.") : tt("The reflog is empty.")}</p>}
       {!entries && !error && <p className="gj-empty" role="status">{tt("Loading reflog…")}</p>}

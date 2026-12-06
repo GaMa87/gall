@@ -3,7 +3,7 @@
 import { appendActionsToMenu } from "../core/actionsMenu";
 import { eventAnchor, textAnchor, type Anchor } from "../core/anchor";
 import { maxOf } from "../core/maxOf";
-import { archiveBaseName, archiveInfo, archiveOf, CREATE_FORMATS, isBrowsableArchive } from "../core/archive";
+import { archiveBaseName, archiveInfo, archiveOf, CREATE_FORMATS, isBrowsableArchive, opensAsFolder } from "../core/archive";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, fileSrc } from "../api/ipc";
 import type { FileEntry, GitState, GroupMode, GroupOrder, SortKey } from "../api/types";
@@ -19,11 +19,14 @@ import type { SortSpec } from "../core/sort";
 import { byType, foldersFirst, groupAt, groupEntries, GROUP_MODES, GROUP_ORDERS, headTop, layoutOf, moveCursor, openGroups, placeOf, toggleFolders, windowOf, type Cursor, type Group } from "../core/sortGroup";
 import * as A from "../state/actions";
 import { controller, registerController } from "../state/controllers";
+import { canStageOffer, stageOffer } from "../state/dropPortal";
 import { draggedPaths, draggedSingle, dropInto, hintNoop, isFileDrag, onDragOverCompare, onDragOverTarget, startDrag } from "../state/dnd";
 import { bumpNonce, useDirList, useGitStatus, useGitUntrusted, useNonce, usePrefs, useSearchHidden, useSize, useTags } from "../state/hooks";
 import { arrangement, getState, setState, useStore, type MenuItem } from "../state/store";
 import { useKeyLabels } from "../state/keyLabels";
+import { prefetchPreviews } from "./Preview";
 import { isPatchFile } from "../core/patchImport";
+import { displayName, isAppBundle } from "../core/appBundle";
 import { matchesFilter } from "../core/pick";
 import { t, tt } from "../i18n";
 import { alignedRowHeight, snapCss } from "../core/pixelGrid";
@@ -261,6 +264,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     ? Object.entries(folderSizes).filter(([, f]) => f.done && !f.virtualFs).map(([p, f]) => `${p}:${f.bytes}`).join("|")
     : "";
   // A picker window's file-type filter hides the files it does not list (folders stay: they lead to files).
+  const localPick = useStore((s) => s.pick && "complete" in s.pick ? s.pick : null);
   const pickFilter = useStore((s) => (s.pick && s.pick.mode !== "dir" ? s.pick.filters[s.pickFilter] : undefined));
   const { entries: sorted, groups } = useMemo(() => {
     const listed = pickFilter?.patterns.length ? dir.entries.filter((e) => e.isDir || matchesFilter(e.name, pickFilter)) : dir.entries;
@@ -466,11 +470,16 @@ export function FolderPane({ b, path, active, compact }: Props) {
   }, [isThumbs, firstShown, lastShown, visible]);
 
   // ───────── selection helpers ─────────
+  const explicitSelection = useCallback(() => visible.filter((e) => sel.has(e.path)), [sel, visible]);
   const selection = useCallback((): FileEntry[] => {
-    if (sel.size) return visible.filter((e) => sel.has(e.path));
+    if (sel.size) return explicitSelection();
     const f = focus ? visible[indexOf.get(focus) ?? -1] : undefined;
     return f ? [f] : [];
-  }, [sel, focus, visible, indexOf]);
+  }, [sel.size, explicitSelection, focus, visible, indexOf]);
+
+  useLayoutEffect(() => {
+    if (localPick?.mode === "open" && active) setState({ localPickSelection: explicitSelection() });
+  }, [localPick, active, explicitSelection]);
 
   const focusedEntry = focus ? visible[indexOf.get(focus) ?? -1] ?? null : null;
 
@@ -499,6 +508,15 @@ export function FolderPane({ b, path, active, compact }: Props) {
       return { focused };
     });
   }, [focusedEntry, b]);
+
+  // Read the previews next to the focus once it settles, so the arrows land on a ready preview.
+  useEffect(() => {
+    if (!focusedEntry) return;
+    const i = indexOf.get(focusedEntry.path);
+    if (i == null) return;
+    const t = setTimeout(() => prefetchPreviews([visible[i + 1], visible[i - 1], visible[i + 2], visible[i - 2]]), 120);
+    return () => clearTimeout(t);
+  }, [focusedEntry, visible, indexOf]);
 
   const focusHead = (id: string) => {
     setFocus(null);
@@ -581,7 +599,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     setSel(new Set([p]));
     setFocus(p);
     setAnchor(p);
-    if (settings.singleClickOpen) A.openEntries(b, [entry]);
+    if (settings.singleClickOpen && !localPick) A.openEntries(b, [entry]);
   };
 
   // ───────── prefs changes ─────────
@@ -829,7 +847,6 @@ export function FolderPane({ b, path, active, compact }: Props) {
   };
 
   // Register controller for global shortcuts.
-  const explicitSelection = () => visible.filter((e) => sel.has(e.path));
   const ctl = useRef({ handle, selection, explicitSelection, visible, focusedEntry, path, visual, reveal });
   ctl.current = { handle, selection, explicitSelection, visible, focusedEntry, path, visual, reveal };
   useEffect(() => {
@@ -1042,14 +1059,20 @@ export function FolderPane({ b, path, active, compact }: Props) {
     const openWithEntries = entries?.filter((e) => !e.isDir) ?? [];
     let openWithItem: MenuItem | null = null;
     if (entries?.length) {
+      const srcs = entries.map((e) => e.path);
       const one = entries.length === 1 ? entries[0] : null;
       const dirs = entries.filter((e) => e.isDir);
       const files = openWithEntries;
       const platform = getState().info?.platform;
       const isMacApp = platform === "macos" && !!one?.isDir && one.name.toLowerCase().endsWith(".app");
       const isWinElevatable = platform === "windows" && !!one && !one.isDir && ["exe", "msi", "bat", "cmd", "ps1", "msc", "lnk", "vbs", "wsf"].includes(one.ext.toLowerCase());
-      const isArchive = !!one && !one.isDir && isBrowsableArchive(one.name);
+      const isArchive = !!one && !one.isDir && opensAsFolder(one.name);
+      // A document, e-book or comic is a zip or RAR inside: Enter opens its program, this goes in.
+      const isBrowsableDocument = !!one && !one.isDir && isBrowsableArchive(one.name) && !isArchive;
       items.push({ label: t("menu.open"), shortcut: "Enter", run: () => A.openEntries(b, entries) });
+      if (canStageOffer(srcs)) {
+        items.push({ label: tt("Send to a nearby device"), icon: "swap", run: () => stageOffer(entries) });
+      }
       if (isMacApp && one) {
         items.push({ label: tt("Show package contents"), icon: "open", run: () => A.navigate(b, one.path) });
       }
@@ -1058,6 +1081,9 @@ export function FolderPane({ b, path, active, compact }: Props) {
       }
       if (isArchive && one) {
         items.push({ label: tt("Open in default app"), icon: "open", run: () => api.openPath(one.path).catch(A.fail) });
+      }
+      if (isBrowsableDocument && one) {
+        items.push({ label: tt("Browse contents"), icon: "folder", run: () => A.navigate(b, one.path) });
       }
       if (files.length) {
         const filePaths = files.map((f) => f.path);
@@ -1076,6 +1102,8 @@ export function FolderPane({ b, path, active, compact }: Props) {
       }
       if (one?.isDir) items.push({ label: t("menu.openInEditor"), icon: "rename", shortcut: "F4", run: () => A.editFiles([one]), ctrl: { label: t("menu.openWith"), run: () => A.editWith([one]) } });
       if (one?.isDir) items.push({ label: t("menu.terminalHere"), icon: "terminal", shortcut: "F10", run: () => api.openTerminal(one.path).catch(A.fail), ctrl: { label: tt("Terminal here with…"), run: () => A.terminalWith(one.path) } });
+      // macOS: Open launches an application bundle; this goes inside it, like Finder.
+      if (one && isAppBundle(one, platform)) items.push({ label: tt("Show package contents"), icon: "folder", run: () => void A.navigate(b, one.path) });
       if (dirs.length) {
         items.push({ label: t("menu.openNewTab"), run: () => dirs.forEach((d) => A.sessionCmd({ op: "newTab", b, path: d.path, activate: false })) });
         items.push({ label: tt("Open in new window"), run: () => api.newWindow({ paths: dirs.map((d) => d.path) }).catch(A.fail) });
@@ -1084,6 +1112,8 @@ export function FolderPane({ b, path, active, compact }: Props) {
       }
       if (files.length > 2)
         items.push({ label: tt("Compare {length} files (similarity)", { length: files.length }), icon: "compare", shortcut: "Ctrl+Shift+D", run: () => A.openOverlay({ type: "matrix", paths: files.slice(0, 30).map((f) => f.path) }) });
+      if (files.length === 2 && entries.length === 2 && files.every((f) => isBrowsableArchive(f.name)))
+        items.push({ label: tt("Compare contents {name} ↔ {name2}", { name: files[0].name, name2: files[1].name }), icon: "compare", run: () => A.compareFolders(files[0].path, files[1].path) });
       if (files.length === 2 && entries.length === 2)
         items.push({ label: tt("Compare {name} ↔ {name2}", { name: files[0].name, name2: files[1].name }), icon: "compare", shortcut: "Ctrl+Shift+D", run: () => A.compare({ kind: "file", path: files[0].path }, { kind: "file", path: files[1].path }) });
       if (one && !one.isDir) items.push(A.compareMenu(b, one, !!gitRoot));
@@ -1144,7 +1174,6 @@ export function FolderPane({ b, path, active, compact }: Props) {
         if (others != null) items.push(extractItem(tt("Extract to other browser"), "smart", () => A.activePath(A.otherTarget(b) ?? others), undefined, "extractToOther"));
       }
       const base = archiveBaseName(entries, basename(path));
-      const srcs = entries.map((e) => e.path);
       items.push({
         label: t("menu.compress"),
         icon: "archive",
@@ -1170,6 +1199,9 @@ export function FolderPane({ b, path, active, compact }: Props) {
     } else {
       items.push({ label: t("menu.paste"), icon: "paste", shortcut: "Ctrl+V", run: () => A.paste(b) });
       items.push({ label: t("menu.pasteAsLinks"), shortcut: "Ctrl+Shift+V", disabled: !clipboard.paths.length, run: () => A.pasteAsLinks(b) });
+      if (!archiveOf(path) && canStageOffer([path])) {
+        items.push({ label: tt("Send this folder to a nearby device"), icon: "swap", run: () => stageOffer([{ path, name: basename(path), isDir: true, ext: "" }]) });
+      }
       items.push({ separator: true });
       items.push({ label: t("menu.newFolder"), icon: "newFolder", shortcut: "Ctrl+Shift+N", run: () => A.newFolder(b) });
       items.push({ label: t("menu.newFileTemplate"), icon: "newFile", shortcut: "Ctrl+N", run: () => A.openOverlay({ type: "templates", dir: path, b }) });
@@ -1351,7 +1383,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
         }
       },
       onClick: (e: React.MouseEvent) => clickRow(e, entry),
-      onDoubleClick: () => !settings.singleClickOpen && A.openEntries(b, [entry]),
+      onDoubleClick: () => (localPick || !settings.singleClickOpen) && A.openEntries(b, [entry]),
       onContextMenu: (e: React.MouseEvent) => onRowContext(e, entry),
       onDragStart: (e: React.DragEvent) => {
         const paths = sel.has(entry.path) ? [...sel] : [entry.path];
@@ -1359,7 +1391,8 @@ export function FolderPane({ b, path, active, compact }: Props) {
           setSel(new Set([entry.path]));
           setFocus(entry.path);
         }
-        startDrag(e, paths);
+        const entries = paths.map((source) => visible[indexOf.get(source) ?? -1]).filter((item) => item !== undefined);
+        startDrag(e, paths, entries);
       },
       onDragOver: (e: React.DragEvent) => {
         if (!entry.isDir) {
@@ -1388,6 +1421,8 @@ export function FolderPane({ b, path, active, compact }: Props) {
       },
     };
 
+    // macOS: an application shows without `.app`, like Finder (the tooltip has the full name).
+    const shown = displayName(entry, getState().info?.platform);
     if (isGrid) {
       const thumb = IMG.has(entry.ext) && !settings.noThumbnailExts.includes(entry.ext) && !entry.cloudOnly;
       return (
@@ -1395,12 +1430,12 @@ export function FolderPane({ b, path, active, compact }: Props) {
           <div className="gthumb">
             {thumb ? <img src={fileSrc(entry.path)} loading="lazy" decoding="async" draggable={false} /> : <FileIcon entry={entry} size={Math.round((gridSize - GRID_PAD) * 0.7)} />}
           </div>
-          <div className="gname">{tag ? <span className="tagdot" style={{ background: TAG_COLORS[tag], display: "inline-block", marginRight: 4 }} /> : null}{entry.name}</div>
+          <div className="gname">{tag ? <span className="tagdot" style={{ background: TAG_COLORS[tag], display: "inline-block", marginRight: 4 }} /> : null}{shown}</div>
         </div>
       );
     }
 
-    const [stem, extPart] = entry.isDir ? [entry.name, ""] : splitExt(entry.name);
+    const [stem, extPart] = entry.isDir ? [shown, ""] : splitExt(entry.name);
     const isNote = entry.ext === "2do" || entry.ext === "2dx";
     const hiddenDates = view !== "powershell" && view !== "names" && !longNames && oneDateColumn
       ? [
@@ -1409,7 +1444,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       ].filter(Boolean)
       : [];
     const nameCell = (
-      <div className="name" title={hiddenDates.length ? [entry.name, ...hiddenDates].join("\n") : undefined}>
+      <div className="name" title={hiddenDates.length ? [entry.name, ...hiddenDates].join("\n") : shown !== entry.name ? entry.name : undefined}>
         {isNote ? (
           <input type="checkbox" className="note-check" checked={entry.ext === "2dx"} onClick={(e) => e.stopPropagation()}
             onChange={() => api.toggleNote(entry.path).catch(A.fail)} />

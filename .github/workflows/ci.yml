@@ -77,12 +77,19 @@ jobs:
 
   core:
     if: github.repository == 'GaMa87/gall' && inputs.benchmarks != true
-    name: Core tests – Windows
+    name: Desktop build and core tests – Windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --prefix ui && npm --prefix ui run build
+      - run: cargo check -p gall --locked
       - run: cargo test -p gall-core --locked --no-fail-fast
 
   macos:

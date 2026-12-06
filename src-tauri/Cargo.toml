@@ -34,13 +34,20 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 dirs = "7.0.0"
 crossbeam-channel = "0.5.17"
 tauri-plugin-updater = "2"
+# Range requests for archives on the web (the same reqwest and rustls the updater uses).
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 ctrlc = { version = "3", features = ["termination"] }
+ring = "0.17"
+if-addrs = "0.15"
+mdns-sd = { version = "0.21", default-features = false, features = ["logging"] }
 tempfile = "3"
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gdk = "0.18"
 gtk = "0.18"
+libc = "0.2"
 zbus = "6"
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
@@ -51,16 +58,19 @@ roxmltree = "0.20"
 # Paths of files dropped from other apps (WebView2 hands them to the host); the versions
 # Tauri's wry uses, so the types are the same.
 webview2-com = "0.39.1"
+windows-collections = "0.3.2"
 # Also the drag of files out to other apps (Shell, Ole), done with the shell's own data
 # object: the `drag` crate crashes on WSL, network and long paths there.
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
+windows = { version = "0.62.2", features = ["ApplicationModel_DataTransfer", "Storage_Search", "Storage_Streams", "Win32_Foundation", "Win32_System_WinRT", "Win32_System_Console", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Reads the quarantine record AirDrop puts on received files.
+libc = "0.2"
 # Dragging files out to other apps as real files (Finder, mail): a web page's drag
 # carries only text. Linux's GTK drag already offers them as file URIs.
 drag = "2.1.1"
 block2 = "0.6.2"
 objc2 = "0.6.2"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSButton", "NSControl", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSharingService", "NSView", "NSWindow", "NSWorkspace", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSString", "NSURL"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "WKSnapshotConfiguration", "WKWebView"] }

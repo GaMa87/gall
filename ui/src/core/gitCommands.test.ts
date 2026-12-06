@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GIT_RESERVED, GIT_SCOPES, contextHints, gitCommandForKey, gitCommandList, gitCommands, gitDefaultKey, gitHints, gitKeyCap, gitKeyConflicts, gitKeyMeanings, gitKeyOf, gitPanelKey, isGitChord, parseGitKey, type GitContext } from "./gitCommands";
+import { GIT_RESERVED, GIT_SCOPES, contextHints, gitCommandForKey, gitCommandList, gitCommands, gitDefaultKey, gitHints, gitKeyCap, gitKeyConflicts, gitKeyName, gitKeyMeanings, gitKeyOf, gitPanelKey, isGitChord, parseGitKey, type GitContext } from "./gitCommands";
 import { buildKeymap } from "./keymap";
 
 const event = (key: string, more: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; code: string }> = {}) => ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...more });
@@ -95,7 +95,7 @@ describe("remapping", () => {
     expect(gitPanelKey(["files"], event("d"), { "git.files.d": "Ctrl+D" }, false)).toEqual({ key: "", on: false });
     expect(gitPanelKey(["files"], event("d", { ctrlKey: true }), { "git.files.d": "Ctrl+D" }, false)).toEqual({ key: "d", on: true });
     expect(gitKeyCap("files", "d", {}, false)).toBe("");
-    expect(gitKeyCap("files", "d", { "git.files.d": "Ctrl+D" }, false)).toBe("Ctrl+d");
+    expect(gitKeyCap("files", "d", { "git.files.d": "Ctrl+D" }, false)).toBe("Ctrl+D");
     expect(gitKeyCap("files", " ", {}, true)).toBe("Space");
     expect(gitKeyCap("history", "r", shortcuts, true)).toBe("z");
   });
@@ -106,5 +106,15 @@ describe("remapping", () => {
   });
   it("leaves the file list alone", () => {
     expect(buildKeymap(shortcuts, "vim")).toEqual(buildKeymap({}, "vim"));
+  });
+});
+
+describe("gitKeyName", () => {
+  it("writes the letter of a chord in capitals and leaves plain keys alone", () => {
+    expect(gitKeyName("Ctrl+Shift+p")).toBe("Ctrl+Shift+P");
+    expect(gitKeyName("Alt+ArrowDown")).toBe("Alt+ArrowDown");
+    expect(gitKeyName("p")).toBe("p");
+    expect(gitKeyName("P")).toBe("P");
+    expect(gitKeyName(" ")).toBe("Space");
   });
 });

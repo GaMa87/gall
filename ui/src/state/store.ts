@@ -20,6 +20,21 @@ export interface Notification {
   details?: string;
 }
 
+export type TransferSource = Pick<FileEntry, "path" | "name" | "isDir" | "ext"> & Partial<Pick<FileEntry, "isSymlink">>;
+
+export type LocalPick = Omit<PickArgs, "result" | "mode"> & (
+  | {
+    mode: "open";
+    validate: (entries: readonly FileEntry[]) => string | null;
+    complete: (entries: readonly FileEntry[] | null) => void;
+  }
+  | {
+    mode: "dir" | "save";
+    validate: (directory: string) => Promise<string | null>;
+    complete: (path: string | null) => void;
+  }
+);
+
 export interface MenuItem {
   label?: string;
   shortcut?: string;
@@ -135,8 +150,12 @@ export interface UiState {
   /** Pane arrangement the window size asks for (null when adaptive layout is off). Applies to the
    *  "standard" layout only: Classic (single) and Stacked are explicit choices that win. */
   adaptiveMode: AdaptiveMode | null;
-  /** This window is a file picker (`gall --pick`) answering another program. */
-  pick: PickArgs | null;
+  /** A file picker answering another program or an action in the current window. */
+  pick: PickArgs | LocalPick | null;
+  /** Explicit selection in the active pane while Gall is choosing transfer sources. */
+  localPickSelection: readonly FileEntry[];
+  /** Items waiting to be added to the device transfer draft. */
+  dropPortalRequest: readonly TransferSource[] | null;
   /** Index of the file-type filter chosen in the picker's drop-down. */
   pickFilter: number;
   /** The values of the picker's extra options (the portal's `choices`), by choice id. */
@@ -202,6 +221,8 @@ let state: UiState = {
   viewport: { w: typeof window !== "undefined" ? window.innerWidth : 1280, h: typeof window !== "undefined" ? window.innerHeight : 800 },
   adaptiveMode: null,
   pick: null,
+  localPickSelection: [],
+  dropPortalRequest: null,
   pickFilter: 0,
   pickChoices: {},
   omarchy: null,

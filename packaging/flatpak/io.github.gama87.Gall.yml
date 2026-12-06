@@ -33,6 +33,11 @@ finish-args:
   - --talk-name=org.gtk.vfs.*
   - --talk-name=org.kde.KIOFuse
   - --talk-name=org.freedesktop.UDisks2
+  # The embedded Quick Share service (scripts/build-quickshare.sh, GALL_QUICKSHARE_BIN) finds
+  # phones over the network and over Bluetooth through BlueZ, and joins a phone's hotspot
+  # through NetworkManager.
+  - --system-talk-name=org.bluez
+  - --system-talk-name=org.freedesktop.NetworkManager
   # "Open with", "Terminal here", editors and Git run on the host: the app starts them with
   # `flatpak-spawn --host` when /.flatpak-info exists (crates/gall-core/src/util/hostspawn.rs).
   - --talk-name=org.freedesktop.Flatpak

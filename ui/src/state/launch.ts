@@ -57,6 +57,20 @@ export async function selectWhenListed(b: number, dir: string, paths: string[], 
   return null;
 }
 
+/** Opens the parent of the first received file and selects the files in that folder. */
+export async function revealReceivedPaths(paths: string[]) {
+  const first = paths[0];
+  if (!first) return;
+  const dir = parent(first);
+  if (!dir) return;
+  const browser = A.activeBrowser();
+  const seq = ++launchSeq;
+  const current = controller(browser);
+  if (current?.path() === dir) current.reload();
+  else A.navigate(browser, dir);
+  await selectWhenListed(browser, dir, paths, seq);
+}
+
 async function isDir(path: string): Promise<boolean | null> {
   const r = await api.pathResolve(path).catch(() => null);
   return r && r.exists ? r.isDir : null;

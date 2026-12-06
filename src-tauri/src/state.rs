@@ -325,6 +325,8 @@ impl AppState {
         if ffrom == LoadedFrom::Default {
             favorites = Favorites::with_defaults();
             let _ = favorites_store.save(&favorites);
+        } else if favorites.add_new_places() {
+            let _ = favorites_store.save(&favorites);
         }
         favorites.sanitize();
 

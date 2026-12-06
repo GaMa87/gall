@@ -46,12 +46,14 @@ pub mod hexdiff;
 pub mod ignorefile;
 pub mod ignorerules;
 pub mod index;
+pub mod iso;
 pub mod listing;
 #[cfg(target_os = "macos")]
 pub mod mactrash;
 pub mod native_index;
 pub mod ops;
 pub mod patch;
+pub mod remote;
 pub mod search;
 pub mod search_filter;
 pub mod structural;

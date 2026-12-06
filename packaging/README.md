@@ -58,6 +58,43 @@ equivalent security backport, and Git 2.56.1 or a patched maintenance release.
 [WebKitGTK advisory](https://www.webkitgtk.org/security/WSA-2026-0007.html)
 [Git security release](https://github.blog/open-source/git/git-security-vulnerabilities-announced-7/)
 
+### Bundled Quick Share
+
+Official builds for Windows, macOS and Linux (AppImage, Debian, RPM and the
+standalone binary) embed the same independent `gall-quickshare` service. Gall
+writes it to its data folder and starts it on demand, talks to it over stdin and
+stdout, and stops it on exit. Nothing has to be installed or configured: it
+starts invisible, becomes visible to phones only while the receive view is open,
+and asks before accepting incoming files.
+
+The release jobs build the service from a pinned, hashed KuickShare source
+archive with Gall's patches, using `scripts/build-quickshare.ps1` on Windows and
+`scripts/build-quickshare.sh` on macOS and Linux, then set `GALL_QUICKSHARE_BIN`
+to the absolute path of the resulting executable before building Gall. The Gall
+binary contains the service, so signed in-app updates carry it too. Source
+packagers can opt in using the same build input; without it Gall builds without
+Quick Share. On Linux the build also needs `protoc`, `pkg-config` and the D-Bus
+development headers.
+
+The service is built from [KuickShare](https://github.com/the-beper/KuickShare)'s
+`rqs_lib`, covered by the GNU GPL. The releases include its corresponding source
+with the Gall patches. Gall's own source is MIT licensed. Each bundle carries the
+service's license and third-party notices. The service is an independent
+executable.
+
+Phones are found over mDNS on the local network and over Bluetooth. On Windows
+and Linux a transfer without a shared network, in either direction, and on macOS
+a send (CoreBluetooth cannot advertise the service data a phone looks for, nor the
+wake-up beacon below), starts over Bluetooth and moves to a temporary hotspot or
+Wi-Fi Direct group the phone brings up, which the computer joins (Native Wi-Fi on
+Windows, NetworkManager on Linux through KuickShare's own client, `networksetup`
+on macOS) and leaves again after the transfer. On Windows and Linux the service
+sends Quick Share's Bluetooth wake-up beacon while it looks for phones, without
+which a Samsung phone on its Receive screen does not accept a connection. The
+computer never hosts an access point. The bundle creates no persistent firewall
+rules; macOS remembers the phone's network after a join, and the service forgets
+it again where macOS lets it without administrator rights.
+
 ### Linux AppImage WebKitGTK baseline and runtime compatibility
 
 Official Linux releases (`x86_64` and `aarch64` AppImages, `.deb`, `.rpm`, and

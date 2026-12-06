@@ -1,9 +1,11 @@
 //! Gall desktop application (Tauri shell).
 
+mod archive_scheme;
 mod bug_report;
 mod cli;
 mod commands;
 mod compare_wait;
+mod drop_portal;
 mod filemanager_dbus;
 mod headless;
 #[cfg(any(target_os = "linux", test))]
@@ -12,10 +14,11 @@ mod linux_clipboard;
 mod linux_exit;
 #[cfg(target_os = "macos")]
 mod macos_clipboard;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 mod media_server;
 mod omarchy;
 mod pick;
+mod remote_http;
 mod report_capture;
 mod state;
 mod updates;
@@ -386,6 +389,20 @@ fn finish_open_window(app: &AppHandle, label: &str) -> Result<String, String> {
     if state.dirs.portable {
         wb = wb.data_directory(state.dirs.webview());
     }
+    // macOS: a native frame with the title bar laid over the page, so the window gets the
+    // system's traffic lights (with full screen and the tiling menu), rounded corners and
+    // shadow, while Gall's own title bar row stays where it is.
+    #[cfg(target_os = "macos")]
+    {
+        wb = wb
+            .decorations(true)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(
+                MAC_TRAFFIC_LIGHTS_X,
+                MAC_TRAFFIC_LIGHTS_Y,
+            ));
+    }
     let win = match wb.build() {
         Ok(w) => w,
         Err(err) => {
@@ -496,6 +513,13 @@ fn finish_open_window(app: &AppHandle, label: &str) -> Result<String, String> {
     });
     Ok(label.to_string())
 }
+
+/// Where the native traffic lights start in Gall's 34 px title bar row (logical pixels; the
+/// title bar leaves room up to where the last one ends, see `window_set_buttons_visible`).
+#[cfg(target_os = "macos")]
+const MAC_TRAFFIC_LIGHTS_X: f64 = 14.0;
+#[cfg(target_os = "macos")]
+const MAC_TRAFFIC_LIGHTS_Y: f64 = 19.0;
 
 fn open_window_locked(
     app: &AppHandle,
@@ -755,6 +779,51 @@ pub fn run() {
                 .build(),
         )
         .manage(args)
+        .manage(drop_portal::OutgoingOffer::default())
+        .manage(drop_portal::IncomingTransfers::default())
+        .manage(drop_portal::media::MediaStore::default())
+        .manage(drop_portal::peers::PeerStore::default())
+        .manage(drop_portal::phone::PhoneSessions::default())
+        // Video and audio inside archives, by byte range (see `archive_scheme`).
+        .register_asynchronous_uri_scheme_protocol("gallar", |_ctx, request, responder| {
+            let path = request.uri().path().to_string();
+            let range = request
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            std::thread::spawn(move || {
+                responder.respond(archive_scheme::respond(&path, range.as_deref()));
+            });
+        })
+        .register_asynchronous_uri_scheme_protocol("gallpeer", |ctx, request, responder| {
+            let media = ctx
+                .app_handle()
+                .state::<drop_portal::media::MediaStore>()
+                .inner()
+                .clone();
+            std::thread::spawn(move || {
+                let method = request.method();
+                if method != tauri::http::Method::GET && method != tauri::http::Method::HEAD {
+                    responder.respond(
+                        tauri::http::Response::builder()
+                            .status(405)
+                            .body(Vec::new())
+                            .unwrap(),
+                    );
+                    return;
+                }
+                let range = request
+                    .headers()
+                    .get("range")
+                    .and_then(|value| value.to_str().ok());
+                responder.respond(media.respond(
+                    request.uri().path().trim_start_matches('/'),
+                    range,
+                    method == tauri::http::Method::HEAD,
+                ));
+            });
+        })
         .setup(move |app| {
             bug_report::init(&dirs);
             log::info!("startup: setup at {} ms", startup_ms());
@@ -763,12 +832,17 @@ pub fn run() {
             // Video and audio previews play from a loopback HTTP server: WebKitGTK cannot
             // play media from the asset:// scheme.
             #[cfg(target_os = "linux")]
-            match media_server::start() {
+            match media_server::start(
+                app.state::<drop_portal::media::MediaStore>()
+                    .inner()
+                    .clone(),
+            ) {
                 Ok(base) => {
                     let _ = MEDIA_BASE.set(base);
                 }
                 Err(e) => log::warn!("media server not started: {e}"),
             }
+            remote_http::install();
             let handle = app.handle().clone();
             let _ = APP.set(handle.clone());
             let (boot, settings_source) = gall_core::storage::Settings::load(
@@ -918,12 +992,42 @@ pub fn run() {
             updates::install_update,
             updates::update_startup_notice,
             updates::revert_overlay_update,
+            drop_portal::drop_portal_code,
+            drop_portal::phone::drop_portal_phone_available,
+            drop_portal::phone::drop_portal_phone_received,
+            drop_portal::system_share::drop_portal_system_share,
+            drop_portal::system_share::drop_portal_system_received,
+            drop_portal::system_share::drop_portal_airdrop_status,
+            drop_portal::system_share::drop_portal_airdrop_received,
+            drop_portal::system_share::drop_portal_open_airdrop,
+            drop_portal::phone::drop_portal_phone_start,
+            drop_portal::phone::drop_portal_phone_visible,
+            drop_portal::phone::drop_portal_phone_devices,
+            drop_portal::phone::drop_portal_phone_offers,
+            drop_portal::phone::drop_portal_phone_answer,
+            drop_portal::phone::drop_portal_phone_send,
+            drop_portal::phone::drop_portal_phone_job,
+            drop_portal::drop_portal_devices,
+            drop_portal::drop_portal_remember,
+            drop_portal::drop_portal_forget,
+            drop_portal::drop_portal_offer,
+            drop_portal::drop_portal_cancel,
+            drop_portal::drop_portal_manifest,
+            drop_portal::drop_portal_find,
+            drop_portal::drop_portal_find_saved,
+            drop_portal::drop_portal_preview,
+            drop_portal::drop_portal_close_preview,
+            drop_portal::drop_portal_compare,
+            drop_portal::drop_portal_pause,
+            drop_portal::drop_portal_download,
+            drop_portal::drop_portal_download_many,
             commands::app_info,
             commands::window_ready,
             commands::window_frame_ready,
             commands::window_minimize,
             commands::window_is_maximized,
             commands::window_toggle_maximize,
+            commands::window_set_buttons_visible,
             commands::set_window_background_color,
             commands::log_backlog,
             commands::get_settings,
@@ -1118,9 +1222,13 @@ pub fn run() {
             commands::undo_peek_in,
             commands::shortcut_resolve,
             commands::open_path,
+            commands::app_icon,
             commands::open_paths,
             commands::open_elevated,
             commands::archive_materialize,
+            commands::archive_open_url,
+            commands::archive_summary,
+            commands::archive_tree,
             commands::archive_password,
             commands::reveal_path,
             commands::trash_list,
@@ -1168,6 +1276,7 @@ pub fn run() {
             commands::clip_paste_files,
             commands::macos_drag_paths,
             commands::open_full_disk_access_settings,
+            commands::open_wifi_settings,
             commands::startup_args,
             commands::cli_initial_args,
             commands::cli_take_pending,
@@ -1228,6 +1337,8 @@ pub fn run() {
                     }
                 }
                 tauri::RunEvent::Exit => {
+                    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+                    app.state::<drop_portal::phone::PhoneSessions>().shutdown();
                     // The session is written in the background; make sure the last
                     // state is on disk.
                     if let Some(state) = app.try_state::<state::AppState>() {

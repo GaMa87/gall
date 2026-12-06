@@ -29,6 +29,7 @@
 #   ./scripts/selftest.sh --rendering [binary] sharpness of icons, borders and rounded corners at several scales
 #   ./scripts/selftest.sh --omarchy [binary] Omarchy dark/light theme, rounding 0 vs 8, Glassy
 #   ./scripts/selftest.sh --adaptive-layout [binary] 2D adaptive layout: wide, tall half tile, compact quarter tile
+#   ./scripts/selftest.sh --drop-portal [binary] nearby discovery, verified downloads and Linux phone handoff
 #   GALL_SELFTEST_REBASE_SOURCE=/path/to/ah800 clones its staged nested-repository case
 # Headless modes for tests/e2e (run by scripts/e2e-suite.sh with GALL_SELFTEST=<mode>, no flag needed here):
 #   --e2e-cli-state
@@ -115,6 +116,7 @@ if [ "${1:-}" = "--file-groups" ]; then MODE=file-groups; shift; fi
 if [ "${1:-}" = "--structural-diff" ]; then MODE=structural-diff; shift; fi
 if [ "${1:-}" = "--git-rebase-submodules" ]; then MODE=git-rebase-submodules; shift; fi
 if [ "${1:-}" = "--compare-scale" ]; then MODE=e2e-compare-scale; shift; fi
+if [ "${1:-}" = "--drop-portal" ]; then MODE=drop-portal; shift; fi
 if [ "${1:-}" = "--video-preview" ]; then MODE=video-preview; shift; fi
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # A caller such as `git bisect run`, a Git hook or an alias can export GIT_DIR and its
@@ -163,6 +165,7 @@ make_test_image() {
   if command -v magick >/dev/null 2>&1; then
     case "$kind" in
       sunset) magick -size 640x400 gradient:'#2b3a55-#e9b44c' "$out" ;;
+      drop-portal) magick -size 768x384 gradient:navy-cyan "$out" ;;
       plasma) magick -size 300x300 plasma:fractal "$out" ;;
       img-a)  magick -size 320x200 gradient:'#2b3a55-#e9b44c' "$out" ;;
       img-b)  magick Images/a.png -fill red -draw 'rectangle 40,40 120,100' "$out" ;;
@@ -200,6 +203,8 @@ if kind == "sunset":
         os.remove(tmp)
     else:
         os.replace(tmp, out)
+elif kind == "drop-portal":
+    write_png(out, 768, 384, grad)
 elif kind == "plasma":
     write_png(out, 300, 300, lambda x, y, w, h: ((x * 3 + y) % 256, (y * 2 + x) % 256, (x ^ y) % 256))
 elif kind == "img-a":
@@ -213,7 +218,7 @@ if [ -d "$APP_INPUT" ] && [ -x "$APP_INPUT/Contents/MacOS/gall" ]; then
   APP_INPUT="$APP_INPUT/Contents/MacOS/gall"
 fi
 APP="$(resolve_path "$APP_INPUT")"
-if [ "$MODE" = "video-preview" ] || [ "$MODE" = "e2e-compare-scale" ] || [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "search-hidden" ] || [ "$MODE" = "bug-report" ] || [ "$MODE" = "bug-report-entry" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "linux-live" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "git-compare" ] || [ "$MODE" = "file-groups" ] || [ "$MODE" = "git-baseline" ] || [ "$MODE" = "git-workspace" ] || [ "$MODE" = "standalone-merge" ] || [ "$MODE" = "merge-ai" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ] || [ "$MODE" = "rich-formats" ] || [ "$MODE" = "patch-import" ] || [ "$MODE" = "doc-compare" ] || [ "$MODE" = "compare-tabs" ] || [ "$MODE" = "git-scrubber" ] || [ "$MODE" = "git-rebase-submodules" ] || [ "$MODE" = "structural-diff" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ]; then
+if [ "$MODE" = "drop-portal" ] || [ "$MODE" = "video-preview" ] || [ "$MODE" = "e2e-compare-scale" ] || [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "search-hidden" ] || [ "$MODE" = "bug-report" ] || [ "$MODE" = "bug-report-entry" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "linux-live" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "git-compare" ] || [ "$MODE" = "file-groups" ] || [ "$MODE" = "git-baseline" ] || [ "$MODE" = "git-workspace" ] || [ "$MODE" = "standalone-merge" ] || [ "$MODE" = "merge-ai" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ] || [ "$MODE" = "rich-formats" ] || [ "$MODE" = "patch-import" ] || [ "$MODE" = "doc-compare" ] || [ "$MODE" = "compare-tabs" ] || [ "$MODE" = "git-scrubber" ] || [ "$MODE" = "git-rebase-submodules" ] || [ "$MODE" = "structural-diff" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ]; then
   # This focused test has isolated config/data and must preserve an existing user session.
   export GALL_MULTI_INSTANCE=1
 elif pgrep -x gall >/dev/null; then echo "Gall is running; close it first."; exit 2; fi
@@ -662,6 +667,19 @@ PY
     done
   else
     trash_mounts=()
+  fi
+elif [ "$MODE" = "drop-portal" ]; then
+  mkdir -p "$CFG_DIR" Projects project/empty || exit 2
+  # The scenario drives the dialog by its English accessible names.
+  printf '{"language":"en"}\n' > "$CFG_DIR/settings.json" || exit 2
+  printf 'Drop Portal fixture\n' > offered.txt
+  printf 'Second Drop Portal fixture\n' > project/second.txt
+  make_test_image drop-portal project/photo.png || exit 2
+  if command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -v error -f lavfi -i "testsrc2=duration=4:size=480x270:rate=25" \
+      -c:v libx264 -pix_fmt yuv420p -movflags +faststart project/clip.mp4 || exit 2
+  else
+    echo "ffmpeg unavailable; skipping Drop Portal video preview checks"
   fi
 elif [ "$MODE" = "git-rebase-submodules" ]; then
   if [ -n "${GALL_SELFTEST_REBASE_SOURCE:-}" ]; then
@@ -1148,8 +1166,17 @@ fi
 chmod +x "$T/run-app.sh"
 GALL_GUI_BACKEND="$BACKEND" gall_gui_run "$T" 240 "$T/app.log" "$T/run-app.sh" || true
 if { [ "$MODE" = "merge-ai" ] || [ "$MODE" = "git-workspace" ]; } && [ -f "$T/out/report.txt" ] && [ -f "$T/td/compare-ai-fake-path.txt" ]; then
+  # The report ends with its "N failure(s)" line and no newline: start a new line, and count a
+  # failure here too, so the run fails instead of reading "0 failure(s)FAIL …".
+  [ -n "$(tail -c 1 "$T/out/report.txt")" ] && echo >> "$T/out/report.txt"
   if pgrep -f "compare_ai_fake sleep" >/dev/null 2>&1; then
     echo "FAIL  merge-ai: cancelled compare_ai_fake sleep process is still running" >> "$T/out/report.txt"
+    python3 - "$T/out/report.txt" <<'PY'
+import re, sys
+p = sys.argv[1]
+r = open(p).read()
+open(p, "w").write(re.sub(r"^(\d+) failure\(s\)$", lambda m: f"{int(m.group(1)) + 1} failure(s)", r, count=1, flags=re.M))
+PY
     pkill -f "compare_ai_fake sleep" >/dev/null 2>&1 || true
   else
     echo "PASS  merge-ai: cancelled compare_ai_fake sleep process was killed (checked with ps)" >> "$T/out/report.txt"

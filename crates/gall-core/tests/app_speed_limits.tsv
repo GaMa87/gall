@@ -64,7 +64,7 @@ macos	compress a folder of 5 000 files to a tar.gz	2.355
 macos	compress a folder of 5 000 files to a zip	4.116
 macos	diff two files of 40 000 lines	1.954
 macos	diff two files of 40 000 lines by tokens (structural)	1.806
-macos	extract a zip of 5 000 files	23.935
+macos	extract a zip of 5 000 files	7.444
 macos	find names: *.md in 60 000 files	2.225
 macos	find names: file01234*	1.349
 macos	highlight 40 000 lines	27.704

@@ -1,0 +1,444 @@
+diff --git a/third_party/rqs_lib/src/hdl/inbound.rs b/third_party/rqs_lib/src/hdl/inbound.rs
+index 1543233..f225bf7 100644
+--- a/third_party/rqs_lib/src/hdl/inbound.rs
++++ b/third_party/rqs_lib/src/hdl/inbound.rs
+@@ -76,6 +76,9 @@ pub struct InboundRequest {
+     sender: Sender<ChannelMessage>,
+     receiver: Receiver<ChannelMessage>,
+     upgrade: UpgradeState,
++    /// The peer's hotspot offer being joined (answering our UPGRADE_PATH_REQUEST), so a failed
++    /// join can be reported back.
++    offer: Option<location_nearby_connections::bandwidth_upgrade_negotiation_frame::UpgradePathInfo>,
+     limits: Limits,
+     /// When the session began (the handshake deadline counts from here).
+     started: Instant,
+@@ -130,6 +133,7 @@ impl InboundRequest {
+             sender,
+             receiver,
+             upgrade: UpgradeState::new(crate::wifi_link()),
++            offer: None,
+             limits: Limits::default(),
+             started: Instant::now(),
+             last_rx: Instant::now(),
+@@ -1795,6 +1799,20 @@ impl InboundRequest {
+             return;
+         }
+         let (lan, hotspot, peer_5ghz) = self.upgrade.peer_upgrade_options();
++        if !link.can_host() {
++            // This computer cannot host (Windows without admin rights): ask the phone to host a
++            // hotspot and join it, as Google's Quick Share for Windows does.
++            if !hotspot {
++                return;
++            }
++            info!("upgrade: asking the peer to host a hotspot");
++            if let Err(e) = self.encrypt_and_send(&upgrade::path_request_frame()).await {
++                warn!("upgrade: path request not sent ({e:#}); staying on the current channel");
++                return;
++            }
++            self.upgrade.begin_requesting();
++            return;
++        }
+         info!("upgrade: preparing (LAN allowed: {lan}, hotspot allowed: {hotspot})");
+         let task = tokio::spawn(upgrade::prepare_inbound(link, lan, hotspot, peer_5ghz));
+         self.upgrade.begin_preparing(task);
+@@ -1871,10 +1889,22 @@ impl InboundRequest {
+                     self.upgrade.fail().await;
+                 }
+             }
+-            UpgradeEvent::Prepared(Ok(upgrade::Prepared::Joined(_))) => {}
++            UpgradeEvent::Prepared(Ok(upgrade::Prepared::Joined(stream))) => {
++                // Joined the phone's hotspot: hand over as the sending side does.
++                self.encrypt_and_send(&upgrade::event_frame(EventType::LastWriteToPriorChannel))
++                    .await?;
++                self.offer = None;
++                self.upgrade.begin_draining(stream);
++            }
+             UpgradeEvent::Prepared(Err(e)) => {
+-                warn!("upgrade: not possible ({e:#}); staying on the current channel");
++                // `fail` logs what follows: another join on the peer's next offer, or none.
++                warn!("upgrade: not possible ({e:#})");
+                 self.upgrade.fail().await;
++                if let Some(info) = self.offer.take() {
++                    let _ = self
++                        .encrypt_and_send(&upgrade::upgrade_failure_frame(Some(info)))
++                        .await;
++                }
+             }
+             UpgradeEvent::Connected(Ok(mut stream)) => {
+                 let acked = upgrade::write_plain_frame(
+@@ -1912,17 +1942,76 @@ impl InboundRequest {
+                 warn!("upgrade: no SAFE_TO_CLOSE in time, switching anyway");
+                 self.finish_upgrade().await;
+             }
+-            UpgradeEvent::OfferTimedOut => {}
++            UpgradeEvent::OfferTimedOut => {
++                info!("upgrade: the peer offered no hotspot; staying on the current channel");
++            }
+         }
+         Ok(())
+     }
+ 
++    /// Joins the hotspot the peer offered in answer to our UPGRADE_PATH_REQUEST, in the
++    /// background. Any failure leaves the session on the current channel.
++    async fn follow_offer(
++        &mut self,
++        info: &location_nearby_connections::bandwidth_upgrade_negotiation_frame::UpgradePathInfo,
++    ) {
++        if self.upgrade.in_progress() {
++            // A repeat of the offer being joined: answering it with a failure could make the
++            // phone take its hotspot down under the join.
++            debug!("upgrade: ignoring an offer while an upgrade runs");
++            return;
++        }
++        let Some(link) = self.upgrade.link().filter(|_| self.upgrade.can_start()) else {
++            debug!("upgrade: declining an offer");
++            let _ = self
++                .encrypt_and_send(&upgrade::upgrade_failure_frame(Some(info.clone())))
++                .await;
++            return;
++        };
++        match upgrade::info_to_credentials(info) {
++            Ok(creds) => {
++                info!(
++                    "upgrade: peer offers {:?}: {} MHz, {}:{}",
++                    info.medium(),
++                    creds.frequency_mhz,
++                    creds.gateway,
++                    creds.port
++                );
++                let task = tokio::spawn(upgrade::prepare_join(
++                    link,
++                    creds,
++                    crate::local_endpoint_id(),
++                    info.supports_client_introduction_ack(),
++                    info.supports_disabling_encryption(),
++                ));
++                self.upgrade
++                    .set_disable_encryption(info.supports_disabling_encryption());
++                self.offer = Some(info.clone());
++                self.upgrade.begin_joining(task);
++            }
++            Err(e) => {
++                warn!(
++                    "upgrade: {:?} offer not possible ({e:#}); staying on the current channel",
++                    info.medium()
++                );
++                self.upgrade.fail().await;
++                let _ = self
++                    .encrypt_and_send(&upgrade::upgrade_failure_frame(Some(info.clone())))
++                    .await;
++            }
++        }
++    }
++
+     async fn process_bwu_frame(&mut self, frame: &OfflineFrame) -> Result<(), anyhow::Error> {
+         let Some(bwu) = upgrade::parse_bwu(frame) else {
+             return Ok(());
+         };
+         let event = bwu.event_type();
+         match event {
++            EventType::UpgradePathAvailable => match bwu.upgrade_path_info.as_ref() {
++                Some(info) => self.follow_offer(info).await,
++                None => debug!("upgrade: offer without path info"),
++            },
+             EventType::UpgradeFailure if self.upgrade.is_waiting() => {
+                 // The phone may report the failed LAN offer after the hotspot was offered.
+                 let failed_lan = bwu.upgrade_path_info.as_ref().map(|i| i.medium())
+diff --git a/third_party/rqs_lib/src/lib.rs b/third_party/rqs_lib/src/lib.rs
+index 6ef5e17..3b14cbe 100644
+--- a/third_party/rqs_lib/src/lib.rs
++++ b/third_party/rqs_lib/src/lib.rs
+@@ -74,6 +74,17 @@ impl std::fmt::Debug for MdnsDaemon {
+ // True while WIFI_LINK is set; lets the BLE receiver follow `set_wifi_link`.
+ static WIFI_LINK_SET: Lazy<watch::Sender<bool>> = Lazy::new(|| watch::channel(false).0);
+ 
++// The endpoint id this computer advertises (mDNS and BLE); a phone knows us by it.
++static LOCAL_ENDPOINT_ID: Lazy<RwLock<String>> = Lazy::new(|| RwLock::new(String::new()));
++
++/// The endpoint id peers know this computer by (sent in a CLIENT_INTRODUCTION).
++pub(crate) fn local_endpoint_id() -> String {
++    LOCAL_ENDPOINT_ID
++        .read()
++        .unwrap_or_else(|e| e.into_inner())
++        .clone()
++}
++
+ /// The link handlers pick up when a session starts.
+ pub(crate) fn wifi_link() -> Option<Arc<dyn WifiLink>> {
+     WIFI_LINK.read().unwrap_or_else(|e| e.into_inner()).clone()
+@@ -191,6 +202,8 @@ impl RQS {
+             .take(4)
+             .map(u8::from)
+             .collect();
++        *LOCAL_ENDPOINT_ID.write().unwrap_or_else(|e| e.into_inner()) =
++            String::from_utf8_lossy(&endpoint_id).into_owned();
+         // The same 16 bytes go into the mDNS record and the BLE advertisement; a phone
+         // merges the two mediums of an endpoint only when their endpoint info is identical.
+         let identity: [u8; 16] = rand::rng().random();
+diff --git a/third_party/rqs_lib/src/proto_src/offline_wire_formats.proto b/third_party/rqs_lib/src/proto_src/offline_wire_formats.proto
+index 02f2637..239348c 100644
+--- a/third_party/rqs_lib/src/proto_src/offline_wire_formats.proto
++++ b/third_party/rqs_lib/src/proto_src/offline_wire_formats.proto
+@@ -201,6 +201,8 @@ message BandwidthUpgradeNegotiationFrame {
+     CLIENT_INTRODUCTION = 4;
+     UPGRADE_FAILURE = 5;
+     CLIENT_INTRODUCTION_ACK = 6;
++    // Asks the remote device to send an upgrade path it hosts.
++    UPGRADE_PATH_REQUEST = 7;
+   }
+ 
+   // Accompanies UPGRADE_PATH_AVAILABLE and UPGRADE_FAILURE events.
+@@ -280,6 +282,15 @@ message BandwidthUpgradeNegotiationFrame {
+ 
+     // An ack will be sent after the CLIENT_INTRODUCTION frame.
+     optional bool supports_client_introduction_ack = 9;
++
++    // Accompanies UPGRADE_PATH_REQUEST: the mediums the requesting side can
++    // join, and its roles.
++    message UpgradePathRequest {
++      repeated Medium mediums = 1 [packed = true];
++      optional MediumMetadata medium_meta_data = 2;
++    }
++
++    optional UpgradePathRequest upgrade_path_request = 10;
+   }
+ 
+   // Accompanies CLIENT_INTRODUCTION events.
+@@ -349,6 +360,20 @@ message MediumMetadata {
+   optional WifiAwareUsableChannels wifi_aware_usable_channels = 10;
+   // Usable WiFi Hotspot STA channels on the local device.
+   optional WifiHotspotStaUsableChannels wifi_hotspot_sta_usable_channels = 11;
++  // The supported medium roles.
++  optional MediumRole medium_role = 12;
++}
++
++// The medium roles.
++message MediumRole {
++  optional bool support_wifi_direct_group_owner = 1;
++  optional bool support_wifi_direct_group_client = 2;
++  optional bool support_wifi_hotspot_host = 3;
++  optional bool support_wifi_hotspot_client = 4;
++  optional bool support_wifi_aware_publisher = 5;
++  optional bool support_wifi_aware_subscriber = 6;
++  optional bool support_awdl_publisher = 7;
++  optional bool support_awdl_subscriber = 8;
+ }
+ 
+ // Available channels on the local device.
+diff --git a/third_party/rqs_lib/src/upgrade.rs b/third_party/rqs_lib/src/upgrade.rs
+index 69cd020..c6771e7 100644
+--- a/third_party/rqs_lib/src/upgrade.rs
++++ b/third_party/rqs_lib/src/upgrade.rs
+@@ -66,6 +66,12 @@ pub trait WifiLink: Send + Sync {
+         peer_5ghz: Option<bool>,
+     ) -> BoxFuture<'_, io::Result<WifiCredentials>>;
+ 
++    /// Whether `host` can bring up an access point here. When it cannot, a receiver asks the
++    /// peer to host one instead (UPGRADE_PATH_REQUEST) and joins it.
++    fn can_host(&self) -> bool {
++        true
++    }
++
+     /// `None` if NM cannot identify the adapter's bands (legacy default is true).
+     fn supports_5ghz(&self) -> BoxFuture<'_, Option<bool>> {
+         Box::pin(async { None })
+@@ -123,6 +129,12 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+ pub const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+ /// Sender side: how long the payload is held back waiting for the receiver's offer.
+ pub const OFFER_WAIT: Duration = Duration::from_secs(10);
++/// Receiver side: how long to wait for the peer's hotspot after an UPGRADE_PATH_REQUEST (the
++/// phone has to bring the hotspot up first).
++pub const PATH_REQUEST_WAIT: Duration = Duration::from_secs(20);
++/// Receiver joining the peer's hotspot: joins tried per session. After a failed join the phone
++/// offers its hotspot again on its own (a slow DHCP or a missed association is often transient).
++pub const MAX_JOIN_ATTEMPTS: u8 = 3;
+ /// Both sides: bound for the LAST_WRITE / SAFE_TO_CLOSE exchange.
+ pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+ /// Lets the peer read our DISCONNECTION before the old socket is dropped.
+@@ -250,6 +262,32 @@ pub fn lan_path_available_frame(ip: Ipv4Addr, port: u16, disable_encryption: boo
+     })
+ }
+ 
++/// Asks the peer to host a Wi-Fi hotspot for us to join: we can be a hotspot client, not a host.
++pub fn path_request_frame() -> OfflineFrame {
++    use crate::location_nearby_connections::bandwidth_upgrade_negotiation_frame::upgrade_path_info::UpgradePathRequest;
++    use crate::location_nearby_connections::{MediumMetadata, MediumRole};
++    bwu_offline_frame(BandwidthUpgradeNegotiationFrame {
++        event_type: Some(EventType::UpgradePathRequest.into()),
++        upgrade_path_info: Some(UpgradePathInfo {
++            upgrade_path_request: Some(UpgradePathRequest {
++                mediums: vec![Medium::WifiHotspot.into()],
++                medium_meta_data: Some(MediumMetadata {
++                    medium_role: Some(MediumRole {
++                        support_wifi_hotspot_host: Some(false),
++                        support_wifi_hotspot_client: Some(true),
++                        support_wifi_direct_group_owner: Some(false),
++                        support_wifi_direct_group_client: Some(false),
++                        ..Default::default()
++                    }),
++                    ..Default::default()
++                }),
++            }),
++            ..Default::default()
++        }),
++        ..Default::default()
++    })
++}
++
+ pub fn upgrade_failure_frame(info: Option<UpgradePathInfo>) -> OfflineFrame {
+     bwu_offline_frame(BandwidthUpgradeNegotiationFrame {
+         event_type: Some(EventType::UpgradeFailure.into()),
+@@ -706,6 +744,11 @@ pub struct UpgradeState {
+     /// The new channel carries plain OfflineFrames: what the host offered, which the client
+     /// follows. Off unless the host option is set (tests) or the peer's offer says so.
+     disable_encryption: bool,
++    /// Receiver: the attempt in `Preparing` joins the peer's hotspot (`begin_joining`), so a
++    /// failure leaves room for the peer's next offer.
++    joining: bool,
++    /// Receiver: joins started in this session.
++    join_attempts: u8,
+ }
+ 
+ impl std::fmt::Debug for UpgradeState {
+@@ -734,6 +777,8 @@ impl UpgradeState {
+             peer_5ghz: None,
+             early: Handover::default(),
+             disable_encryption: false,
++            joining: false,
++            join_attempts: 0,
+         }
+     }
+ 
+@@ -805,6 +850,15 @@ impl UpgradeState {
+         self.deadline = None;
+     }
+ 
++    /// Receiver: joins the hotspot the peer offered after our UPGRADE_PATH_REQUEST. Unlike
++    /// `begin_preparing`, a failure lets a later offer of the peer start another join, up to
++    /// `MAX_JOIN_ATTEMPTS` in all.
++    pub fn begin_joining(&mut self, task: JoinHandle<anyhow::Result<Prepared>>) {
++        self.join_attempts += 1;
++        self.begin_preparing(task);
++        self.joining = true;
++    }
++
+     pub fn begin_waiting(&mut self, task: JoinHandle<io::Result<TcpStream>>) {
+         self.lan_offered = false;
+         self.phase = Phase::Waiting(task);
+@@ -837,10 +891,17 @@ impl UpgradeState {
+ 
+     pub fn begin_draining(&mut self, stream: TcpStream) {
+         self.attempted = true;
++        self.joining = false;
+         self.phase = Phase::Draining(stream, std::mem::take(&mut self.early));
+         self.deadline = Some(Instant::now() + DRAIN_TIMEOUT);
+     }
+ 
++    /// Receiver that cannot host: an UPGRADE_PATH_REQUEST went out; wait `PATH_REQUEST_WAIT` for
++    /// the peer's offer (it arrives as UPGRADE_PATH_AVAILABLE, `OfferTimedOut` if it does not).
++    pub fn begin_requesting(&mut self) {
++        self.deadline = Some(Instant::now() + PATH_REQUEST_WAIT);
++    }
++
+     /// Marks the coming LAN offer as one not worth a hotspot fallback (a text or link).
+     pub fn set_lan_only(&mut self) {
+         self.lan_only = true;
+@@ -913,6 +974,19 @@ impl UpgradeState {
+             link.release().await;
+         }
+         self.link_used = false;
++        if std::mem::take(&mut self.joining) {
++            if self.join_attempts < MAX_JOIN_ATTEMPTS {
++                // The previous network is back; the peer's next offer may start another join.
++                self.attempted = false;
++                info!(
++                    "upgrade: the join failed ({}/{MAX_JOIN_ATTEMPTS}); waiting for the peer to offer again",
++                    self.join_attempts
++                );
++            } else {
++                info!("upgrade: no join left; staying on the current channel");
++            }
++            return;
++        }
+         if lan_failed
+             && !self.lan_only
+             && self.hotspot_allowed
+diff --git a/third_party/rqs_lib/src/upgrade/tests.rs b/third_party/rqs_lib/src/upgrade/tests.rs
+index ab6efe8..ac1b604 100644
+--- a/third_party/rqs_lib/src/upgrade/tests.rs
++++ b/third_party/rqs_lib/src/upgrade/tests.rs
+@@ -1347,3 +1347,73 @@ async fn duplex_session_upgrades_to_plain_frames_and_delivers_the_file() {
+         "only {body} payload bytes in plain frames"
+     );
+ }
++
++#[test]
++fn the_path_request_asks_for_a_hotspot_we_can_join() {
++    let decoded = OfflineFrame::decode(&*path_request_frame().encode_to_vec()).unwrap();
++    let bwu = parse_bwu(&decoded).unwrap();
++    assert_eq!(bwu.event_type(), EventType::UpgradePathRequest);
++    let request = bwu
++        .upgrade_path_info
++        .as_ref()
++        .and_then(|i| i.upgrade_path_request.as_ref())
++        .unwrap();
++    assert_eq!(request.mediums, vec![Medium::WifiHotspot as i32]);
++    let role = request
++        .medium_meta_data
++        .as_ref()
++        .and_then(|m| m.medium_role.as_ref())
++        .unwrap();
++    assert_eq!(role.support_wifi_hotspot_client, Some(true));
++    assert_eq!(role.support_wifi_hotspot_host, Some(false));
++}
++
++#[tokio::test]
++async fn a_failed_join_waits_for_the_next_offer_up_to_the_limit() {
++    let link = Arc::new(FakeLink {
++        join_fails: true,
++        ..Default::default()
++    });
++    let mut state = UpgradeState::new(Some(link.clone()));
++    for attempt in 1..=usize::from(MAX_JOIN_ATTEMPTS) {
++        assert!(state.can_start(), "attempt {attempt} may start");
++        state.begin_joining(tokio::spawn(prepare_join(
++            link.clone(),
++            creds(),
++            "ABCD".into(),
++            true,
++            false,
++        )));
++        assert!(state.in_progress());
++        assert!(matches!(
++            state.next_event().await,
++            UpgradeEvent::Prepared(Err(_))
++        ));
++        state.fail().await;
++        // Every failed join gives the previous network back before the next one.
++        assert_eq!(link.releases.load(Ordering::SeqCst), attempt);
++        assert!(!state.in_progress());
++    }
++    assert_eq!(link.joins.load(Ordering::SeqCst), usize::from(MAX_JOIN_ATTEMPTS));
++    assert!(!state.can_start());
++    assert_eq!(link.hosts.load(Ordering::SeqCst), 0);
++}
++
++#[tokio::test]
++async fn a_failed_sender_join_does_not_retry() {
++    let link = Arc::new(FakeLink {
++        join_fails: true,
++        ..Default::default()
++    });
++    let mut state = UpgradeState::new(Some(link.clone()));
++    state.begin_preparing(tokio::spawn(prepare_join(
++        link.clone(),
++        creds(),
++        "ABCD".into(),
++        true,
++        false,
++    )));
++    assert!(matches!(state.next_event().await, UpgradeEvent::Prepared(Err(_))));
++    state.fail().await;
++    assert!(!state.can_start());
++}
+\ No newline at end of file

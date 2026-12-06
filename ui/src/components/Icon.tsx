@@ -1,9 +1,11 @@
 // UI line icons (24×24 grid, stroke based) are original. File/folder icons come from the
 // Catppuccin icon theme (MIT), see core/fileIcons.ts and public/icons/catppuccin/LICENSE.
-import { useEffect, useState, useSyncExternalStore, useId, type CSSProperties } from "react";
+import { useEffect, useState, useSyncExternalStore, useId, type CSSProperties, type ReactNode } from "react";
 import { fileIconId, folderEmblem, folderIconId, iconUrl, isPlainFolder } from "../core/fileIcons";
 import { folderGeometry } from "../core/folderGlyph";
 import { useStore } from "../state/store";
+import { api } from "../api/ipc";
+import { isAppBundle } from "../core/appBundle";
 
 const P: Record<string, string> = {
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
@@ -31,6 +33,9 @@ const P: Record<string, string> = {
   search: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z M20 20l-4.8-4.8",
   wand: "M4 20L16 8 M14 4l1 2 2 1-2 1-1 2-1-2-2-1 2-1z M19 11l.7 1.3L21 13l-1.3.7L19 15l-.7-1.3L17 13l1.3-.7z",
   window: "M3 5h18v14H3z M3 9h18",
+  phone: "M7 3h10a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M11 17h2",
+  wifi: "M3 9a14 14 0 0 1 18 0 M6 13a9 9 0 0 1 12 0 M9 17a4.5 4.5 0 0 1 6 0 M12 20h.01",
+  bluetooth: "M7 7l10 10-5 5V2l5 5L7 17",
   plus: "M12 5v14 M5 12h14",
   close: "M6 6l12 12 M18 6L6 18",
   chevronRight: "M9 6l6 6-6 6",
@@ -176,6 +181,43 @@ export function FolderGlyph({ size, color, url, emblem, open = false }: { size: 
     </svg>
   );
 }
+// Application icons by path and size: the object URL once loaded, null when there is none.
+const appIcons = new Map<string, string | null>();
+const appIconLoads = new Map<string, Promise<string | null>>();
+
+function loadAppIcon(key: string, path: string, size: number): Promise<string | null> {
+  let p = appIconLoads.get(key);
+  if (!p) {
+    p = api
+      .appIcon(path, size)
+      .then((png) => URL.createObjectURL(new Blob([png as BlobPart], { type: "image/png" })))
+      .catch(() => null)
+      .then((url) => (appIcons.set(key, url), url));
+    appIconLoads.set(key, p);
+  }
+  return p;
+}
+
+/** macOS: an application's own icon, like Finder's; an empty box of the same size while it loads. */
+function AppIcon({ path, size, fallback }: { path: string; size: number; fallback: ReactNode }) {
+  // One request per bucket, shared by the list, the grid and the preview.
+  const px = size <= 32 ? 32 : 128;
+  const key = `${px}\n${path}`;
+  const [url, setUrl] = useState<string | null | undefined>(() => appIcons.get(key));
+  useEffect(() => {
+    if (appIcons.has(key)) return setUrl(appIcons.get(key));
+    let live = true;
+    setUrl(undefined);
+    void loadAppIcon(key, path, px).then((u) => live && setUrl(u));
+    return () => {
+      live = false;
+    };
+  }, [key, path, px]);
+  if (url === null) return <>{fallback}</>;
+  if (url === undefined) return <span style={{ width: size, height: size, display: "inline-block" }} />;
+  return <img src={url} width={size} height={size} draggable={false} alt="" decoding="async" />;
+}
+
 /** Catppuccin (Zed) icon for a file, or a filled folder; by name when known, else by extension. */
 export function FileIcon({ entry, size = 16, open = false }: { entry: IconEntry; size?: number; open?: boolean }) {
   const light = useLightTheme();
@@ -183,10 +225,14 @@ export function FileIcon({ entry, size = 16, open = false }: { entry: IconEntry;
   const name = entry.name ?? (entry.ext ? `x.${entry.ext}` : "x");
   const id = entry.isDir ? folderIconId(entry.name ?? "", open) : fileIconId(name);
   const url = iconUrl(id, light);
+  const app = useStore((s) => !!entry.path && isAppBundle(entry, s.info?.platform));
+  const folder = <FolderGlyph size={size} color={tint} url={url} emblem={!isPlainFolder(id)} open={open} />;
   return (
     <span className="ficon" style={{ position: "relative", display: "inline-flex", flexShrink: 0 }}>
-      {entry.isDir ? (
-        <FolderGlyph size={size} color={tint} url={url} emblem={!isPlainFolder(id)} open={open} />
+      {app && entry.path ? (
+        <AppIcon path={entry.path} size={size} fallback={folder} />
+      ) : entry.isDir ? (
+        folder
       ) : (
         <img src={url} width={size} height={size} draggable={false} alt="" decoding="async" />
       )}

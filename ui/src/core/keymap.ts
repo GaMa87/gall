@@ -38,7 +38,7 @@ export type Action =
   | "focusLeft" | "focusRight"
   | "sortName" | "sortNameDesc" | "sortSize" | "sortSizeDesc" | "sortModified" | "sortModifiedDesc"
   | "sortExt" | "sortExtDesc" | "sortCreated" | "sortCreatedDesc"
-  | "gitGraph" | "gitFileHistory" | "worktrees" | "compare" | "compareClipboard" | "compareGitHead" | "compareGitLastChange" | "compareGitCommit" | "compareFolders" | "mergeFiles" | "applyPatch" | "favoritesImport"
+  | "gitGraph" | "gitFileHistory" | "worktrees" | "compare" | "compareClipboard" | "compareGitHead" | "compareGitLastChange" | "compareGitCommit" | "compareFolders" | "mergeFiles" | "applyPatch" | "favoritesImport" | "openArchiveUrl"
   // Archives and the rest of the context menu (vim / leader keys; no chords by default)
   | "extractHere" | "extractToFolder" | "extractToOther" | "compressZip" | "compressAs"
   | "reveal" | "viewNext" | "toggleFoldersOnTop" | "visualMode" | "folderSizes"
@@ -119,7 +119,7 @@ export const DEFAULT_KEYMAP: Record<Action, string[]> = {
   focusLeft: [], focusRight: [],
   sortName: ["Ctrl+F3"], sortNameDesc: [], sortSize: ["Ctrl+F6"], sortSizeDesc: [], sortModified: ["Ctrl+F5"], sortModifiedDesc: [],
   sortExt: ["Ctrl+F4"], sortExtDesc: [], sortCreated: [], sortCreatedDesc: [],
-  gitGraph: [], gitFileHistory: [], worktrees: ["Ctrl+Alt+W"], compare: ["Ctrl+Shift+D"], compareClipboard: [], compareGitHead: [], compareGitLastChange: [], compareGitCommit: [], applyPatch: [], mergeFiles: [], compareFolders: ["Ctrl+Alt+D"], favoritesImport: [],
+  gitGraph: [], gitFileHistory: [], worktrees: ["Ctrl+Alt+W"], compare: ["Ctrl+Shift+D"], compareClipboard: [], compareGitHead: [], compareGitLastChange: [], compareGitCommit: [], applyPatch: [], mergeFiles: [], compareFolders: ["Ctrl+Alt+D"], favoritesImport: [], openArchiveUrl: [],
   extractHere: [], extractToFolder: [], extractToOther: [], compressZip: [], compressAs: [],
   reveal: [], viewNext: [], toggleFoldersOnTop: [], visualMode: [],
   folderSizes: ["Ctrl+Alt+S"],
@@ -208,6 +208,7 @@ export const ACTION_LABELS: Record<Action, string> = {
   mergeFiles: "Merge three files (base, local, remote) into a result",
   applyPatch: "Apply a patch (unified, context or normal) to the files of a folder",
   favoritesImport: "Import favorites…",
+  openArchiveUrl: "Open archive from the web…",
   extractHere: "Extract here", extractToFolder: "Extract each archive to its own folder",
   extractToOther: "Extract to other browser", compressZip: "Compress to .zip", compressAs: "Compress: name and format…",
   reveal: "Show in system file manager", viewNext: "Next view (details, names, icons…)",
@@ -231,10 +232,37 @@ export function altGrChar(e: KeyLike): boolean {
 
 export const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent || "");
 
+/** The name of the tapped Ctrl key (the leader "Ctrl Ctrl"). The tap is the Control key on every
+ *  system (App.tsx listens for "Control"), so macOS writes it as Control: `platformLabel` would
+ *  turn "Ctrl" into Cmd, a key that does not open the menu. */
+export function ctrlTapName(mac = IS_MAC): string {
+  return mac ? "Control" : "Ctrl";
+}
+
+/** English texts whose "Ctrl" is that tap, not the Cmd of a chord. */
+const CTRL_TAP_TEXTS = new Set([
+  "Ctrl Ctrl", "Ctrl twice", "Ctrl twice (default)", "Ctrl once",
+  "All profiles keep custom shortcuts and Gall features. Explorer and Commander: tap Ctrl twice for the full command menu. Vim: press Space.",
+]);
+
+/** `platformLabel` for a (translated) text given by its English source: a text about the Ctrl tap
+ *  names Control on macOS. */
+export function platformText(source: string, text: string, mac = IS_MAC): string {
+  return platformLabel(CTRL_TAP_TEXTS.has(source) ? text.replace(/\bCtrl\b/g, ctrlTapName(mac)) : text, mac);
+}
+
 /** A shortcut label as the platform writes it: macOS has no Ctrl key for these chords, Cmd
  *  does them ("Ctrl+P" → "Cmd+P"; Option instead of Alt). Chords are stored with Ctrl. */
 export function platformLabel(label: string, mac = IS_MAC): string {
-  return mac ? label.replace(/\bCtrl\b/g, "Cmd").replace(/\bAlt\b/g, "Option") : label;
+  return mac ? label.replace(/\bCtrl\/Cmd\b/g, "Cmd").replace(MAC_SYSTEM_CHORD, "Control+").replace(/\bCtrl\b/g, "Cmd").replace(/\bAlt\b/g, "Option") : label;
+}
+
+/** Ctrl+Tab and Ctrl+Space stay on Control on macOS: Cmd+Tab switches applications and Cmd+Space
+ *  opens Spotlight, so those never reach Gall (Control does: Cmd and Ctrl both count as Ctrl). */
+const MAC_SYSTEM_CHORD = /\bCtrl\+(?=(?:Shift\+)?(?:Tab|Space)\b)/g;
+export function macSystemChord(keys: readonly string[]): boolean {
+  const last = keys[keys.length - 1];
+  return keys[0] === "Ctrl" && (last === "Tab" || last === "Space");
 }
 
 /** macOS: a character typed with Option, the Mac's AltGr ("@" is Option+L, "[" Option+5
@@ -280,8 +308,11 @@ export function chordOf(ev: KeyLike & { shiftKey: boolean }): string {
   return [...mods, key].join("+");
 }
 
+/** macOS names of the stored modifiers: Cmd does what Ctrl does, Option what Alt does. */
+const MOD_ALIASES: Record<string, string> = { cmd: "Ctrl", command: "Ctrl", meta: "Ctrl", "⌘": "Ctrl", option: "Alt", opt: "Alt", "⌥": "Alt" };
+
 export function normalizeChord(c: string): string {
-  const parts = c.split("+").map((p) => p.trim()).filter(Boolean);
+  const parts = c.split("+").map((p) => p.trim()).filter(Boolean).map((p) => MOD_ALIASES[p.toLowerCase()] ?? p);
   const order = ["Ctrl", "Shift", "Alt"];
   const mods = order.filter((m) => parts.some((p) => p.toLowerCase() === m.toLowerCase()));
   const key = parts.filter((p) => !order.some((m) => m.toLowerCase() === p.toLowerCase())).pop() ?? "";

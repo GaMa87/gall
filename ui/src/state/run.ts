@@ -39,6 +39,7 @@ export function run(a: Action) {
       break;
     }
     case "favoritesImport": A.openOverlay({ type: "favoritesImport" }); break;
+    case "openArchiveUrl": void A.openArchiveUrl(b); break;
     case "gitFileHistory":
     case "compareClipboard":
     case "compareGitCommit":

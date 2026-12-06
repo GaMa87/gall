@@ -617,7 +617,8 @@ mod tests {
         let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
         std::fs::write(&a, "a").unwrap();
         std::fs::write(&b, "b").unwrap();
-        let dir = std::fs::canonicalize(t.path()).unwrap();
+        // The parser's canonical form, without the Windows `\\?\` prefix.
+        let dir = gall_core::nav::path::canonicalize(t.path()).unwrap();
         let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
         let (a_s, b_s, d) = (
             a.to_str().unwrap(),

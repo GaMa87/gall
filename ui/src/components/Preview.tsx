@@ -1,7 +1,7 @@
 // File previews (P-02…P-08). Used by the details pane and the preview window.
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { tt } from "../i18n";
-import { api, fileSrc, getMediaBase, mediaSrc } from "../api/ipc";
+import { api, archiveMediaSrc, fileSrc, getMediaBase, mediaSrc } from "../api/ipc";
 import type { FileEntry, PreviewInfo, SyntaxHighlight, VideoProbe } from "../api/types";
 import {
   FFMPEG_AUDIO_CHANNELS,
@@ -25,7 +25,8 @@ import { imageRefresh, loadImageSnapshot } from "../core/imageRefresh";
 import { VIDEO_FIT_LABELS, nextVideoFit, normalizeVideoFit, videoFitStyle } from "../core/mediaFit";
 import { onFolderChanged } from "../state/controllers";
 import { segments } from "../core/diffRows";
-import { isBrowsableArchive } from "../core/archive";
+import { opensAsFolder } from "../core/archive";
+import { isAppBundle } from "../core/appBundle";
 import { parseStl, type StlMesh } from "../core/stl";
 import { createStlViewer, type StlViewer } from "../core/stlView";
 import { formatSize } from "../core/format";
@@ -34,56 +35,189 @@ import * as A from "../state/actions";
 import { getState, useStore } from "../state/store";
 import { FileIcon, Icon } from "./Icon";
 
+// Preview metadata by path, modified and size: arrowing back over a file already seen (or one
+// prefetched next to the focus) shows its preview in the same frame, with no icon in between.
+const infoCache = new Map<string, PreviewInfo>();
+const infoLoads = new Map<string, Promise<PreviewInfo | null>>();
+const INFO_CACHE_MAX = 96;
+/** Mounted preview hooks; nothing is prefetched while no preview is visible. */
+let infoConsumers = 0;
+
+const infoKey = (e: FileEntry) => `${e.path}\0${e.modified ?? ""}\0${e.size ?? ""}`;
+
+function loadInfo(entry: FileEntry): Promise<PreviewInfo | null> {
+  const key = infoKey(entry);
+  let p = infoLoads.get(key);
+  if (!p) {
+    p = api
+      .previewInfo(entry.path)
+      .then((i) => {
+        infoCache.delete(key);
+        infoCache.set(key, i);
+        if (infoCache.size > INFO_CACHE_MAX) infoCache.delete(infoCache.keys().next().value as string);
+        // Start what the preview needs next now, not after it has mounted.
+        if (i.kind === "text" && i.text != null) {
+          if (MD_EXTS.has(entry.ext)) void import("../core/markdown").catch(() => {});
+          else warmHighlight(entry.name, i.text);
+        }
+        return i;
+      })
+      .catch(() => null)
+      .finally(() => infoLoads.delete(key));
+    infoLoads.set(key, p);
+  }
+  return p;
+}
+
+/** Reads the preview metadata of files next to the focus ahead of the arrow keys. Folders are
+ *  left out (counting a large or remote folder is not worth a guess). */
+export function prefetchPreviews(entries: (FileEntry | null | undefined)[]) {
+  if (!infoConsumers) return;
+  for (const e of entries) if (e && !e.isDir && !e.cloudOnly && !infoCache.has(infoKey(e))) void loadInfo(e);
+}
+
 export function usePreviewInfo(entry: FileEntry | null): PreviewInfo | null {
   const [info, setInfo] = useState<PreviewInfo | null>(null);
   useEffect(() => {
+    infoConsumers++;
+    return () => void infoConsumers--;
+  }, []);
+  const cached = entry ? infoCache.get(infoKey(entry)) : undefined;
+  useEffect(() => {
     if (!entry) return setInfo(null);
+    if (infoCache.has(infoKey(entry))) return;
     let alive = true;
     const t = setTimeout(() => {
-      api.previewInfo(entry.path).then((i) => alive && setInfo(i)).catch(() => alive && setInfo((previous) => previous?.kind === "image" ? previous : null)); // retain images through write/rename gaps
-    }, 60); // debounce while arrowing through a list
+      loadInfo(entry).then((i) => alive && setInfo((previous) => i ?? (previous?.kind === "image" ? previous : null))); // retain images through write/rename gaps
+    }, 40); // debounce while arrowing through a list
     return () => {
       alive = false;
       clearTimeout(t);
     };
   }, [entry?.path, entry?.modified, entry?.size]);
+  if (cached) return cached;
   return info && info.entry?.path === entry?.path ? info : null;
 }
 
+/** What the preview shows while the next file's preview is on its way: the previous file's
+ *  preview stays for a moment instead of an icon that flashes and then gives way to the real
+ *  thing. A slow load still ends on the icon. */
+export function useSteadyPreview(entry: FileEntry | null, info: PreviewInfo | null, holdMs = 180) {
+  const last = useRef<{ entry: FileEntry; info: PreviewInfo } | null>(null);
+  const [, bump] = useState(0);
+  const pending = !!entry && !info;
+  useEffect(() => {
+    if (!pending) return;
+    const t = setTimeout(() => {
+      last.current = null;
+      bump((n) => n + 1);
+    }, holdMs);
+    return () => clearTimeout(t);
+  }, [pending, entry?.path, holdMs]);
+  if (entry && info) {
+    last.current = { entry, info };
+    return last.current;
+  }
+  return pending && last.current ? last.current : null;
+}
+
+/** Lines coloured first: what is on screen on arrival. Colouring the whole text costs up to a
+ *  quarter of a second at the preview limit; this prefix takes a few milliseconds, and the
+ *  colours of its lines are the ones a pass over the whole text gives. */
+const HL_HEAD_LINES = 300;
+const hlCache = new Map<string, SyntaxHighlight | null>();
+const hlLoads = new Map<string, Promise<SyntaxHighlight | null>>();
+const HL_CACHE_MAX = 64;
+
+const headOf = (text: string) => {
+  let end = -1;
+  for (let n = 0; n < HL_HEAD_LINES && (end = text.indexOf("\n", end + 1)) !== -1; n++);
+  return end === -1 ? text : text.slice(0, end);
+};
+
+/** Colours the head of `text` into the cache (also for files next to the focus). */
+function warmHighlight(name: string, text: string): Promise<SyntaxHighlight | null> {
+  const head = headOf(text);
+  const key = `${name}\0${head}`;
+  if (hlCache.has(key)) return Promise.resolve(hlCache.get(key) ?? null);
+  let p = hlLoads.get(key);
+  if (!p) {
+    p = api
+      .diffHighlight(name, head.split(/\r?\n/))
+      .catch(() => null)
+      .then((h) => {
+        hlCache.set(key, h);
+        if (hlCache.size > HL_CACHE_MAX) hlCache.delete(hlCache.keys().next().value as string);
+        hlLoads.delete(key);
+        return h;
+      });
+    hlLoads.set(key, p);
+  }
+  return p;
+}
+
 /** Source text with syntax colours (the compare view's grammars: syntect + bat's extra
- *  languages). Shown plain at once; the colours follow from the backend a moment later,
- *  and unknown languages simply stay plain. */
+ *  languages). The first screenful is coloured from the cache or within a few milliseconds;
+ *  the rest follows if the file stays in view. Unknown languages simply stay plain. */
 function CodePreview({ name, text, truncated }: { name: string; text: string; truncated?: boolean }) {
   const lines = useMemo(() => text.split(/\r?\n/), [text]);
-  const [hl, setHl] = useState<SyntaxHighlight | null>(null);
+  const headKey = useMemo(() => `${name}\0${headOf(text)}`, [name, text]);
+  const [, bump] = useState(0);
+  const [full, setFull] = useState<{ text: string; name: string; hl: SyntaxHighlight } | null>(null);
+  const head = hlCache.get(headKey) ?? null;
   useEffect(() => {
+    if (hlCache.has(headKey)) return;
     let alive = true;
-    const t = setTimeout(() => {
-      api.diffHighlight(name, lines).then((h) => alive && setHl(h)).catch(() => {});
-    }, 80); // not for every file passed while arrowing through a list
+    const t = setTimeout(() => void warmHighlight(name, text).then(() => alive && bump((n) => n + 1)), 10);
     return () => {
       alive = false;
       clearTimeout(t);
     };
-  }, [name, lines]);
+  }, [headKey, name, text]);
+  useEffect(() => {
+    if (lines.length <= HL_HEAD_LINES || (!head && hlCache.has(headKey))) return; // all coloured, or no language
+    let alive = true;
+    const t = setTimeout(() => {
+      api.diffHighlight(name, lines).then((h) => alive && h && setFull({ text, name, hl: h })).catch(() => {});
+    }, 250); // not for every file passed while arrowing through a list
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [name, text, lines, head, headKey]);
+  const hl = full && full.text === text && full.name === name ? full.hl : head;
   return (
     <pre className="pv-text" title={hl?.language}>
-      {hl
-        ? lines.map((l, i) => (
-            <Fragment key={i}>
-              {segments(l, undefined, hl.lines[i]).map(([t, , cat], j) => (cat ? <span key={j} className={`sx${cat}`}>{t}</span> : t))}
-              {i < lines.length - 1 && "\n"}
-            </Fragment>
-          ))
-        : text}
+      {lines.map((l, i) => {
+        const runs = hl?.lines[i];
+        return (
+          <Fragment key={i}>
+            {runs ? segments(l, undefined, runs).map(([t, , cat], j) => (cat ? <span key={j} className={`sx${cat}`}>{t}</span> : t)) : l}
+            {i < lines.length - 1 && "\n"}
+          </Fragment>
+        );
+      })}
       {truncated && <div style={{ color: "var(--fg-faint)", marginTop: 8 }}>… (truncated)</div>}
     </pre>
   );
 }
 
+/** An icon with a line under it. While the preview loads the line is held empty (a faint
+ * ellipsis after a moment), so the icon stays where it is when "No preview" or the item
+ * count arrives instead of jumping by half a line on every file passed with the arrows. */
+function PvIcon({ entry, big, label }: { entry: FileEntry; big?: boolean; label?: ReactNode }) {
+  const size = entry.isDir ? (big ? 120 : 72) : big ? 96 : 56;
+  return (
+    <div className="pv-icon">
+      <FileIcon entry={entry} size={size} />
+      {label == null ? <span className="pv-icon-label pv-pending" aria-hidden>…</span> : <span className="pv-icon-label">{label}</span>}
+    </div>
+  );
+}
+
 export function Preview({ entry, info, big }: { entry: FileEntry; info: PreviewInfo | null; big?: boolean }) {
   const kind = info?.kind ?? null;
-  if (!info) return <div className="pv-icon"><FileIcon entry={entry} size={big ? 96 : 56} /></div>;
+  if (!info) return <PvIcon entry={entry} big={big} />;
   // Inside an archive the webview loads the extracted copy.
   const src = info.localPath ?? entry.path;
   switch (kind) {
@@ -91,7 +225,7 @@ export function Preview({ entry, info, big }: { entry: FileEntry; info: PreviewI
       return <ImagePreview key={entry.path} path={src} w={info.width} h={info.height} />;
     case "video":
     case "audio":
-      return <MediaPreview key={entry.path} path={src} size={info.mediaBytes ?? entry.size} kind={kind} big={big} preferFfmpeg={info.useFfmpeg} />;
+      return <MediaPreview key={entry.path} path={src} size={info.mediaBytes ?? entry.size} kind={kind} big={big} preferFfmpeg={info.useFfmpeg} stream={info.stream} />;
     case "pdf":
       return <PdfPreview key={entry.path} path={src} />;
     case "model":
@@ -99,15 +233,22 @@ export function Preview({ entry, info, big }: { entry: FileEntry; info: PreviewI
     case "note":
       return <div className="pv-note">{info.text}</div>;
     case "text":
-      if (MD_EXTS.has(entry.ext)) return <MarkdownPreview key={entry.path} entry={src === entry.path ? entry : { ...entry, path: src }} fallback={info.text ?? ""} />;
+      if (MD_EXTS.has(entry.ext)) return <MarkdownPreview key={entry.path} entry={src === entry.path ? entry : { ...entry, path: src }} fallback={info.text ?? ""} complete={!info.textTruncated} />;
       return <CodePreview key={entry.path} name={entry.name} text={info.text ?? ""} truncated={info.textTruncated} />;
     case "archive":
       return (
         <div className="pv-archive">
           <div style={{ color: "var(--fg-dim)", marginBottom: 4 }}>
             <span>{info.archiveTotal} entries{info.archiveTotal > info.archive.length ? ` (first ${info.archive.length} shown)` : ""}</span>
-            {isBrowsableArchive(entry.name) && <span> · Enter opens it like a folder</span>}
+            {opensAsFolder(entry.name) && <span> · Enter opens it like a folder</span>}
           </div>
+          {info.archiveUnpacked != null && info.archivePacked ? (
+            <div className={info.archiveSuspicious ? "pv-archive-warn" : undefined} style={{ color: info.archiveSuspicious ? "var(--danger, #c0392b)" : "var(--fg-dim)", marginBottom: 4 }}>
+              {formatSize(info.archivePacked)} → {formatSize(info.archiveUnpacked)} unpacked
+              {info.archiveUnpacked > info.archivePacked ? ` (${(info.archiveUnpacked / info.archivePacked).toFixed(1)}×)` : ""}
+              {info.archiveSuspicious && <b> · {tt("Unpacks to far more than its size: possibly built to fill the disk")}</b>}
+            </div>
+          ) : null}
           {info.archive.map((a) => (
             <div key={a.name}>
               <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{a.isDir ? "📁 " : ""}{a.name}</span>
@@ -117,14 +258,9 @@ export function Preview({ entry, info, big }: { entry: FileEntry; info: PreviewI
         </div>
       );
     case "folder":
-      return <div className="pv-icon"><FileIcon entry={entry} size={big ? 120 : 72} /><span>{info.folderItems ?? 0} items</span></div>;
+      return <PvIcon entry={entry} big={big} label={isAppBundle(entry, getState().info?.platform) ? "Application" : `${info.folderItems ?? 0} items`} />;
     default:
-      return (
-        <div className="pv-icon">
-          <FileIcon entry={entry} size={big ? 96 : 56} />
-          <span>{info.binary ? "Binary file" : "No preview"}</span>
-        </div>
-      );
+      return <PvIcon entry={entry} big={big} label={info.binary ? "Binary file" : "No preview"} />;
   }
 }
 
@@ -209,13 +345,15 @@ const MD_EXTS = new Set(["md", "markdown", "mdown", "mkd"]);
 const MD_MAX_CHARS = 4 << 20;
 
 /** Rendered Markdown with a Source toggle. Links: #anchors scroll, URLs open in the browser, relative paths open with the default app after confirmation. */
-function MarkdownPreview({ entry, fallback }: { entry: FileEntry; fallback: string }) {
+function MarkdownPreview({ entry, fallback, complete }: { entry: FileEntry; fallback: string; complete: boolean }) {
   const box = useRef<HTMLDivElement>(null);
-  const [text, setText] = useState<string | null>(null);
+  // A file that fits the preview text needs no second read: it is rendered from what arrived.
+  const [text, setText] = useState<string | null>(complete ? fallback : null);
   const [source, setSource] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
+    if (complete) return setText(fallback);
     let alive = true;
     fetch(fileSrc(entry.path))
       .then((r) => (r.ok ? r.text() : Promise.reject(r.statusText)))
@@ -223,7 +361,7 @@ function MarkdownPreview({ entry, fallback }: { entry: FileEntry; fallback: stri
       .catch(() => alive && setText(fallback));
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.path, entry.modified, entry.size]);
+  }, [entry.path, entry.modified, entry.size, complete, complete ? fallback : null]);
 
   useEffect(() => {
     const el = box.current;
@@ -422,6 +560,7 @@ function NativeMediaPlayer({
   autoPlay,
   initialSeekSec,
   onError,
+  stream,
 }: {
   path: string;
   kind: "video" | "audio";
@@ -429,6 +568,7 @@ function NativeMediaPlayer({
   autoPlay: boolean;
   initialSeekSec: number;
   onError: (err: string) => void;
+  stream?: boolean;
 }) {
   const settings = useStore((s) => s.settings)!;
   const ref = useRef<HTMLVideoElement & HTMLAudioElement>(null);
@@ -501,9 +641,11 @@ function NativeMediaPlayer({
       }
     };
     const fast = setTimeout(() => check(false), 700);
-    const slow = setTimeout(() => check(true), 3000);
+    // A member still unpacking from an archive may take longer than 3 s to reach the bytes
+    // the player wants first: only a real error counts there.
+    const slow = stream ? undefined : setTimeout(() => check(true), 3000);
     return () => { clearTimeout(fast); clearTimeout(slow); };
-  }, [path]);
+  }, [path, stream]);
 
   const markLoaded = () => {
     loadedRef.current = true;
@@ -515,7 +657,7 @@ function NativeMediaPlayer({
   };
   const common = {
     ref,
-    src: mediaSrc(path),
+    src: stream ? archiveMediaSrc(path) : mediaSrc(path),
     controls: true,
     preload: (autoPlay ? "auto" : "metadata") as "auto" | "metadata",
     autoPlay,
@@ -580,12 +722,15 @@ function MediaPreview({
   kind,
   big,
   preferFfmpeg,
+  stream,
 }: {
   path: string;
   size: number;
   kind: "video" | "audio";
   big?: boolean;
   preferFfmpeg?: boolean;
+  /** Inside an archive: played by byte range while it unpacks. */
+  stream?: boolean;
 }) {
   const settings = useStore((s) => s.settings)!;
   const standbyRef = useRef<HTMLDivElement>(null);
@@ -686,6 +831,7 @@ function MediaPreview({
         autoPlay={autoPlayOnStart || Boolean(big && settings.autoplayMedia)}
         initialSeekSec={initialSeekSec}
         onError={(msg) => setNativeErr(msg)}
+        stream={stream}
       />
     );
   }

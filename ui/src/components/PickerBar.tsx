@@ -1,25 +1,25 @@
-// The bar of a file picker window (`gall --pick`, used by the xdg-desktop-portal FileChooser
-// backend): what is being asked, the file name (save), the file-type filter, Cancel and the accept
-// button. The folder panes are the normal ones; Enter on a file accepts it, Escape cancels.
+// The bar for in-window selection and `gall --pick` (the portal FileChooser).
+// Enter on a file accepts it and Escape cancels.
 import { useEffect, useRef, useState } from "react";
 import { tt } from "../i18n";
 import { api } from "../api/ipc";
-import { acceptLabel, checkPick, type Chosen } from "../core/pick";
+import type { FileEntry } from "../api/types";
+import { acceptLabel, checkPick } from "../core/pick";
 import { exists } from "../state/pick";
 import * as A from "../state/actions";
 import { controller } from "../state/controllers";
 import { getState, setState, useStore } from "../state/store";
+import { FileIcon } from "./Icon";
 import { ThemedSelect } from "./ThemedSelect";
 
 const ASK: Record<string, string> = { open: "Choose a file", save: "Save as", dir: "Choose a folder" };
 
 /** What the active browser has selected (else its focused item; a folder picker only counts what was selected). */
-function chosen(b: number, folderMode: boolean): Chosen[] {
+function chosen(b: number, folderMode: boolean): FileEntry[] {
   const c = controller(b);
   const sel = (folderMode ? c?.explicitSelection?.() : c?.selection()) ?? [];
   const f = folderMode ? null : c?.focused();
-  const list = sel.length ? sel : f ? [f] : [];
-  return list.map((e) => ({ path: e.path, name: e.name, isDir: e.isDir }));
+  return sel.length ? sel : f ? [f] : [];
 }
 
 /** An answer is being given: a second Enter or click must not answer again. */
@@ -40,9 +40,33 @@ export async function accept(typedName: string): Promise<void> {
 
 async function acceptNow(pick: NonNullable<ReturnType<typeof getState>["pick"]>, typedName: string, filter: number): Promise<void> {
   const b = A.activeBrowser();
-  const r = checkPick(pick, { dir: A.activePath(b), selection: pick.mode === "save" ? [] : chosen(b, pick.mode === "dir"), typedName, filter });
+  if ("complete" in pick && pick.mode === "open") {
+    const selection = getState().localPickSelection;
+    const error = selection.length ? pick.validate(selection) : tt("Select files or folders");
+    if (error) {
+      A.notify(error, "warn");
+      return;
+    }
+    setState({ pick: null, localPickSelection: [] });
+    pick.complete(selection);
+    return;
+  }
+  const directory = A.activePath(b);
+  const local = "complete" in pick;
+  const r = checkPick(pick, { dir: directory, selection: local || pick.mode === "save" ? [] : chosen(b, pick.mode === "dir"), typedName, filter });
   if (!r.ok) {
-    A.notify(r.error, "warn");
+    A.notify(local ? tt("Enter a valid file name.") : r.error, "warn");
+    return;
+  }
+  if (local) {
+    const error = await pick.validate(directory);
+    if (getState().pick !== pick || A.activePath(A.activeBrowser()) !== directory) return;
+    if (error) {
+      A.notify(error, "warn");
+      return;
+    }
+    setState({ pick: null, localPickSelection: [] });
+    pick.complete(r.paths[0]);
     return;
   }
   if (pick.mode === "save") {
@@ -57,9 +81,25 @@ async function acceptNow(pick: NonNullable<ReturnType<typeof getState>["pick"]>,
   await api.pickFinish(r.paths, pick.filters.length ? filter : null, pick.choices.map((c) => [c.id, values[c.id] ?? c.initial] as [string, string])).catch(A.fail);
 }
 
+function cancel() {
+  const { pick } = getState();
+  if (!pick) return;
+  if ("complete" in pick) {
+    setState({ pick: null, localPickSelection: [] });
+    pick.complete(null);
+    return;
+  }
+  void api.pickCancel().catch(() => {});
+}
+
 export function PickerBar() {
   const pick = useStore((s) => s.pick);
-  const [name, setName] = useState(pick?.name ?? "");
+  const selected = useStore((s) => s.localPickSelection);
+  const directory = useStore((s) => s.pick && "complete" in s.pick && s.pick.mode !== "open"
+    ? A.activePath(s.session?.activeBrowser ?? 0)
+    : "");
+  const [typed, setTyped] = useState<{ picker: typeof pick; name: string }>();
+  const name = typed && typed.picker === pick ? typed.name : pick?.name ?? "";
   const filter = useStore((s) => s.pickFilter);
   const choiceValues = useStore((s) => s.pickChoices);
   const input = useRef<HTMLInputElement>(null);
@@ -67,8 +107,10 @@ export function PickerBar() {
   latest.current = { name };
 
   useEffect(() => {
-    if (pick?.mode === "save") setTimeout(() => input.current?.select(), 200);
-  }, [pick?.mode]);
+    if (pick?.mode !== "save") return;
+    const timeout = setTimeout(() => input.current?.select(), 200);
+    return () => clearTimeout(timeout);
+  }, [pick]);
 
   // Escape cancels, unless a dialog or menu has it, or text is being edited.
   useEffect(() => {
@@ -89,7 +131,8 @@ export function PickerBar() {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
       e.preventDefault();
-      void api.pickCancel().catch(() => {});
+      if ("complete" in pick) e.stopPropagation();
+      cancel();
     };
     // Capture phase: before "Open with…" (Ctrl+Enter) of the file list sees the key.
     window.addEventListener("keydown", onKey, true);
@@ -97,14 +140,55 @@ export function PickerBar() {
   }, [pick]);
 
   if (!pick) return null;
+  const nameInput = pick.mode === "save" && (
+    <input ref={input} className="pick-name" type="text" value={name} spellCheck={false} aria-label={tt("File name")}
+      placeholder={"complete" in pick ? tt("File name") : undefined}
+      onChange={(e) => setTyped({ picker: pick, name: e.target.value })}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") { e.preventDefault(); void accept(name); }
+        else if (e.key === "Escape") { e.preventDefault(); cancel(); }
+      }} />
+  );
+  if ("complete" in pick) return (
+    <section className="pick-bar pick-transfer" aria-label={tt("File picker")}>
+      <div className="pick-transfer-heading">
+        <strong className="pick-ask">{pick.title}</strong>
+        {nameInput}
+        <div className="pick-transfer-actions">
+          <button className="btn" onClick={cancel}>{tt("Cancel")}</button>
+          <button className="btn primary"
+            disabled={pick.mode === "open" ? !selected.length : pick.mode === "save" && !name.trim()}
+            onClick={() => void accept(name)}>{acceptLabel(pick)}</button>
+        </div>
+      </div>
+      {pick.mode === "open" ? (
+        <div className="pick-transfer-selection">
+          <span className="pick-transfer-count" role="status">
+            {selected.length ? tt("Selected ({count})", { count: selected.length }) : tt("Select files or folders")}
+          </span>
+          {selected.length > 0 && (
+            <ul className="pick-transfer-items" aria-label={tt("Selected items")} tabIndex={0}>
+              {selected.map((entry) => (
+                <li key={entry.path} title={entry.path}>
+                  <FileIcon entry={entry} size={14} />
+                  <span>{entry.name}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <div className="pick-transfer-destination">
+          <span className="pick-transfer-count">{tt("Destination folder")}</span>
+          <bdi dir="ltr">{directory}</bdi>
+        </div>
+      )}
+    </section>
+  );
   return (
     <div className="pick-bar" role="group" aria-label={tt("File picker")}>
       <span className="pick-ask">{pick.title || ASK[pick.mode]}</span>
-      {pick.mode === "save" && (
-        <input ref={input} className="pick-name" type="text" value={name} spellCheck={false} aria-label={tt("File name")}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void accept(name); } else if (e.key === "Escape") { e.preventDefault(); void api.pickCancel().catch(() => {}); } }} />
-      )}
+      {nameInput}
       {pick.filters.length > 0 && (
         <ThemedSelect value={String(filter)} onChange={(e) => setState({ pickFilter: Number(e.target.value) })}>
           {pick.filters.map((f, i) => <option key={i} value={i}>{f.name}</option>)}
@@ -126,7 +210,7 @@ export function PickerBar() {
         </label>
       ))}
       <span className="pick-gap" />
-      <button className="btn" onClick={() => void api.pickCancel().catch(() => {})}>{tt("Cancel")}</button>
+      <button className="btn" onClick={cancel}>{tt("Cancel")}</button>
       <button className="btn primary" onClick={() => void accept(name)}>{acceptLabel(pick)}</button>
     </div>
   );

@@ -681,6 +681,12 @@ export async function runSelfTest() {
     await gitSelftest.finish();
     return;
   }
+  if (mode === "drop-portal") {
+    const { runDropPortalSelfTest } = await import("./selftestDropPortal");
+    await runDropPortalSelfTest(gitSelftest, activePath(0));
+    await gitSelftest.finish();
+    return;
+  }
   if (mode === "patch-import") {
     const { runPatchImportSelfTest } = await import("./selftestPatchImport");
     await runPatchImportSelfTest(gitSelftest, activePath(0));
@@ -755,6 +761,10 @@ export async function runSelfTest() {
   // Make sure we are on screen and at a normal dual-pane width (tiling compositors
   // such as Hyprland can hand out a half-screen tile before auto-floating takes over).
   await getCurrentWindow().setFocus().catch(() => {});
+  // The start state, read before the window is made smaller for the scenarios: the "title bar"
+  // step checks it (on macOS unmaximize works at once, so a later read says "not maximized").
+  const startMaximized = await getCurrentWindow().isMaximized().catch(() => false);
+  const startFillsScreen = innerWidth >= screen.availWidth - 8 && innerHeight >= screen.availHeight - 8;
   await getCurrentWindow().unmaximize().catch(() => {});
   if (window.innerWidth < 1200 || window.innerHeight < 760) {
     await setWindowSize(1366, 800);
@@ -1525,10 +1535,8 @@ export async function runSelfTest() {
   });
 
   await step("title bar", async () => {
-    const win = getCurrentWindow();
     // A tiled window of a compositor such as Sway fills the screen without reporting the state.
-    const maximized = await win.isMaximized();
-    const fillsScreen = innerWidth >= screen.availWidth - 8 && innerHeight >= screen.availHeight - 8;
+    const maximized = startMaximized, fillsScreen = startFillsScreen;
     log(maximized || fillsScreen, "window starts maximized (default setting)", maximized ? "" : `reported not maximized; fills the screen: ${fillsScreen}`);
     log($(".wordmark")?.textContent === "Gall", "wordmark shown");
     const pathBtn = $(".tb-path");
@@ -2448,6 +2456,24 @@ async function runWindowOverlaysSelfTest() {
     await shot("window-overlay-new-folder");
     key("Escape", {}, $(".modal input"));
     await until(() => !$(".modal"));
+    A.openOverlay({ type: "trash" });
+    await verifyOverlay("Trash window", ".trash-win");
+    await until(() => !$(".trash-win .tw-pending"), 5000);
+    {
+      // The macOS note above the list must stay one short band: its text takes the free width
+      // and the button keeps its own size, so the list, its header and the footer stay visible.
+      const win = $(".trash-win")?.getBoundingClientRect();
+      const note = $(".trash-win .fda-banner")?.getBoundingClientRect();
+      const results = $(".trash-win .results")?.getBoundingClientRect();
+      const foot = $(".trash-win .tw-foot")?.getBoundingClientRect();
+      const fmt = (r?: DOMRect) => r ? `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}` : "none";
+      log(!!win && !!results && !!foot && (!note || note.height <= 90) && results.height >= 120 && foot.bottom <= win.bottom + 1,
+        "the Trash window keeps its note short and shows the list and footer",
+        `window ${fmt(win)}, note ${fmt(note)}, list ${fmt(results)}, footer ${fmt(foot)}`);
+    }
+    await shot("window-overlay-trash");
+    A.openOverlay(null);
+    await until(() => !$(".trash-win"));
     await A.setLayout("standard");
     const second = await until(() => $$(".browser").filter((el) => el.getBoundingClientRect().width > 0)[1]);
     log(visibleImmediately(second), "the second file pane opens fully visible");

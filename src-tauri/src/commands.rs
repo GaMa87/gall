@@ -203,6 +203,53 @@ pub fn window_frame_ready(window: tauri::WebviewWindow) {
     let _ = window;
 }
 
+/// Shows or hides the native traffic lights of the calling window and answers where the last
+/// of them ends, in logical pixels from the window's left edge, so the title bar leaves exactly
+/// that much room (their size differs between macOS versions). Elsewhere the title bar draws
+/// its own buttons, and this does nothing and answers `None`.
+#[tauri::command]
+pub fn window_set_buttons_visible(window: tauri::WebviewWindow, visible: bool) -> R<Option<f64>> {
+    #[cfg(target_os = "macos")]
+    {
+        let target = window.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .run_on_main_thread(move || {
+                use objc2_app_kit::{NSWindow, NSWindowButton};
+                let mut right = None;
+                if let Ok(ptr) = target.ns_window().map(|p| p.cast::<NSWindow>()) {
+                    if !ptr.is_null() {
+                        // SAFETY: `ns_window` is the live NSWindow of this webview window, and
+                        // AppKit is used on the main thread only.
+                        let ns: &NSWindow = unsafe { &*ptr };
+                        for kind in [
+                            NSWindowButton::CloseButton,
+                            NSWindowButton::MiniaturizeButton,
+                            NSWindowButton::ZoomButton,
+                        ] {
+                            if let Some(button) = ns.standardWindowButton(kind) {
+                                button.setHidden(!visible);
+                                let f = button.frame();
+                                right = Some(f.origin.x + f.size.width);
+                            }
+                        }
+                    }
+                }
+                let _ = tx.send(right);
+            })
+            .map_err(e)?;
+        Ok(rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .ok()
+            .flatten())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, visible);
+        Ok(None)
+    }
+}
+
 /// Minimizes the calling window, routing through Omarchy's floating-workspace dock script on
 /// Hyprland floating workspaces (where `xdg_toplevel.set_minimized` is ignored).
 #[tauri::command]
@@ -2272,7 +2319,10 @@ fn video_probe_guarded(
     cache: &Path,
     cancel: &AtomicBool,
 ) -> preview::video::VideoProbe {
-    if gall_core::fs::gvfs::is_slow_or_gvfs_mount(path) {
+    // A member inside an archive streams by range; probing would extract it whole first.
+    if gall_core::fs::gvfs::is_slow_or_gvfs_mount(path)
+        || archive_view::split(path).is_some_and(|(_, inner)| !inner.is_empty())
+    {
         return preview::video::VideoProbe {
             platform: std::env::consts::OS.into(),
             ..Default::default()
@@ -2785,6 +2835,49 @@ fn real_path(path: &Path) -> R<PathBuf> {
         .map_err(e)
 }
 
+/// Opens an archive on the web for browsing: returns the local path that stands for it.
+#[tauri::command]
+pub async fn archive_open_url(url: String) -> R<PathBuf> {
+    tauri::async_runtime::spawn_blocking(move || gall_core::fs::remote::open(&url).map_err(e))
+        .await
+        .map_err(e)?
+}
+
+/// An archive (or a folder inside one) as a real folder in the cache, for comparing.
+#[tauri::command]
+pub async fn archive_tree(path: PathBuf) -> R<PathBuf> {
+    tauri::async_runtime::spawn_blocking(move || archive_view::materialize_tree(&path).map_err(e))
+        .await
+        .map_err(e)?
+}
+
+/// What extracting an archive would write, to warn before a likely zip bomb.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveSummary {
+    files: usize,
+    unpacked: u64,
+    packed: u64,
+    suspicious: bool,
+}
+
+#[tauri::command]
+pub async fn archive_summary(path: PathBuf) -> R<ArchiveSummary> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (archive, _) = archive_view::split(&path)
+            .ok_or_else(|| format!("{} is not an archive Gall can browse", path.display()))?;
+        let (files, unpacked, packed, suspicious) = archive_view::summary(&archive).map_err(e)?;
+        Ok(ArchiveSummary {
+            files,
+            unpacked,
+            packed,
+            suspicious,
+        })
+    })
+    .await
+    .map_err(e)?
+}
+
 /// Real files for paths that may lie inside archives (copy, clipboard, drag out).
 #[tauri::command]
 pub async fn archive_materialize(paths: Vec<PathBuf>) -> R<Vec<PathBuf>> {
@@ -3015,7 +3108,7 @@ pub async fn open_with_command(app: AppHandle, path: PathBuf, command: String) -
 #[tauri::command]
 pub async fn reveal_path(app: AppHandle, window: tauri::WebviewWindow, path: String) -> R<()> {
     // Inside an archive: show the archive file itself.
-    let path = archive_view::split(Path::new(&path))
+    let path = archive_view::split_outer(Path::new(&path))
         .map(|(ar, _)| ar.to_string_lossy().into_owned())
         .unwrap_or(path);
     #[cfg(target_os = "linux")]
@@ -3158,17 +3251,27 @@ pub struct ResolvedPath {
     exists: bool,
 }
 
-/// Expands and normalises a user-typed path.
+/// Resolves a user-typed path or checks a literal path supplied by Gall.
 #[tauri::command]
-pub async fn path_resolve(input: String, base: Option<String>) -> ResolvedPath {
+pub async fn path_resolve(
+    input: String,
+    base: Option<String>,
+    literal: Option<bool>,
+) -> ResolvedPath {
     let fallback = input.clone();
-    tauri::async_runtime::spawn_blocking(move || resolve_path(input, base))
-        .await
-        .unwrap_or(ResolvedPath {
-            path: fallback,
-            is_dir: false,
-            exists: false,
-        })
+    tauri::async_runtime::spawn_blocking(move || {
+        if literal.unwrap_or(false) {
+            describe_path(PathBuf::from(input))
+        } else {
+            resolve_path(input, base)
+        }
+    })
+    .await
+    .unwrap_or(ResolvedPath {
+        path: fallback,
+        is_dir: false,
+        exists: false,
+    })
 }
 
 fn resolve_path(input: String, base: Option<String>) -> ResolvedPath {
@@ -3193,6 +3296,10 @@ fn resolve_path(input: String, base: Option<String>) -> ResolvedPath {
             p = Path::new(&b).join(p);
         }
     }
+    describe_path(p)
+}
+
+fn describe_path(p: PathBuf) -> ResolvedPath {
     let p = npath::canonicalize(&p).unwrap_or(p);
     ResolvedPath {
         exists: p.exists(),
@@ -4159,6 +4266,27 @@ pub fn open_full_disk_access_settings() -> R<()> {
     }
 }
 
+/// macOS: opens System Settings › Wi-Fi, where the user joins a phone's hotspot so the phone
+/// can send to this Mac without a shared network.
+#[tauri::command]
+pub fn open_wifi_settings() -> R<()> {
+    #[cfg(target_os = "macos")]
+    {
+        gall_core::util::cmdline::spawn(
+            &[
+                "/usr/bin/open".to_string(),
+                "x-apple.systempreferences:com.apple.wifi-settings-extension".to_string(),
+            ],
+            None,
+        )
+        .map_err(e)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Wi-Fi settings are only available on macOS".into())
+    }
+}
+
 #[tauri::command]
 pub fn clip_clear_files(state: State<'_, AppState>) {
     *state.clipboard.lock().unwrap() = FileClipboard::default();
@@ -4505,6 +4633,51 @@ pub async fn read_bytes(path: PathBuf, offset: u64, len: u64) -> R<tauri::ipc::R
     .await
     .map_err(e)??;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// macOS: the icon Finder shows for `path` (an application's own icon for a `.app`),
+/// as a PNG of `size` points at the main screen's scale; an error elsewhere.
+#[tauri::command]
+pub async fn app_icon(path: PathBuf, size: u32) -> R<tauri::ipc::Response> {
+    let size = size.clamp(16, 256);
+    let bytes = tauri::async_runtime::spawn_blocking(move || icon_png(&path, size))
+        .await
+        .map_err(e)??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[cfg(target_os = "macos")]
+fn icon_png(path: &Path, size: u32) -> R<Vec<u8>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
+    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+
+    if !path.exists() {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    objc2::rc::autoreleasepool(|_| {
+        // `iconForFile:` and image drawing are thread safe (AppKit thread safety summary).
+        let icon = NSWorkspace::sharedWorkspace()
+            .iconForFile(&NSString::from_str(&path.to_string_lossy()));
+        // In points: without a context AppKit picks the main screen's scale (2x on Retina).
+        let pt = f64::from(size);
+        let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(pt, pt));
+        // SAFETY: `rect` is a valid pointer for the call; no context or hints.
+        let cg = unsafe { icon.CGImageForProposedRect_context_hints(&mut rect, None, None) }
+            .ok_or_else(|| "No icon image".to_string())?;
+        let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
+        // SAFETY: an empty properties dictionary is valid for PNG encoding.
+        let png = unsafe {
+            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+        }
+        .ok_or_else(|| "Cannot encode the icon as PNG".to_string())?;
+        Ok(png.to_vec())
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn icon_png(_path: &Path, _size: u32) -> R<Vec<u8>> {
+    Err("Native icons are read on macOS only".into())
 }
 
 /// Drags `paths` as real files, so other apps (Explorer, Finder, mail, Chromium, terminals)
@@ -5743,6 +5916,21 @@ pub async fn default_file_manager_restore(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn app_icon_is_a_png_of_the_requested_size() {
+        let app = std::path::Path::new("/System/Applications/Calculator.app");
+        if !app.is_dir() {
+            return;
+        }
+        let png = super::icon_png(app, 32).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let img = image::load_from_memory(&png).unwrap();
+        assert_eq!(img.width(), img.height());
+        assert!((32..=96).contains(&img.width()), "{} px", img.width());
+        assert!(super::icon_png(std::path::Path::new("/no/such.app"), 32).is_err());
+    }
+
     use super::{
         classify_clipboard_text, hyprland_resize_lua, hyprland_window_geometry, ActionTargetInput,
         ClipContent, SelftestCaptureMode,

@@ -281,8 +281,8 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     // One registry: a remapped key works, and the button, the hint bar, the ? sheet and the menu show it.
     await h.updateSettings({ shortcuts: { "git.history.tools.bisect": "Z", "git.common.tools": "Ctrl+G" } }); await sleep(250);
     const toolsCap = () => $(".gg-advanced-button kbd")?.textContent ?? "";
-    log(/^(Ctrl|Cmd)\+g$/.test(toolsCap()), "a remapped key is shown on the Tools button", toolsCap());
-    log(/(Ctrl|Cmd)\+g tools/.test(footer()) && !footer().includes("x tools"), "a remapped key is shown in the hint bar", footer());
+    log(/^(Ctrl|Cmd)\+G$/.test(toolsCap()), "a remapped key is shown on the Tools button", toolsCap());
+    log(/(Ctrl|Cmd)\+G tools/.test(footer()) && !footer().includes("x tools"), "a remapped key is shown in the hint bar", footer());
     key("b", {}, document.activeElement); await sleep(400);
     log(!$(".git-advanced"), "the old key of a remapped command does nothing");
     key("Z", { shiftKey: true }, document.activeElement); await sleep(600);
@@ -295,7 +295,7 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     key("Escape", {}, document.activeElement); await sleep(250);
     key("F10", { shiftKey: true }, document.activeElement); await sleep(500);
     const menuKeys = $$(".menu .mi").map((row) => `${$(".lbl", row)?.textContent}=${$(".sc", row)?.textContent ?? ""}`);
-    log(menuKeys.some((row) => /^Checkout selected commit…=c$/.test(row)) && menuKeys.some((row) => /^Mark comparison base \/ compare=(Ctrl|Cmd)\+e$/.test(row)), "the context menu shows the Git keys, not chords of the file list", menuKeys.join(" | "));
+    log(menuKeys.some((row) => /^Checkout selected commit…=c$/.test(row)) && menuKeys.some((row) => /^Mark comparison base \/ compare=(Ctrl|Cmd)\+E$/.test(row)), "the context menu shows the Git keys, not chords of the file list", menuKeys.join(" | "));
     await shot("workspace-menu-keys");
     key("Escape", {}, document.body); await sleep(300);
     const hint = () => $$<HTMLButtonElement>(".gg-hint").find((row) => row.textContent?.includes("tools"));
@@ -608,9 +608,24 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
       && (await repo()).refs.some((ref) => ref.fullName === "refs/tags/review-tag"), "a rejected tag push reports the failure and keeps the newly created local tag");
     await press("Refs", $(".gg-side-tabs")!); await sleep(100);
     log(!$$(".gg-side-row").some((r) => r.textContent?.includes("review-tag")), "tags are not listed among branches");
-    await press("Remotes", $(".gg-side-tabs")!); await sleep(100);
-    click($$(".gg-side-row").find((r) => r.textContent?.includes("origin"))!);
-    await sleep(80); key("f", {}, $(".gg-sidebar")); await settle(); log(!!$(".gg-output") && !$(".gg-error") && !!(await repo()).refs.some((ref) => ref.fullName === "refs/remotes/origin/main"), "fetch completes through cancellable remote job");
+    const fetchOrigin = async () => {
+      await press("Remotes", $(".gg-side-tabs")!); await sleep(100);
+      click($$(".gg-side-row").find((r) => r.textContent?.includes("origin"))!);
+      await sleep(80); key("f", {}, $(".gg-sidebar")); await settle();
+    };
+    // The local review-tag now differs from origin's, so Git refuses to overwrite it; the collapsed
+    // error bar shows only its first line, which must be that reason, not the bare "From <url>".
+    await fetchOrigin();
+    const fetchError = $(".gg-error p")?.textContent ?? "";
+    log(fetchError.startsWith("! [rejected]") && fetchError.split("\n")[0].includes("review-tag"), "a fetch that would overwrite a local tag says so in its first line", fetchError.split("\n")[0]);
+    await press("Tags", $(".gg-side-tabs")!); await sleep(100);
+    const staleTag = (await until(() => $<HTMLElement>(tagRow("review-tag"))))!;
+    staleTag.focus(); click(staleTag);
+    await until(() => staleTag.classList.contains("selected"));
+    key("d", {}, staleTag);
+    await dialog("Delete tag"); await settle();
+    await fetchOrigin();
+    log(!!$(".gg-output") && !$(".gg-error") && !!(await repo()).refs.some((ref) => ref.fullName === "refs/remotes/origin/main"), "fetch completes through cancellable remote job", `output ${!!$(".gg-output")} · error ${$(".gg-error")?.textContent?.slice(0, 300) ?? "none"}`);
     const remoteBeforePush = (await repo()).refs.find((ref) => ref.fullName === "refs/remotes/origin/main")?.id;
     const rewrittenHead = (await repo()).head;
     await selectedKey("P"); await dialog("Push");

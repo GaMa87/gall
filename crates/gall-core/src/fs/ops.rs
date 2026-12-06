@@ -2407,6 +2407,10 @@ type Tick<'a> = dyn FnMut(u64) + 'a;
 
 const CHUNK: usize = 1 << 20;
 
+/// Below this size macOS copies a file with a plain read and write.
+#[cfg(target_os = "macos")]
+const SMALL_FILE: u64 = 256 << 10;
+
 /// Copies one file. `durable`: the data is on the disk (fsync) before returning, for
 /// moves that delete the source next.
 fn copy_file(
@@ -2421,6 +2425,10 @@ fn copy_file(
     }
     #[cfg(target_os = "macos")]
     if clone_apfs(src, dst, cancel, tick, durable)? {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if copy_file_windows(src, dst, cancel, tick, durable)? {
         return Ok(());
     }
     let mut r = fs::File::open(src).ctx("open", src)?;
@@ -2439,12 +2447,18 @@ fn copy_file(
     let tmp_guard = DeleteOnDrop(Some(dst.to_path_buf()));
     #[cfg(target_os = "linux")]
     let in_kernel = copy_in_kernel(&r, &w, src, cancel, tick)?;
+    // A small file is one read and one write: `fcopyfile` would cost more in setting
+    // up its state than the copy itself.
     #[cfg(target_os = "macos")]
-    let in_kernel = copy_in_kernel_macos(&r, &w, src, cancel, tick)?;
+    let in_kernel = meta.len() >= SMALL_FILE && copy_in_kernel_macos(&r, &w, src, cancel, tick)?;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let in_kernel = false;
     if !in_kernel {
-        let mut buf = vec![0u8; CHUNK];
+        // No larger than the file (a 1 MB buffer zeroed for a 4 KB file costs more than
+        // copying it); one byte over, so the end shows without a second full buffer.
+        let size = usize::try_from(meta.len().saturating_add(1))
+            .map_or(CHUNK, |n| n.clamp(8 << 10, CHUNK));
+        let mut buf = vec![0u8; size];
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(CoreError::Cancelled);
@@ -2472,6 +2486,204 @@ fn copy_file(
     Ok(())
 }
 
+/// The extended-length spelling (`\\?\C:\…`, `\\?\UNC\server\…`) of an absolute path
+/// that a direct Win32 call would refuse as longer than `MAX_PATH`. `std::fs` adds the
+/// prefix by itself; calls such as `CopyFileExW` do not. Shorter, relative and already
+/// verbatim paths are returned as they are.
+#[cfg(any(windows, test))]
+fn long_path_windows(p: &Path) -> PathBuf {
+    /// `CreateDirectoryW` leaves room for an 8.3 name, so it is the lowest limit.
+    const LIMIT: usize = 248;
+    let s = p.to_string_lossy();
+    if s.encode_utf16().count() < LIMIT || s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
+        return p.to_path_buf();
+    }
+    // Verbatim paths take neither `/` nor `.` and `..` components.
+    let mut parts: Vec<&str> = Vec::new();
+    let (prefix, rest) = if let Some(unc) = s.strip_prefix(r"\\").or_else(|| s.strip_prefix("//")) {
+        (r"\\?\UNC\", unc)
+    } else if s.len() > 2 && s.as_bytes()[1] == b':' && matches!(s.as_bytes()[2], b'\\' | b'/') {
+        (r"\\?\", &s[..])
+    } else {
+        return p.to_path_buf();
+    };
+    for part in rest.split(['\\', '/']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                // Never above the drive or the share.
+                let floor = if prefix == r"\\?\" { 1 } else { 2 };
+                if parts.len() > floor {
+                    parts.pop();
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    PathBuf::from(format!("{prefix}{}", parts.join(r"\")))
+}
+
+/// Windows: copies with `CopyFileExW`, as Explorer does. The system reads and writes in
+/// large overlapped chunks, copies attributes, times and alternate streams in the same
+/// call, lets a network share copy on the server (SMB server-side copy, ODX) instead of
+/// sending the bytes through this machine, and skips the cache for large files. Returns
+/// `Ok(false)` before anything is written when the call is refused as unsupported, so
+/// the caller copies the bytes itself.
+#[cfg(windows)]
+fn copy_file_windows(
+    src: &Path,
+    dst: &Path,
+    cancel: &AtomicBool,
+    tick: &mut Tick,
+    durable: bool,
+) -> Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        CopyFileExW, FlushFileBuffers, COPYFILE_FLAGS, COPYPROGRESSROUTINE_PROGRESS,
+        COPY_FILE_ALLOW_DECRYPTED_DESTINATION, COPY_FILE_FAIL_IF_EXISTS, COPY_FILE_NO_BUFFERING,
+        LPPROGRESS_ROUTINE_CALLBACK_REASON, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    };
+
+    /// From this size on the copy bypasses the file cache (as Explorer and robocopy /J
+    /// do): a large file would only push everything else out of it.
+    const UNBUFFERED_FROM: u64 = 256 << 20;
+    const ERROR_FILE_EXISTS: i32 = 80;
+    const ERROR_ALREADY_EXISTS: i32 = 183;
+    const ERROR_REQUEST_ABORTED: i32 = 1235;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+
+    struct Ctx<'a, 'b> {
+        cancel: &'a AtomicBool,
+        tick: &'a mut Tick<'b>,
+        /// Bytes of the main stream reported so far (alternate streams are not counted:
+        /// `measure` counts only the file's length).
+        reported: u64,
+        len: u64,
+        durable: bool,
+        flush_failed: bool,
+    }
+
+    unsafe extern "system" fn progress(
+        _total_size: i64,
+        _total_done: i64,
+        stream_size: i64,
+        stream_done: i64,
+        stream: u32,
+        _reason: LPPROGRESS_ROUTINE_CALLBACK_REASON,
+        _src: HANDLE,
+        dst: HANDLE,
+        data: *const std::ffi::c_void,
+    ) -> COPYPROGRESSROUTINE_PROGRESS {
+        // SAFETY: `data` is the `Ctx` below, alive for the whole `CopyFileExW` call, which
+        // calls back on this thread only.
+        let ctx = unsafe { &mut *(data as *mut Ctx<'_, '_>) };
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return PROGRESS_CANCEL;
+        }
+        if stream == 1 {
+            let done = (stream_done.max(0) as u64).min(ctx.len);
+            if done > ctx.reported {
+                (ctx.tick)(done - ctx.reported);
+                ctx.reported = done;
+            }
+        }
+        // The destination handle can write, so it can flush (a read-only copy could not
+        // be opened for that afterwards). Each stream is flushed once it is complete.
+        if ctx.durable && stream_done == stream_size {
+            // SAFETY: the destination handle `CopyFileExW` passes, open during the call.
+            if unsafe { FlushFileBuffers(dst) }.is_err() {
+                ctx.flush_failed = true;
+                return PROGRESS_CANCEL;
+            }
+        }
+        PROGRESS_CONTINUE
+    }
+
+    let len = fs::metadata(src).ctx("open", src)?.len();
+    let wide = |p: &Path| -> Vec<u16> {
+        long_path_windows(p)
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect()
+    };
+    let (from, to) = (wide(src), wide(dst));
+    // An encrypted (EFS) file is copied decrypted where the destination cannot encrypt
+    // (a USB drive, a share), as the byte loop did, instead of failing.
+    let base: COPYFILE_FLAGS = COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_ALLOW_DECRYPTED_DESTINATION;
+    let mut flags = base;
+    if len >= UNBUFFERED_FROM {
+        flags |= COPY_FILE_NO_BUFFERING;
+    }
+    loop {
+        let mut ctx = Ctx {
+            cancel,
+            tick: &mut *tick,
+            reported: 0,
+            len,
+            durable,
+            flush_failed: false,
+        };
+        // SAFETY: NUL-terminated wide paths; `ctx` outlives the call.
+        let res = unsafe {
+            CopyFileExW(
+                PCWSTR(from.as_ptr()),
+                PCWSTR(to.as_ptr()),
+                Some(progress),
+                Some(&mut ctx as *mut Ctx<'_, '_> as *const std::ffi::c_void),
+                None,
+                flags,
+            )
+        };
+        let (reported, flush_failed) = (ctx.reported, ctx.flush_failed);
+        let Err(e) = res else {
+            if reported < len {
+                tick(len - reported);
+            }
+            tick(0);
+            return Ok(true);
+        };
+        let hr = e.code().0 as u32;
+        let err = if hr & 0xFFFF_0000 == 0x8007_0000 {
+            std::io::Error::from_raw_os_error((hr & 0xFFFF) as i32)
+        } else {
+            std::io::Error::other(e)
+        };
+        let code = err.raw_os_error();
+        // Someone else's file: never removed.
+        if matches!(code, Some(ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS)) {
+            return Err(CoreError::io("create", dst, err));
+        }
+        // `CopyFileExW` removes what it wrote when it fails or is cancelled; this makes
+        // sure (the file is ours: it did not exist before).
+        let _ = fs::remove_file(dst);
+        if flush_failed {
+            return Err(CoreError::io("sync", dst, std::io::Error::last_os_error()));
+        }
+        if cancel.load(Ordering::Relaxed) || code == Some(ERROR_REQUEST_ABORTED) {
+            return Err(CoreError::Cancelled);
+        }
+        // Some file systems (and drivers) refuse unbuffered access: once without it, then
+        // the byte loop.
+        let unsupported = matches!(
+            code,
+            Some(ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED | ERROR_INVALID_FUNCTION)
+        );
+        if unsupported && reported == 0 {
+            if flags.contains(COPY_FILE_NO_BUFFERING) {
+                flags = base;
+                continue;
+            }
+            return Ok(false);
+        }
+        return Err(CoreError::io("copy", src, err));
+    }
+}
+
 /// macOS: attempts an atomic copy-on-write APFS clone via `clonefile(2)`.
 /// Instant and zero extra disk blocks on the same APFS volume while preserving data,
 /// mode, timestamps, and extended attributes. Returns `Ok(false)` when cloning is not
@@ -2492,12 +2704,6 @@ fn clone_apfs(
     if cancel.load(Ordering::Relaxed) {
         return Err(CoreError::Cancelled);
     }
-    // Verify the source is readable before cloning (preserves error semantics for
-    // unreadable mode-0000 files where `clonefile` might succeed for the owner).
-    let src_file = fs::File::open(src).ctx("open", src)?;
-    let meta = src_file.metadata().ctx("stat", src)?;
-    drop(src_file);
-
     let Ok(src_c) = CString::new(src.as_os_str().as_bytes()) else {
         return Ok(false);
     };
@@ -2505,6 +2711,20 @@ fn clone_apfs(
         return Ok(false);
     };
 
+    // A folder pair that already refused a clone as another volume refuses it for every
+    // file in it: not asked again (per thread, the last pair).
+    thread_local! {
+        static CROSS: std::cell::RefCell<Option<(PathBuf, PathBuf)>> = const { std::cell::RefCell::new(None) };
+    }
+    let parents = (src.parent(), dst.parent());
+    let known_cross = CROSS.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|(a, b)| Some(a.as_path()) == parents.0 && Some(b.as_path()) == parents.1)
+    });
+    if known_cross {
+        return Ok(false);
+    }
     // SAFETY: NUL-terminated path pointers; `flags = 0` follows symlinks on `src`
     // (matching `File::open`) and atomically fails with `EEXIST` if `dst` exists.
     let rc = unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) };
@@ -2513,12 +2733,23 @@ fn clone_apfs(
         if err.raw_os_error() == Some(libc::EEXIST) {
             return Err(CoreError::io("create", dst, err));
         }
+        if err.raw_os_error() == Some(libc::EXDEV) {
+            if let (Some(a), Some(b)) = parents {
+                CROSS.with(|c| *c.borrow_mut() = Some((a.to_path_buf(), b.to_path_buf())));
+            }
+        }
         // Any other failure (EXDEV across volumes, ENOTSUP/EOPNOTSUPP on FAT/ExFAT/SMB/HFS+,
         // EINVAL, EPERM, EACCES, ENOSYS, ELOOP) safely falls back to descriptor copy.
         return Ok(false);
     }
 
     let tmp_guard = DeleteOnDrop(Some(dst.to_path_buf()));
+    // Only now is the source checked to be readable (a clone of an unreadable mode-0000
+    // file can succeed for its owner, a copy cannot): a clone that fails across volumes
+    // then costs no extra open, and such a copy is refused either way.
+    let meta = fs::File::open(src)
+        .and_then(|f| f.metadata())
+        .ctx("open", src)?;
     if durable {
         let f = fs::File::open(dst).ctx("sync", dst)?;
         f.sync_all().ctx("sync", dst)?;
@@ -2945,62 +3176,300 @@ fn copy_tree_with(
     durable: bool,
 ) -> Result<()> {
     let meta = fs::symlink_metadata(src).ctx("stat", src)?;
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(src).ctx("read link", src)?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, dst).ctx("symlink", dst)?;
-        #[cfg(windows)]
-        {
-            if src.is_dir() {
-                std::os::windows::fs::symlink_dir(&target, dst).ctx("symlink", dst)?;
-            } else {
-                std::os::windows::fs::symlink_file(&target, dst).ctx("symlink", dst)?;
-            }
+    if meta.is_dir() {
+        // Folders are made here, in order; their files are copied by the pool, several
+        // at once. A folder gets its permissions and time once everything inside it is
+        // there (adding files changes the time; a read-only folder would refuse them):
+        // the deepest first.
+        let mut dirs = Vec::new();
+        let work =
+            |s: &Path, d: &Path, c: &AtomicBool, t: &mut Tick| copy_file(s, d, c, t, durable);
+        let (res, _) = with_file_pool(cancel, tick, &work, |pool| {
+            copy_dir_walk(src, dst, meta, pool, &mut dirs)
+        });
+        res?;
+        for (src, dst, meta) in dirs.iter().rev() {
+            finish_dir(src, dst, meta, durable)?;
         }
-        tick(0);
-    } else if meta.is_dir() {
-        // Unix: never more open than the source while the copy fills it (a private 0700
-        // folder must not be readable by others half-way); owner access to write into it.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-            fs::DirBuilder::new()
-                .mode((meta.permissions().mode() & 0o777) | 0o700)
-                .create(dst)
-                .ctx("create folder", dst)?;
-        }
-        #[cfg(not(unix))]
-        fs::create_dir(dst).ctx("create folder", dst)?;
-        tick(0);
-        for child in fs::read_dir(src).ctx("list", src)? {
-            let child = child.ctx("list", src)?;
-            copy_tree_with(
-                &child.path(),
-                &dst.join(child.file_name()),
-                cancel,
-                tick,
-                durable,
-            )?;
-        }
-        // After the contents (adding them changes the time; a read-only folder would
-        // refuse them): the source's permissions, attributes and modified time.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        xattrs::copy_path(src, dst);
-        #[cfg(unix)]
-        let _ = fs::set_permissions(dst, meta.permissions());
-        if let Ok(m) = meta.modified() {
-            set_dir_modified(dst, m);
-        }
-        if durable {
-            sync_dir(dst)?;
-        }
+        Ok(())
     } else if meta.is_file() {
-        copy_file(src, dst, cancel, tick, durable)?;
+        copy_file(src, dst, cancel, tick, durable)
     } else {
-        copy_special(src, dst, &meta)?;
+        copy_other(src, dst, &meta)?;
         tick(0);
+        Ok(())
+    }
+}
+
+/// Makes the folder `dst` and everything below it, handing the files to `pool`. Each
+/// folder made is added to `dirs` (before its subfolders) to be finished afterwards.
+fn copy_dir_walk(
+    src: &Path,
+    dst: &Path,
+    meta: fs::Metadata,
+    pool: &mut FilePool<'_, '_>,
+    dirs: &mut Vec<(PathBuf, PathBuf, fs::Metadata)>,
+) -> Result<()> {
+    // Unix: never more open than the source while the copy fills it (a private 0700
+    // folder must not be readable by others half-way); owner access to write into it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .mode((meta.permissions().mode() & 0o777) | 0o700)
+            .create(dst)
+            .ctx("create folder", dst)?;
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(dst).ctx("create folder", dst)?;
+    pool.tick(0);
+    dirs.push((src.to_path_buf(), dst.to_path_buf(), meta));
+    for child in fs::read_dir(src).ctx("list", src)? {
+        pool.check()?;
+        let child = child.ctx("list", src)?;
+        let (from, to) = (child.path(), dst.join(child.file_name()));
+        // Without following links, from the listing where the system provides it.
+        let m = child.metadata().ctx("stat", &from)?;
+        if m.is_dir() {
+            copy_dir_walk(&from, &to, m, pool, dirs)?;
+        } else if m.is_file() {
+            pool.submit(from, to, m.len())?;
+        } else {
+            copy_other(&from, &to, &m)?;
+            pool.tick(0);
+        }
     }
     Ok(())
+}
+
+/// The source folder's attributes, permissions and modified time on its copy, once the
+/// copy is complete.
+fn finish_dir(src: &Path, dst: &Path, meta: &fs::Metadata, durable: bool) -> Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    xattrs::copy_path(src, dst);
+    #[cfg(unix)]
+    let _ = fs::set_permissions(dst, meta.permissions());
+    let _ = src;
+    if let Ok(m) = meta.modified() {
+        set_dir_modified(dst, m);
+    }
+    if durable {
+        sync_dir(dst)?;
+    }
+    Ok(())
+}
+
+/// A link (made again, pointing where the source points) or a special file.
+fn copy_other(src: &Path, dst: &Path, meta: &fs::Metadata) -> Result<()> {
+    if !meta.file_type().is_symlink() {
+        return copy_special(src, dst, meta);
+    }
+    let target = fs::read_link(src).ctx("read link", src)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, dst).ctx("symlink", dst)?;
+    #[cfg(windows)]
+    {
+        if src.is_dir() {
+            std::os::windows::fs::symlink_dir(&target, dst).ctx("symlink", dst)?;
+        } else {
+            std::os::windows::fs::symlink_file(&target, dst).ctx("symlink", dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// Files copied at the same time. Many small files are limited by the round trips each
+/// one costs (open, create, attributes, close, and on Windows the virus scanner looking
+/// at every new file), not by the drive: with several in flight the drive stays busy.
+fn copy_workers() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8))
+}
+
+/// Files from this size on are copied one at a time (small ones still go alongside):
+/// several large files written at once make a hard disk seek between them, and a single
+/// large file already keeps any drive busy.
+const LARGE_FILE: u64 = 32 << 20;
+
+/// How a pool worker copies one file: `(source, destination, cancel, progress)`.
+type FileWork<'w> = dyn Fn(&Path, &Path, &AtomicBool, &mut Tick) -> Result<()> + Sync + 'w;
+
+enum PoolMsg {
+    /// Progress of a worker (0: an item is complete).
+    Tick(u64),
+    /// Job number and how it ended.
+    Done(usize, Result<()>),
+}
+
+/// The feeding side of [`with_file_pool`], on the calling thread.
+struct FilePool<'a, 't> {
+    jobs: Option<crossbeam_channel::Sender<(usize, PathBuf, PathBuf, u64)>>,
+    msgs: crossbeam_channel::Receiver<PoolMsg>,
+    /// Starts one more worker; dropped (with the only other sender) once feeding ends.
+    spawn: Option<Box<dyn FnMut() + 'a>>,
+    workers: usize,
+    max_workers: usize,
+    next: usize,
+    tick: &'a mut Tick<'t>,
+    cancel: &'a AtomicBool,
+    /// Tells the workers to stop: cancelled by the user, or a copy failed.
+    stop: &'a AtomicBool,
+    error: Option<CoreError>,
+    done: Vec<(usize, bool)>,
+}
+
+impl FilePool<'_, '_> {
+    fn tick(&mut self, n: u64) {
+        (self.tick)(n);
+    }
+
+    /// Fails when the work has to end: cancelled, or a copy failed.
+    fn check(&mut self) -> Result<()> {
+        self.drain(None);
+        if self.cancel.load(Ordering::Relaxed) {
+            self.stop.store(true, Ordering::Relaxed);
+            return Err(CoreError::Cancelled);
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            // The failure itself is reported by `with_file_pool`.
+            return Err(CoreError::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// Queues a file to copy; returns its job number.
+    fn submit(&mut self, src: PathBuf, dst: PathBuf, len: u64) -> Result<usize> {
+        self.check()?;
+        let id = self.next;
+        self.next += 1;
+        if self.workers < self.max_workers {
+            if let Some(spawn) = &mut self.spawn {
+                spawn();
+                self.workers += 1;
+            }
+        }
+        let mut job = (id, src, dst, len);
+        loop {
+            let Some(jobs) = &self.jobs else {
+                return Err(CoreError::Cancelled);
+            };
+            match jobs.send_timeout(job, Duration::from_millis(50)) {
+                Ok(()) => return Ok(id),
+                Err(crossbeam_channel::SendTimeoutError::Timeout(j)) => {
+                    job = j;
+                    self.check()?;
+                }
+                Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
+                    return Err(CoreError::Cancelled)
+                }
+            }
+        }
+    }
+
+    /// Handles what the workers reported; waits up to `wait` for the first message.
+    /// Returns false once every worker has finished.
+    fn drain(&mut self, wait: Option<Duration>) -> bool {
+        let first = match wait {
+            Some(w) => self.msgs.recv_timeout(w).map_err(|e| e.is_disconnected()),
+            None => self.msgs.try_recv().map_err(|e| e.is_disconnected()),
+        };
+        let mut msg = match first {
+            Ok(m) => m,
+            Err(disconnected) => return !disconnected,
+        };
+        loop {
+            match msg {
+                PoolMsg::Tick(n) => (self.tick)(n),
+                PoolMsg::Done(id, res) => {
+                    self.done.push((id, res.is_ok()));
+                    match res {
+                        Err(CoreError::Cancelled) | Ok(()) => {}
+                        Err(e) => {
+                            if self.error.is_none() {
+                                self.error = Some(e);
+                            }
+                            self.stop.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            match self.msgs.try_recv() {
+                Ok(m) => msg = m,
+                Err(e) => return !e.is_disconnected(),
+            }
+        }
+    }
+}
+
+/// Runs `feed` on this thread while workers copy the files it submits (see
+/// [`FilePool::submit`]) with `work`, and waits for all of them. Progress of the workers
+/// reaches `tick` on this thread. Returns how `feed` (or the first failed copy, or a
+/// cancel) ended, and which submitted jobs completed (job number, success), in order.
+fn with_file_pool<R>(
+    cancel: &AtomicBool,
+    tick: &mut Tick,
+    work: &FileWork<'_>,
+    feed: impl FnOnce(&mut FilePool<'_, '_>) -> Result<R>,
+) -> (Result<R>, Vec<(usize, bool)>) {
+    let stop = AtomicBool::new(false);
+    let large = Mutex::new(());
+    let (job_tx, job_rx) = crossbeam_channel::bounded::<(usize, PathBuf, PathBuf, u64)>(256);
+    let (msg_tx, msg_rx) = crossbeam_channel::unbounded::<PoolMsg>();
+    std::thread::scope(|scope| {
+        let (stop, large) = (&stop, &large);
+        let spawn = move || {
+            let (jobs, msgs) = (job_rx.clone(), msg_tx.clone());
+            scope.spawn(move || {
+                for (id, src, dst, len) in jobs {
+                    let res = if stop.load(Ordering::Relaxed) {
+                        Err(CoreError::Cancelled)
+                    } else {
+                        let _one_large = (len >= LARGE_FILE)
+                            .then(|| large.lock().unwrap_or_else(|e| e.into_inner()));
+                        let mut tick = |n: u64| {
+                            let _ = msgs.send(PoolMsg::Tick(n));
+                        };
+                        work(&src, &dst, stop, &mut tick)
+                    };
+                    let _ = msgs.send(PoolMsg::Done(id, res));
+                }
+            });
+        };
+        let mut pool = FilePool {
+            jobs: Some(job_tx),
+            msgs: msg_rx,
+            spawn: Some(Box::new(spawn)),
+            workers: 0,
+            max_workers: copy_workers(),
+            next: 0,
+            tick,
+            cancel,
+            stop,
+            error: None,
+            done: Vec::new(),
+        };
+        let res = feed(&mut pool);
+        if res.is_err() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        // No more jobs; the workers end once the queue is empty.
+        pool.jobs = None;
+        pool.spawn = None;
+        while pool.drain(Some(Duration::from_millis(50))) {
+            if cancel.load(Ordering::Relaxed) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
+        let mut done = std::mem::take(&mut pool.done);
+        done.sort_by_key(|(id, _)| *id);
+        let res = if cancel.load(Ordering::Relaxed) {
+            Err(CoreError::Cancelled)
+        } else if let Some(e) = pool.error.take() {
+            Err(e)
+        } else {
+            res
+        };
+        (res, done)
+    })
 }
 
 /// Pipes, sockets and devices (Unix): reading one would wait forever (a pipe) or never
@@ -3235,6 +3704,32 @@ struct Placed {
     /// Source folders a merging move emptied and removed.
     emptied: Vec<PathBuf>,
     skipped: u64,
+}
+
+/// The leading `sources` that a copy into `dest_dir` places without any question: plain
+/// files whose name is free there (and not taken by an earlier one of them), with the
+/// path each gets and its size. A name that differs only in case counts as taken (it is
+/// the same name on Windows and macOS); such a file is placed on its own.
+fn plain_copy_run(sources: &[PathBuf], dest_dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut taken = std::collections::HashSet::new();
+    let mut run = Vec::new();
+    for src in sources {
+        let Ok(meta) = fs::symlink_metadata(src) else {
+            break;
+        };
+        let Some(name) = src.file_name() else {
+            break;
+        };
+        let target = dest_dir.join(name);
+        if !meta.is_file()
+            || exists_no_follow(&target)
+            || !taken.insert(name.to_string_lossy().to_lowercase())
+        {
+            break;
+        }
+        run.push((target, meta.len()));
+    }
+    run
 }
 
 /// Copies or moves items into a folder, resolving name conflicts.
@@ -3733,7 +4228,11 @@ impl TaskManager {
             } else {
                 Vec::new()
             };
-            for (i, src) in req.sources.iter().enumerate() {
+            let mut next = 0;
+            while next < req.sources.len() {
+                let i = next;
+                next += 1;
+                let src = &req.sources[i];
                 if cancel.load(Ordering::Relaxed) {
                     return Err(CoreError::Cancelled);
                 }
@@ -3748,6 +4247,32 @@ impl TaskManager {
                         on_event(TaskEvent::Progress(progress.clone()));
                     }
                 };
+                // Selected files that meet no namesake are copied several at once (one
+                // by one, each waits for the round trips of the one before).
+                if req.kind == TaskKind::Copy {
+                    let dest_dir = req.dest.as_ref().expect("validated");
+                    let batch = plain_copy_run(&req.sources[i..], dest_dir);
+                    if batch.len() > 1 {
+                        next = i + batch.len();
+                        let work = |s: &Path, d: &Path, c: &AtomicBool, t: &mut Tick| {
+                            copy_fresh(s, d, c, t, false)
+                        };
+                        let (res, done) = with_file_pool(cancel, &mut tick, &work, |pool| {
+                            for (src, (target, len)) in req.sources[i..].iter().zip(&batch) {
+                                pool.submit(src.clone(), target.clone(), *len)?;
+                            }
+                            Ok(())
+                        });
+                        for (job, ok) in done {
+                            if ok {
+                                placed.created.push(batch[job].0.clone());
+                                done_top += 1;
+                            }
+                        }
+                        res?;
+                        continue;
+                    }
+                }
                 match req.kind {
                     TaskKind::Delete => {
                         remove_any(src)?;
@@ -5219,6 +5744,114 @@ mod tests {
         assert!(info.sample.contains(&dst.join("Photos/a.jpg")));
     }
 
+    /// Files inside a folder are copied several at once: every file and folder arrives,
+    /// folders get their time after their contents, and progress counts every item.
+    #[test]
+    fn a_folder_copy_with_many_files_is_complete() {
+        let d = test_dir();
+        let src = d.path().join("src/Tree");
+        let dst = d.path().join("dst");
+        fs::create_dir(&dst).unwrap();
+        for i in 0..300 {
+            let sub = src.join(format!("d{}/e{}", i % 7, i % 3));
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(sub.join(format!("f{i}.txt")), format!("file {i}")).unwrap();
+        }
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        for e in walkdir::WalkDir::new(&src).contents_first(true) {
+            set_dir_modified(e.unwrap().path(), old);
+        }
+        let expected_items = measure(std::slice::from_ref(&src)).items;
+        let seen = Arc::new(Mutex::new(0u64));
+        let m = TaskManager::new(Arc::new(UndoJournal::default()), {
+            let seen = seen.clone();
+            Arc::new(move |e| {
+                if let TaskEvent::Progress(p) = e {
+                    *seen.lock().unwrap() = p.done_items;
+                }
+            })
+        });
+        let r = run(
+            &m,
+            task(TaskKind::Copy, &src, &dst, ConflictPolicy::KeepBoth),
+        );
+        assert_eq!(r.unwrap(), (1, 0));
+        assert_eq!(tree(&dst.join("Tree")), tree(&src));
+        for e in walkdir::WalkDir::new(dst.join("Tree")) {
+            let e = e.unwrap();
+            if e.file_type().is_dir() {
+                assert_eq!(e.metadata().unwrap().modified().unwrap(), old, "{e:?}");
+            }
+        }
+        // The last progress event may come before the last items; never more than all.
+        assert!(*seen.lock().unwrap() <= expected_items);
+    }
+
+    /// Selected files without namesakes are copied together. One that cannot be read
+    /// fails the task; the others that arrived stay and one undo removes them, and
+    /// nothing is left of the failed one.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_file_among_selected_files_keeps_the_rest_undoable() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = test_dir();
+        let (src, dst) = (d.path().join("src"), d.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let sources: Vec<PathBuf> = (0..40)
+            .map(|i| {
+                let p = src.join(format!("f{i:02}.txt"));
+                fs::write(&p, format!("{i}")).unwrap();
+                p
+            })
+            .collect();
+        let locked = &sources[20];
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(locked).is_ok() {
+            return; // running as root: every file is readable
+        }
+        let m = mgr();
+        let j = m.journal().clone();
+        let mut req = task(TaskKind::Copy, &src, &dst, ConflictPolicy::KeepBoth);
+        req.sources = sources.clone();
+        let err = run(&m, req).unwrap_err();
+        assert!(err.to_string().contains("f20.txt"), "{err}");
+        assert!(!dst.join("f20.txt").exists());
+        let arrived = tree(&dst);
+        assert!(!arrived.is_empty() && arrived.len() < 40, "{arrived:?}");
+        for line in &arrived {
+            let (name, text) = line.split_once('=').unwrap();
+            assert_eq!(format!("f{text:0>2}.txt"), name);
+        }
+        j.undo().unwrap();
+        assert!(tree(&dst).is_empty());
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    /// Two selected files whose names differ only in case (from search results) are not
+    /// copied together: the second is placed on its own and meets the first.
+    #[test]
+    fn selected_files_with_one_name_in_two_cases_are_kept_apart() {
+        let d = test_dir();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        let dst = d.path().join("dst");
+        for dir in [&a, &b, &dst] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(a.join("Note.txt"), "a").unwrap();
+        fs::write(b.join("note.txt"), "b").unwrap();
+        fs::write(a.join("other.txt"), "o").unwrap();
+        let sources = vec![a.join("Note.txt"), a.join("other.txt"), b.join("note.txt")];
+        assert_eq!(plain_copy_run(&sources, &dst).len(), 2);
+        let mut req = task(TaskKind::Copy, &a, &dst, ConflictPolicy::KeepBoth);
+        req.sources = sources;
+        assert_eq!(run(&mgr(), req).unwrap(), (3, 0));
+        let names = tree(&dst);
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(names.contains(&"Note.txt=a".to_string()));
+        assert!(names.contains(&"other.txt=o".to_string()));
+    }
+
     #[test]
     fn copy_merges_folders_and_one_undo_reverts_it() {
         let d = test_dir();
@@ -6400,6 +7033,33 @@ mod tests {
 
     /// Duplicating (or "keep both") a file whose name is close to the 255-byte limit
     /// shortens the name to fit the " (2)" instead of failing.
+    #[test]
+    fn long_windows_paths_get_the_extended_length_spelling() {
+        let name = "a".repeat(250);
+        let long = |p: String| {
+            long_path_windows(Path::new(&p))
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(
+            long(format!(r"C:\Temp\{name}.txt")),
+            format!(r"\\?\C:\Temp\{name}.txt")
+        );
+        assert_eq!(
+            long(format!(r"C:/Temp/./x/../{name}")),
+            format!(r"\\?\C:\Temp\{name}")
+        );
+        assert_eq!(long(format!(r"C:\..\..\{name}")), format!(r"\\?\C:\{name}"));
+        assert_eq!(
+            long(format!(r"\\nas\share\..\{name}")),
+            format!(r"\\?\UNC\nas\share\{name}")
+        );
+        // Short, relative and already verbatim paths stay as they are.
+        assert_eq!(long(r"C:\Temp\a.txt".into()), r"C:\Temp\a.txt");
+        assert_eq!(long(format!(r"rel\{name}")), format!(r"rel\{name}"));
+        assert_eq!(long(format!(r"\\?\C:\{name}")), format!(r"\\?\C:\{name}"));
+    }
+
     #[test]
     fn unique_name_of_a_very_long_name_fits() {
         let d = test_dir();

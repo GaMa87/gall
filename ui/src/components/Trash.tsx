@@ -238,7 +238,7 @@ export function TrashWindow() {
                 : tt("On macOS, Gall's Trash shows items deleted from Gall so Restore knows their original folders. Open ~/.Trash in Finder to see items deleted by other apps.")}
             </span>
             {macFda === false && (
-              <button className="btn sm" onClick={() => { api.openFullDiskAccessSettings().catch(A.fail); }}>
+              <button className="btn fda-btn" onClick={() => { api.openFullDiskAccessSettings().catch(A.fail); }}>
                 {tt("Full Disk Access…")}
               </button>
             )}

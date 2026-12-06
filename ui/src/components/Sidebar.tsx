@@ -15,6 +15,7 @@ import { snapCss } from "../core/pixelGrid";
 import { draggedFav, draggedPaths, dropInto, isFileDrag, onDragOverTarget, startFavDrag } from "../state/dnd";
 import { getState, monitorShown, setState, sidebarShown, useStore } from "../state/store";
 import { useKeyLabels } from "../state/keyLabels";
+import { DropPortal } from "./DropPortal";
 import { FileIcon, Icon } from "./Icon";
 import { PanePick } from "./PanePick";
 import { Splitter, useStoredSize } from "./Splitter";
@@ -426,6 +427,7 @@ export function MainToolbar() {
     <div className="main-toolbar">
       <button className="icon-btn" title={t("sidebar.settings", { keys: "Ctrl+," })} onClick={() => A.openOverlay({ type: "settings" })}><Icon name="settings" /></button>
       <button className="icon-btn" title={t("sidebar.about")} onClick={() => A.openOverlay({ type: "about" })}><Icon name="info" /></button>
+      <DropPortal />
 
       <button className="icon-btn" title={tt("Search names and tags (F3)")} onClick={() => A.openOverlay({ type: "search", root: A.activePath(A.activeBrowser()) })}><Icon name="tag" /></button>
       <button className="icon-btn" title={tt("Keyboard shortcuts{value}", { value: keys.action("keyHelp") ? ` (${keys.action("keyHelp")})` : "" })} onClick={() => A.openOverlay({ type: "keys" })}><Icon name="wand" /></button>
@@ -499,45 +501,46 @@ export function Sidebar() {
   const current = session ? A.activePath(session.activeBrowser) : "";
   const dual = session ? session.layout !== "classic" && !session.browsers.some((x) => x.collapsed) : false;
 
-  if (!visible) {
-    return (
-      <div className="sidebar-rail">
-        <button className="icon-btn" title={t("sidebar.showSidebar", { keys: "Alt+S" })} onClick={() => A.toggleSidebar(true)}><Icon name="sidebar" /></button>
-        <span className="vtitle">{basename(current)}</span>
-      </div>
-    );
-  }
   return (
     <>
-      <div className="sidebar" style={{ width: snapCss(w, dpr) }}>
-        <div className="sb-search">
-          <button className="search-pill" title={tt("Go to file ({value})", { value: platformLabel("Ctrl+P") })} onClick={() => A.openOverlay({ type: "quickOpen" })}>
-            <Icon name="search" size={16} />
-            <span>{tt("Search files…")}</span>
-            <kbd>{platformLabel(tt("Ctrl P"))}</kbd>
-          </button>
-          <button className="icon-btn" title={platformLabel(tt("Find in files (Ctrl+F, Ctrl+Shift+F everywhere)"))} onClick={() => A.openOverlay({ type: "grep", root: A.activePath(A.activeBrowser()), scope: "folder" })}><Icon name="text" size={16} /></button>
+      {!visible && (
+        <div className="sidebar-rail">
+          <button className="icon-btn" title={t("sidebar.showSidebar", { keys: "Alt+S" })} onClick={() => A.toggleSidebar(true)}><Icon name="sidebar" /></button>
+          <span className="vtitle">{basename(current)}</span>
         </div>
-        <div className="sidebar-scroll" ref={scrollRef}>
-          <div className="sidebar-content" ref={contentRef}>
-            {settings.showDrives && <DrivesGroup current={current} />}
-            {settings.showCloud && <CloudGroup current={current} dual={dual} />}
-            {settings.showDrives && <NetworkGroup current={current} />}
-            {favorites.groups.filter((g) => g.items.length || g.name !== A.PIN_GROUP).map((g) => <FavGroup key={g.id} g={g} current={current} dual={dual} />)}
-            {settings.showHistory && <HistoryGroup current={current} />}
-          </div>
-        </div>
-        <button className="new-group" onClick={async () => { const n = await A.promptText(tt("New favourites group"), tt("New group"), "Create"); if (n) A.favCmd({ op: "addGroup", name: n }); }}>{tt("New group")}</button>
-        <div className={`sidebar-monitor${monitorHidden ? " is-space-hidden" : ""}`} ref={monitorRef}>
-          <SystemMonitor />
-        </div>
+      )}
+      {/* Keep the toolbar mounted so collapsing the sidebar preserves device transfers. */}
+      <div className={visible ? "sidebar" : undefined} hidden={!visible} style={{ width: snapCss(w, dpr) }}>
+        {visible && (<>
+            <div className="sb-search">
+              <button className="search-pill" title={tt("Go to file ({value})", { value: platformLabel("Ctrl+P") })} onClick={() => A.openOverlay({ type: "quickOpen" })}>
+                <Icon name="search" size={16} />
+                <span>{tt("Search files…")}</span>
+                <kbd>{platformLabel(tt("Ctrl P"))}</kbd>
+              </button>
+              <button className="icon-btn" title={platformLabel(tt("Find in files (Ctrl+F, Ctrl+Shift+F everywhere)"))} onClick={() => A.openOverlay({ type: "grep", root: A.activePath(A.activeBrowser()), scope: "folder" })}><Icon name="text" size={16} /></button>
+            </div>
+            <div className="sidebar-scroll" ref={scrollRef}>
+              <div className="sidebar-content" ref={contentRef}>
+                {settings.showDrives && <DrivesGroup current={current} />}
+                {settings.showCloud && <CloudGroup current={current} dual={dual} />}
+                {settings.showDrives && <NetworkGroup current={current} />}
+                {favorites.groups.filter((g) => g.items.length || g.name !== A.PIN_GROUP).map((g) => <FavGroup key={g.id} g={g} current={current} dual={dual} />)}
+                {settings.showHistory && <HistoryGroup current={current} />}
+              </div>
+            </div>
+            <button className="new-group" onClick={async () => { const n = await A.promptText(tt("New favourites group"), tt("New group"), "Create"); if (n) A.favCmd({ op: "addGroup", name: n }); }}>{tt("New group")}</button>
+            <div className={`sidebar-monitor${monitorHidden ? " is-space-hidden" : ""}`} ref={monitorRef}>
+              <SystemMonitor />
+            </div>
+        </>)}
         <MainToolbar />
       </div>
-      <Splitter dir="v" onDragStart={() => setStart(w)} onDrag={(d) => {
+      {visible && <Splitter dir="v" onDragStart={() => setStart(w)} onDrag={(d) => {
         const n = start + d;
         if (n < 90) { A.toggleSidebar(false); return; }
         setW(Math.max(150, Math.min(480, n)));
-      }} />
+      }} />}
     </>
   );
 }

@@ -4,6 +4,7 @@ import { api } from "../api/ipc";
 import { getState } from "../state/store";
 import * as A from "../state/actions";
 import { join } from "../core/path";
+import { formatSize } from "../core/format";
 import { issueLink, reportBodyPreview, reproduction } from "../core/bugReport";
 import { flattenScreenshot, validateMedia, type ReportMedia } from "../core/reportMedia";
 import { beginReportDraft, completeReportDraft, getReportDraft, subscribeReportDraft, updateReportDraft } from "../core/reportDraft";
@@ -23,7 +24,7 @@ function Attachment({ media, busy, edit, remove, copy, save }: {
   const url = useBlobUrl(media.blob);
   return <article className="report-attachment">
     <div className="report-attachment-preview">{media.kind === "image" ? <img src={url} alt={tt("Screenshot attachment preview")} /> : <video src={url} controls preload="auto" aria-label={tt("Recording attachment preview")} />}</div>
-    <div className="report-attachment-info"><strong>{media.name}</strong><span>{(media.blob.size / 1024 / 1024).toFixed(2)} {tt("MiB · local only")}</span></div>
+    <div className="report-attachment-info"><strong>{media.name}</strong><span>{formatSize(media.blob.size)} · {tt("local only")}</span></div>
     <div className="report-attachment-actions">
       {media.kind === "image" && <><button className="btn" disabled={busy} onClick={edit}>{tt("Annotate")}</button><button className="btn" disabled={busy} onClick={copy}>{tt("Copy screenshot")}</button></>}
       <button className="btn" disabled={busy} onClick={save}>{tt("Save attachment")}</button>

@@ -31,7 +31,7 @@ export function Breadcrumbs({ b, path }: { b: number; path: string }) {
         <span key={p} style={{ display: "contents" }}>
           {i > 0 && <span className="sep">›</span>}
           <span
-            className={`seg ${i === chain.length - 1 ? "last" : ""} ${drop === p ? "drop" : ""}`}
+            className={`bc-seg ${i === chain.length - 1 ? "last" : ""} ${basename(p).length <= 4 ? "short" : ""} ${drop === p ? "drop" : ""}`}
             style={worktree === p ? { boxShadow: `inset 0 -2px ${worktreeColor(p)}` } : undefined}
             title={p}
             onClick={() => A.navigate(b, p)}
@@ -52,7 +52,7 @@ export function Breadcrumbs({ b, path }: { b: number; path: string }) {
           </span>
         </span>
       ))}
-      <span className="grow" title="Edit path (\\)" onClick={() => A.openOverlay({ type: "pathEdit", b })} />
+      <span className="grow" title={tt("Edit path (\\)")} onClick={() => A.openOverlay({ type: "pathEdit", b })} />
     </div>
   );
 }
@@ -93,7 +93,7 @@ function MillerColumn({ b, dir, onPath, width, isCurrent, onHover }: ColProps) {
       className={`mcol-item ${e.path === onPath ? "on-path" : ""} ${drop === e.path ? "drop" : ""}`}
       title={e.name}
       draggable
-      onDragStart={(ev) => startDrag(ev, [e.path])}
+      onDragStart={(ev) => startDrag(ev, [e.path], [e])}
       onClick={() => {
         A.focusBrowser(b);
         A.navigate(b, e.path);

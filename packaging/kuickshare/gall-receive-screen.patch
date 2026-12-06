@@ -1,0 +1,757 @@
+diff --git a/third_party/rqs_lib/Cargo.toml b/third_party/rqs_lib/Cargo.toml
+--- a/third_party/rqs_lib/Cargo.toml
++++ b/third_party/rqs_lib/Cargo.toml
+@@ -17,6 +17,9 @@ bluer = { version = "0.17", features = ["bluetoothd", "l2cap"], optional = true
+ windows = { version = "0.61", features = ["Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Bluetooth_GenericAttributeProfile", "Foundation", "Foundation_Collections", "Storage_Streams", "Devices_Enumeration"] }
+ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+ 
++[target.'cfg(target_os = "macos")'.dependencies]
++btleplug = "0.11"
++
+ [target.'cfg(all(target_arch = "aarch64", target_os = "linux"))'.dependencies]
+ dbus = { version = "0.9", features = ["vendored"] }
+ 
+diff --git a/third_party/rqs_lib/src/hdl/ble_macos.rs b/third_party/rqs_lib/src/hdl/ble_macos.rs
+new file mode 100644
+--- /dev/null
++++ b/third_party/rqs_lib/src/hdl/ble_macos.rs
+@@ -0,0 +1,352 @@
++//! macOS (CoreBluetooth, through btleplug) BLE central: finds phones that are in Receive mode
++//! and sends to them over the GATT weave socket, so a send needs no shared network. It is the
++//! macOS counterpart of `ble_winrt` (Windows) and `ble_scan` with `ble_send::gatt_dial`
++//! (BlueZ); the session itself is [`send_over_gatt`](super::ble_send::send_over_gatt).
++//!
++//! CoreBluetooth names a peripheral by an id of its own, not by its address, and does not say
++//! which advertisement accepts a connection. A phone sends the same endpoint id from several
++//! rotating addresses, so a send tries the most recent peripherals of that endpoint in turn.
++//! CoreBluetooth cannot advertise service data either, so this side sends no 0xFE2C wake-up
++//! beacon: a phone that accepts connections only after seeing one is not reached from here.
++
++use std::collections::hash_map::DefaultHasher;
++use std::collections::{HashMap, HashSet};
++use std::hash::{Hash, Hasher};
++use std::sync::{LazyLock, Mutex};
++use std::time::Duration;
++
++use anyhow::{Context, bail};
++use btleplug::api::{Central, CentralEvent, Manager as _, Peripheral as _, ScanFilter, WriteType};
++use btleplug::platform::{Adapter, Manager, PeripheralId};
++use futures::StreamExt;
++use tokio::sync::{OnceCell, broadcast, mpsc};
++use tokio::time::Instant;
++use tokio_util::sync::CancellationToken;
++use uuid::Uuid;
++
++use super::ble_receiver::service_data::{ReceiverAdvertisement, endpoint_id_of};
++use super::ble_send::{GattLink, send_over_gatt};
++use super::{BleTarget, EndpointInfo, OutboundPayload};
++use crate::DeviceType;
++use crate::channel::ChannelMessage;
++
++const INNER_NAME: &str = "BleCentral";
++const SERVICE: Uuid = Uuid::from_u128(0x0000_fef3_0000_1000_8000_0080_5f9b_34fb);
++const TO_PERIPHERAL: Uuid = Uuid::from_u128(0x0000_0100_0004_1000_8000_001a_1100_0101);
++const FROM_PERIPHERAL: Uuid = Uuid::from_u128(0x0000_0100_0004_1000_8000_001a_1100_0102);
++/// A list window, as on Linux and Windows.
++const SCAN_WINDOW: Duration = Duration::from_secs(20);
++/// How long a send looks for its phone.
++const FIND_WINDOW: Duration = Duration::from_secs(12);
++/// Per peripheral tried by a send.
++const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
++/// Peripherals of one endpoint a send tries, most recent first.
++const MAX_TRIES: usize = 4;
++/// Remembered peripherals per endpoint.
++const MAX_REMEMBERED: usize = 8;
++/// btleplug does not report the ATT MTU, and a write longer than it becomes a long write the
++/// phone may not handle: packets stay at the size every link allows. Only the handshake runs
++/// over Bluetooth; the files move after the Wi-Fi upgrade.
++const PACKET: usize = 20;
++const WRITES_QUEUE: usize = 4;
++const NOTIFY_QUEUE: usize = 64;
++
++#[derive(Debug, Clone, PartialEq)]
++struct Found {
++    endpoint_id: [u8; 4],
++    name: String,
++    device_type: DeviceType,
++    peripheral: PeripheralId,
++}
++
++/// Endpoints reported present by earlier windows, so a later window can tell which are gone.
++static PRESENT: LazyLock<Mutex<HashMap<[u8; 4], Found>>> = LazyLock::new(Mutex::default);
++/// The peripherals each endpoint id was last seen from, oldest first, from any of its
++/// advertisements, even one that hides the name.
++static SEEN: LazyLock<Mutex<HashMap<[u8; 4], Vec<PeripheralId>>>> = LazyLock::new(Mutex::default);
++/// The list window under way; a send ends it to get the adapter.
++static WINDOW: LazyLock<Mutex<CancellationToken>> = LazyLock::new(Mutex::default);
++/// One scan or send at a time.
++static BUSY: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
++static ADAPTER: OnceCell<Adapter> = OnceCell::const_new();
++
++async fn adapter() -> anyhow::Result<&'static Adapter> {
++    ADAPTER
++        .get_or_try_init(|| async {
++            let manager = Manager::new().await?;
++            manager
++                .adapters()
++                .await?
++                .into_iter()
++                .next()
++                .context("no Bluetooth adapter")
++        })
++        .await
++}
++
++fn remember(endpoint_id: [u8; 4], peripheral: &PeripheralId) {
++    let mut seen = SEEN.lock().unwrap();
++    let list = seen.entry(endpoint_id).or_default();
++    list.retain(|p| p != peripheral);
++    list.push(peripheral.clone());
++    if list.len() > MAX_REMEMBERED {
++        list.remove(0);
++    }
++}
++
++/// A DCT advertisement has no endpoint id: stand in with the peripheral, as the address does
++/// on Linux and Windows.
++fn stand_in(peripheral: &PeripheralId) -> [u8; 4] {
++    let mut hasher = DefaultHasher::new();
++    peripheral.hash(&mut hasher);
++    let h = hasher.finish().to_be_bytes();
++    [h[4], h[5], h[6], h[7]]
++}
++
++fn endpoint_info(found: Option<&Found>, id: [u8; 4]) -> EndpointInfo {
++    let target = BleTarget { endpoint_id: id };
++    let id = target.id();
++    EndpointInfo {
++        fullname: format!("{id}._ble"),
++        id,
++        name: found.map(|f| f.name.clone()),
++        ip: None,
++        port: None,
++        rtype: found.map(|f| f.device_type.clone()),
++        present: Some(found.is_some()),
++        ble: Some(target),
++    }
++}
++
++/// Looks for phones for `window`, calling `on` for each new or changed one. `on` ends the
++/// window early when it returns true.
++async fn collect(
++    adapter: &Adapter,
++    window: Duration,
++    ctk: &CancellationToken,
++    mut on: impl FnMut(Found) -> bool,
++) -> HashSet<[u8; 4]> {
++    let mut seen = HashSet::new();
++    let mut events = match adapter.events().await {
++        Ok(events) => events,
++        Err(e) => {
++            debug!("{INNER_NAME}: cannot scan: {e}");
++            return seen;
++        }
++    };
++    if let Err(e) = adapter.start_scan(ScanFilter::default()).await {
++        debug!("{INNER_NAME}: cannot scan: {e}");
++        return seen;
++    }
++    let deadline = Instant::now() + window;
++    let mut last: HashMap<[u8; 4], Found> = HashMap::new();
++    loop {
++        let event = tokio::select! {
++            () = ctk.cancelled() => break,
++            () = tokio::time::sleep_until(deadline) => break,
++            event = events.next() => match event {
++                Some(event) => event,
++                None => break,
++            },
++        };
++        let CentralEvent::ServiceDataAdvertisement { id, service_data } = event else {
++            continue;
++        };
++        let Some(data) = service_data.get(&SERVICE) else {
++            continue;
++        };
++        debug!("{INNER_NAME}: 0xFEF3 from {id:?}: {} bytes", data.len());
++        if let Some(endpoint_id) = endpoint_id_of(data) {
++            remember(endpoint_id, &id);
++        }
++        let Some(adv) = ReceiverAdvertisement::parse(data) else {
++            continue;
++        };
++        let endpoint_id = if adv.dct {
++            let endpoint_id = stand_in(&id);
++            remember(endpoint_id, &id);
++            endpoint_id
++        } else {
++            adv.endpoint_id
++        };
++        let found = Found {
++            endpoint_id,
++            name: adv.name,
++            device_type: DeviceType::from_raw_value(adv.device_type),
++            peripheral: id,
++        };
++        seen.insert(endpoint_id);
++        if last.get(&endpoint_id) == Some(&found) {
++            continue;
++        }
++        last.insert(endpoint_id, found.clone());
++        if on(found) {
++            break;
++        }
++    }
++    let _ = adapter.stop_scan().await;
++    seen
++}
++
++/// One list window: reports phones in Receive mode on `sender` and those that went away.
++pub async fn scan(sender: &broadcast::Sender<EndpointInfo>) {
++    let Ok(_busy) = BUSY.try_lock() else {
++        debug!("{INNER_NAME}: a scan or send is already running");
++        return;
++    };
++    let adapter = match adapter().await {
++        Ok(adapter) => adapter,
++        Err(e) => {
++            debug!("{INNER_NAME}: no Bluetooth: {e}");
++            return;
++        }
++    };
++    let window = CancellationToken::new();
++    *WINDOW.lock().unwrap() = window.clone();
++    let seen = collect(adapter, SCAN_WINDOW, &window, |found| {
++        PRESENT
++            .lock()
++            .unwrap()
++            .insert(found.endpoint_id, found.clone());
++        let _ = sender.send(endpoint_info(Some(&found), found.endpoint_id));
++        false
++    })
++    .await;
++    if window.is_cancelled() {
++        return;
++    }
++    let gone: Vec<[u8; 4]> = PRESENT
++        .lock()
++        .unwrap()
++        .keys()
++        .filter(|id| !seen.contains(*id))
++        .copied()
++        .collect();
++    for id in gone {
++        PRESENT.lock().unwrap().remove(&id);
++        let _ = sender.send(endpoint_info(None, id));
++    }
++}
++
++/// Sends `payload` to the phone `target`: a fresh scan for it, a GATT dial, then the session.
++pub async fn send(
++    target: BleTarget,
++    local_endpoint_id: [u8; 4],
++    id: String,
++    name: String,
++    payload: OutboundPayload,
++    sender: broadcast::Sender<ChannelMessage>,
++    ctk: CancellationToken,
++) -> anyhow::Result<()> {
++    WINDOW.lock().unwrap().cancel();
++    let _busy = tokio::select! {
++        busy = BUSY.lock() => busy,
++        () = ctk.cancelled() => bail!("cancelled before the Bluetooth adapter was free"),
++    };
++    let adapter = adapter().await?;
++    let mut wanted = target.endpoint_id;
++    let known = PRESENT.lock().unwrap().contains_key(&wanted);
++    // The phone's addresses rotate: look again, and stop once it has been seen twice, so
++    // more than one of its peripherals is there to try.
++    let mut hits = 0;
++    collect(adapter, FIND_WINDOW, &ctk, |found| {
++        let same = found.endpoint_id == wanted || (!known && found.name == name);
++        if same {
++            wanted = found.endpoint_id;
++            hits += 1;
++        }
++        hits >= 2
++    })
++    .await;
++    let candidates: Vec<PeripheralId> = SEEN
++        .lock()
++        .unwrap()
++        .get(&wanted)
++        .map(|list| list.iter().rev().take(MAX_TRIES).cloned().collect())
++        .unwrap_or_default();
++    if candidates.is_empty() {
++        bail!("{} was not found over Bluetooth", target.id());
++    }
++    let mut last_error = None;
++    for peripheral in candidates {
++        if ctk.is_cancelled() {
++            bail!("cancelled");
++        }
++        debug!("{INNER_NAME}: dialling {peripheral:?}");
++        match dial(adapter, &peripheral).await {
++            Ok(link) => {
++                send_over_gatt(link, local_endpoint_id, id, name, payload, sender, ctk).await?;
++                return Ok(());
++            }
++            Err(e) => {
++                debug!("{INNER_NAME}: {peripheral:?}: {e:#}");
++                last_error = Some(e);
++            }
++        }
++    }
++    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no Bluetooth link")))
++}
++
++/// Connects as GATT central and subscribes to the Nearby characteristics.
++async fn dial(adapter: &Adapter, id: &PeripheralId) -> anyhow::Result<GattLink> {
++    let started = Instant::now();
++    let peripheral = adapter.peripheral(id).await?;
++    tokio::time::timeout(CONNECT_TIMEOUT, peripheral.connect())
++        .await
++        .context("no Bluetooth connection in time")??;
++    let setup = async {
++        peripheral.discover_services().await?;
++        let characteristics = peripheral.characteristics();
++        let find = |uuid: Uuid| {
++            characteristics
++                .iter()
++                .find(|c| c.uuid == uuid && c.service_uuid == SERVICE)
++                .cloned()
++        };
++        let (Some(to_phone), Some(from_phone)) = (find(TO_PERIPHERAL), find(FROM_PERIPHERAL))
++        else {
++            bail!("the phone has no 0xFEF3 service with the Nearby characteristics");
++        };
++        let notifications = peripheral.notifications().await?;
++        peripheral.subscribe(&from_phone).await?;
++        Ok((to_phone, notifications))
++    };
++    let (to_phone, mut notifications) =
++        match tokio::time::timeout(CONNECT_TIMEOUT, setup).await {
++            Ok(Ok(parts)) => parts,
++            Ok(Err(e)) => {
++                let _ = peripheral.disconnect().await;
++                return Err(e);
++            }
++            Err(_) => {
++                let _ = peripheral.disconnect().await;
++                bail!("the GATT services did not answer in time");
++            }
++        };
++    info!("{INNER_NAME}: link up in {:?}", started.elapsed());
++
++    let (notify_tx, notify_rx) = mpsc::channel::<Vec<u8>>(NOTIFY_QUEUE);
++    let reader = tokio::spawn(async move {
++        while let Some(notification) = notifications.next().await {
++            if notification.uuid == FROM_PERIPHERAL && notify_tx.send(notification.value).await.is_err() {
++                break;
++            }
++        }
++    });
++    let (writes_tx, mut writes_rx) = mpsc::channel::<Vec<u8>>(WRITES_QUEUE);
++    tokio::spawn(async move {
++        while let Some(packet) = writes_rx.recv().await {
++            if let Err(e) = peripheral.write(&to_phone, &packet, WriteType::WithResponse).await {
++                debug!("{INNER_NAME}: write failed: {e}");
++                break;
++            }
++        }
++        reader.abort();
++        let _ = peripheral.disconnect().await;
++    });
++    Ok(GattLink {
++        writes: writes_tx,
++        notifications: notify_rx,
++        max_packet: PACKET,
++    })
++}
+diff --git a/third_party/rqs_lib/src/hdl/ble_receiver/service_data.rs b/third_party/rqs_lib/src/hdl/ble_receiver/service_data.rs
+--- a/third_party/rqs_lib/src/hdl/ble_receiver/service_data.rs
++++ b/third_party/rqs_lib/src/hdl/ble_receiver/service_data.rs
+@@ -347,8 +347,8 @@ impl ReceiverAdvertisement {
+         let info_len = usize::from(*data.get(8).ok_or(ParseError::Truncated)?);
+         let info = slice(data, 9, info_len)?;
+         let bt_mac = array(data, 9 + info_len)?;
+-        let (device_type, identity, name) = parse_endpoint_info(info)?;
+         let (token, psm, rx_instant) = parse_tail(tail)?;
++        let (device_type, identity, name) = parse_receiver_info(info, rx_instant.is_some())?;
+ 
+         Ok(Self {
+             endpoint_id,
+@@ -389,8 +389,8 @@ impl ReceiverAdvertisement {
+                 return Err(ParseError::BadHeader);
+             }
+         }
+-        let (device_type, identity, name) = parse_endpoint_info(info)?;
+         let (token, psm, rx_instant) = parse_tail(tail)?;
++        let (device_type, identity, name) = parse_receiver_info(info, rx_instant.is_some())?;
+ 
+         Ok(Self {
+             endpoint_id,
+@@ -516,6 +516,34 @@ fn parse_endpoint_info(info: &[u8]) -> Result<(u8, [u8; 16], String), ParseError
+     Ok((device_type, identity, name))
+ }
+ 
++/// The endpoint id of a regular or fast advertisement, whether or not the receiver shows its
++/// name. A phone sends the same endpoint id in a short legacy advertisement, which a central
++/// can connect to, and in a longer extended one, which it often cannot.
++pub fn endpoint_id_of(bytes: &[u8]) -> Option<[u8; 4]> {
++    match *bytes.first()? {
++        HEADER_FAST if bytes.get(2) == Some(&DATA_VERSION_PCP) => bytes.get(3..7)?.try_into().ok(),
++        HEADER if bytes.get(8) == Some(&DATA_VERSION_PCP) => bytes.get(12..16)?.try_into().ok(),
++        _ => None,
++    }
++}
++
++/// The endpoint info of a receiver a sender may offer files to. A phone on its Receive
++/// screen ("anyone nearby can share with you") keeps its name hidden but adds the
++/// `rx_instant` extension: it is listed with an empty name, which the caller replaces by its
++/// device type. A hidden receiver without it accepts only its contacts.
++fn parse_receiver_info(
++    info: &[u8],
++    on_receive_screen: bool,
++) -> Result<(u8, [u8; 16], String), ParseError> {
++    match parse_endpoint_info(info) {
++        Err(ParseError::NotEveryone) if on_receive_screen => {
++            let info_header = *info.first().ok_or(ParseError::Truncated)?;
++            Ok(((info_header >> 1) & 0x7, array(info, 1)?, String::new()))
++        }
++        other => other,
++    }
++}
++
+ /// The token, the PSM and the `rx_instant` bytes of an advertisement's tail.
+ type Tail = ([u8; 2], Option<u16>, Option<Vec<u8>>);
+ 
+@@ -1047,6 +1075,35 @@ mod tests {
+         );
+     }
+ 
++    /// A Samsung phone on its Receive screen, captured over Bluetooth: the name is hidden,
++    /// the `rx_instant` extension says it accepts anyone nearby.
++    #[test]
++    fn lists_a_hidden_receiver_on_its_receive_screen() {
++        const RECEIVE_SCREEN: &str = "4a 17 23 44 4a 4f 50 11 32 ec 5c 26 57 1e c8 31 fd 8f 5f 4e 1b 82 78 5d d3 \
++            cb f3 02 3f a0 17 56 9e 91 6d e8 45 fb 1f 19 f4 a1 33 af 38 ed f2 e7 dd 51 5d 1a b8 12 81 21 \
++            30 d4 98 17 fc 64 3c 84 15 05 01 1f 00 84 15 06 21 1f 00 84 15 04 3f 1f 00 84 15 07 21 1f 00 \
++            83 15 01 ff ff";
++        let hex: String = RECEIVE_SCREEN.chars().filter(|c| !c.is_whitespace()).collect();
++        assert_eq!(hex.len(), 92 * 2);
++        let bytes: Vec<u8> = (0..hex.len())
++            .step_by(2)
++            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
++            .collect();
++        let adv = ReceiverAdvertisement::try_parse(&bytes).unwrap();
++        assert_eq!(adv.endpoint_id, *b"DJOP");
++        assert_eq!(adv.name, "");
++        assert_eq!(adv.device_type, 1);
++        assert!(adv.rx_instant.is_some());
++        // The same phone away from its Receive screen: no extension, not listed.
++        let away = &bytes[..27];
++        assert_eq!(ReceiverAdvertisement::try_parse(away), Err(ParseError::NotEveryone));
++        // Both still name the endpoint, so the connectable one can stand in for the other.
++        assert_eq!(endpoint_id_of(away), Some(*b"DJOP"));
++        assert_eq!(endpoint_id_of(&bytes), Some(*b"DJOP"));
++        assert_eq!(endpoint_id_of(&CAPTURE), Some(captured().endpoint_id));
++        assert_eq!(endpoint_id_of(&[0x4a, 0x05]), None);
++    }
++
+     #[test]
+     fn every_truncation_of_the_capture_fails_cleanly() {
+         // Cut right after the token it is the Samsung form (no mask byte), which is valid.
+diff --git a/third_party/rqs_lib/src/hdl/ble_winrt.rs b/third_party/rqs_lib/src/hdl/ble_winrt.rs
+--- a/third_party/rqs_lib/src/hdl/ble_winrt.rs
++++ b/third_party/rqs_lib/src/hdl/ble_winrt.rs
+@@ -13,8 +13,9 @@ use tokio::task::spawn_blocking;
+ use tokio::time::Instant;
+ use tokio_util::sync::CancellationToken;
+ use windows::Devices::Bluetooth::Advertisement::{
+-    BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
+-    BluetoothLEScanningMode,
++    BluetoothLEAdvertisement, BluetoothLEAdvertisementDataSection,
++    BluetoothLEAdvertisementPublisher, BluetoothLEAdvertisementReceivedEventArgs,
++    BluetoothLEAdvertisementWatcher, BluetoothLEScanningMode,
+ };
+ use windows::Devices::Bluetooth::GenericAttributeProfile::{
+     GattCharacteristic, GattCharacteristicProperties, GattDeviceService, GattClientCharacteristicConfigurationDescriptorValue,
+@@ -26,7 +27,7 @@ use windows::Devices::Bluetooth::{
+ use windows::Foundation::TypedEventHandler;
+ use windows::core::{GUID, Ref};
+ 
+-use super::ble_receiver::service_data::{ReceiverAdvertisement, parse_legacy_header};
++use super::ble_receiver::service_data::{ReceiverAdvertisement, endpoint_id_of, parse_legacy_header};
+ use super::ble_receiver::winrt::{FROM_PERIPHERAL, SERVICE, SLOT0, TO_PERIPHERAL, from_buffer, to_buffer};
+ use super::ble_send::{GattLink, send_over_gatt};
+ use super::{BleTarget, EndpointInfo, OutboundPayload};
+@@ -53,12 +54,16 @@ struct Found {
+     device_type: DeviceType,
+     address: u64,
+     address_type: BluetoothAddressType,
++    /// Whether `address` sent a connectable advertisement: a phone's long extended
++    /// advertisement often is not, while its short legacy one with the same endpoint id is.
++    connectable: bool,
+ }
+ 
+ struct Raw {
+     rssi: i16,
+     address: u64,
+     address_type: BluetoothAddressType,
++    connectable: bool,
+     data: Vec<u8>,
+ }
+ 
+@@ -68,6 +73,10 @@ static PRESENT: LazyLock<Mutex<HashMap<[u8; 4], Found>>> = LazyLock::new(Mutex::
+ /// The list window under way; a send ends it to get the adapter.
+ static WINDOW: LazyLock<Mutex<CancellationToken>> = LazyLock::new(Mutex::default);
+ static BUSY: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
++/// The last connectable address of each endpoint id, from any of its advertisements, even one
++/// that hides the name: a GATT dial goes there.
++static CONNECTABLE: LazyLock<Mutex<HashMap<[u8; 4], (u64, BluetoothAddressType)>>> =
++    LazyLock::new(Mutex::default);
+ 
+ fn found_from(raw: &Raw, record: &[u8]) -> Option<Found> {
+     let adv = ReceiverAdvertisement::parse(record)?;
+@@ -78,12 +87,22 @@ fn found_from(raw: &Raw, record: &[u8]) -> Option<Found> {
+     } else {
+         adv.endpoint_id
+     };
++    let stand_in = if raw.connectable {
++        None
++    } else {
++        CONNECTABLE.lock().unwrap().get(&endpoint_id).copied()
++    };
++    let (address, address_type, connectable) = match stand_in {
++        Some((address, address_type)) => (address, address_type, true),
++        None => (raw.address, raw.address_type, raw.connectable),
++    };
+     Some(Found {
+         endpoint_id,
+         name: adv.name,
+         device_type: DeviceType::from_raw_value(adv.device_type),
+-        address: raw.address,
+-        address_type: raw.address_type,
++        address,
++        address_type,
++        connectable,
+     })
+ }
+ 
+@@ -122,6 +141,8 @@ fn start_watcher(
+                         rssi: args.RawSignalStrengthInDBm()?,
+                         address: args.BluetoothAddress()?,
+                         address_type: args.BluetoothAddressType()?,
++                        // Older Windows cannot tell: assume connectable, as before.
++                        connectable: args.IsConnectable().unwrap_or(true),
+                         data: data[2..].to_vec(),
+                     });
+                 }
+@@ -211,8 +232,23 @@ async fn collect(
+             () = tokio::time::sleep_until(deadline) => break,
+             raw = rx.recv() => {
+                 let Some(raw) = raw else { break };
+-                debug!("{INNER_NAME}: 0xFEF3 from {:x}: {} bytes, {} dBm, {:02x?}", raw.address, raw.data.len(), raw.rssi, &raw.data[..raw.data.len().min(40)]);
+-                match found_from(&raw, &raw.data) {
++                debug!("{INNER_NAME}: 0xFEF3 from {:x}{}: {} bytes, {} dBm, {:02x?}", raw.address, if raw.connectable { "" } else { " (not connectable)" }, raw.data.len(), raw.rssi, &raw.data[..raw.data.len().min(40)]);
++                let id = endpoint_id_of(&raw.data).filter(|_| raw.connectable);
++                if let Some(id) = id {
++                    CONNECTABLE.lock().unwrap().insert(id, (raw.address, raw.address_type));
++                }
++                // A phone listed from an advertisement it cannot be dialled at gets the address
++                // of its connectable one.
++                let upgraded = id
++                    .and_then(|id| last.get(&id))
++                    .filter(|f| !f.connectable)
++                    .map(|f| Found {
++                        address: raw.address,
++                        address_type: raw.address_type,
++                        connectable: true,
++                        ..f.clone()
++                    });
++                match found_from(&raw, &raw.data).or(upgraded) {
+                     Some(f) => Some(f),
+                     None => {
+                         if raw.data.first() != Some(&0x56) {
+@@ -273,6 +309,38 @@ async fn collect(
+     seen
+ }
+ 
++/// The 0xFE2C wake-up beacon of a sender (the bytes `blea` sends on Linux). A Samsung phone
++/// on its Receive screen advertises without accepting connections until it sees a sender.
++const WAKE_SERVICE: u16 = 0xFE2C;
++const WAKE_DATA: [u8; 24] = [
++    252, 18, 142, 1, 66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 191, 45, 91, 160, 225, 216, 117, 36, 202, 0,
++];
++
++/// Sends the wake-up beacon until `ctk` is cancelled.
++pub async fn wake_beacon(ctk: CancellationToken) {
++    let start = || -> anyhow::Result<BluetoothLEAdvertisementPublisher> {
++        let mut payload = WAKE_SERVICE.to_le_bytes().to_vec();
++        payload.extend_from_slice(&WAKE_DATA);
++        let advertisement = BluetoothLEAdvertisement::new()?;
++        let section = BluetoothLEAdvertisementDataSection::new()?;
++        section.SetDataType(0x16)?;
++        section.SetData(&to_buffer(&payload)?)?;
++        advertisement.DataSections()?.Append(&section)?;
++        let publisher = BluetoothLEAdvertisementPublisher::Create(&advertisement)?;
++        publisher.Start()?;
++        Ok(publisher)
++    };
++    match start() {
++        Ok(publisher) => {
++            debug!("{INNER_NAME}: wake-up beacon on");
++            ctk.cancelled().await;
++            let _ = publisher.Stop();
++            debug!("{INNER_NAME}: wake-up beacon off");
++        }
++        Err(e) => debug!("{INNER_NAME}: no wake-up beacon: {e}"),
++    }
++}
++
+ /// One list window: reports phones in Receive mode on `sender` and those that went away.
+ pub async fn scan(sender: &broadcast::Sender<EndpointInfo>) {
+     let Ok(_busy) = BUSY.try_lock() else {
+@@ -324,21 +392,31 @@ pub async fn send(
+     let wanted = target.endpoint_id;
+     let mut phone = PRESENT.lock().unwrap().get(&wanted).cloned();
+     // The address of a phone seen earlier may have rotated: look again, and stop at the first hit.
++    // A hit at an address that cannot be dialled keeps the window open for a connectable one.
+     let mut hit = None;
+     collect(FIND_WINDOW, &ctk, |found| {
+         let same = found.endpoint_id == wanted || (found.name == name && phone.is_none());
++        let done = same && found.connectable;
+         if same {
+             hit = Some(found);
+         }
+-        same
++        done
+     })
+     .await;
+     if let Some(found) = hit {
+         phone = Some(found);
+     }
+-    let Some(phone) = phone else {
++    let Some(mut phone) = phone else {
+         bail!("{} was not found over Bluetooth", target.id());
+     };
++    if !phone.connectable {
++        if let Some(&(address, address_type)) = CONNECTABLE.lock().unwrap().get(&phone.endpoint_id) {
++            phone.address = address;
++            phone.address_type = address_type;
++            phone.connectable = true;
++        }
++    }
++    debug!("{INNER_NAME}: dialling {:x} (connectable: {})", phone.address, phone.connectable);
+     let link = dial(phone.address, phone.address_type).await?;
+     send_over_gatt(link, local_endpoint_id, id, name, payload, sender, ctk).await?;
+     Ok(())
+diff --git a/third_party/rqs_lib/src/hdl/mod.rs b/third_party/rqs_lib/src/hdl/mod.rs
+--- a/third_party/rqs_lib/src/hdl/mod.rs
++++ b/third_party/rqs_lib/src/hdl/mod.rs
+@@ -13,6 +13,8 @@ pub(crate) mod ble_disconnect;
+ pub(crate) mod ble_receiver;
+ #[cfg(all(feature = "experimental", target_os = "linux"))]
+ pub(crate) mod ble_scan;
++#[cfg(target_os = "macos")]
++pub(crate) mod ble_macos;
+ mod ble_send;
+ #[cfg(windows)]
+ pub(crate) mod ble_winrt;
+diff --git a/third_party/rqs_lib/src/lib.rs b/third_party/rqs_lib/src/lib.rs
+--- a/third_party/rqs_lib/src/lib.rs
++++ b/third_party/rqs_lib/src/lib.rs
+@@ -118,7 +118,25 @@ fn spawn_ble_scan(
+     });
+ }
+ 
+-#[cfg(not(any(all(feature = "experimental", target_os = "linux"), windows)))]
++#[cfg(target_os = "macos")]
++fn spawn_ble_scan(
++    tracker: &TaskTracker,
++    ctk: CancellationToken,
++    sender: broadcast::Sender<EndpointInfo>,
++) {
++    tracker.spawn(async move {
++        tokio::select! {
++            () = ctk.cancelled() => {}
++            () = hdl::ble_macos::scan(&sender) => {}
++        }
++    });
++}
++
++#[cfg(not(any(
++    all(feature = "experimental", target_os = "linux"),
++    windows,
++    target_os = "macos"
++)))]
+ fn spawn_ble_scan(_: &TaskTracker, _: CancellationToken, _: broadcast::Sender<EndpointInfo>) {
+     debug!("BLE scan not supported in this build");
+ }
+@@ -294,6 +312,14 @@ impl RQS {
+             });
+         }
+ 
++        // The same 0xFE2C wake-up beacon as on Linux: a Samsung phone on its Receive screen
++        // accepts a Bluetooth connection only while it sees a sender nearby.
++        #[cfg(windows)]
++        {
++            let ctk_blea = ctk.clone();
++            tracker.spawn(async move { hdl::ble_winrt::wake_beacon(ctk_blea).await });
++        }
++
+         spawn_ble_scan(&tracker, ctk.clone(), sender.clone());
+ 
+         let discovery = MDnsDiscovery::new(self.mdns_daemon()?, sender);
+diff --git a/third_party/rqs_lib/src/manager.rs b/third_party/rqs_lib/src/manager.rs
+--- a/third_party/rqs_lib/src/manager.rs
++++ b/third_party/rqs_lib/src/manager.rs
+@@ -462,7 +462,11 @@ async fn connect_ble(
+     endpoint_id: [u8; 4],
+     sender: &Sender<ChannelMessage>,
+     #[cfg_attr(
+-        not(any(all(feature = "experimental", target_os = "linux"), windows)),
++        not(any(
++            all(feature = "experimental", target_os = "linux"),
++            windows,
++            target_os = "macos"
++        )),
+         allow(unused_mut)
+     )]
+     mut cancel_rx: BusReceiver<ChannelMessage>,
+@@ -522,7 +526,33 @@ async fn connect_ble(
+             }
+         }
+     }
+-    #[cfg(not(any(all(feature = "experimental", target_os = "linux"), windows)))]
++    #[cfg(target_os = "macos")]
++    {
++        debug!("{INNER_NAME}: Connecting over BLE to: {}", si.id);
++        let id = si.id.clone();
++        let send = crate::hdl::ble_macos::send(
++            target,
++            endpoint_id,
++            si.id,
++            si.name,
++            si.ob,
++            sender.clone(),
++            ctk,
++        );
++        tokio::select! {
++            r = send => r,
++            _ = wait_for_cancel(&mut cancel_rx, &id) => {
++                info!("{INNER_NAME}: {id}: cancelled before the Bluetooth session started");
++                report(sender, &id, TransferState::Cancelled);
++                Ok(())
++            }
++        }
++    }
++    #[cfg(not(any(
++        all(feature = "experimental", target_os = "linux"),
++        windows,
++        target_os = "macos"
++    )))]
+     {
+         let _ = (ctk, target, endpoint_id, sender, cancel_rx);
+         anyhow::bail!("sending over Bluetooth is not supported in this build")

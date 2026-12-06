@@ -2,6 +2,119 @@
 
 ## Unreleased
 
+- Security: spreadsheet compare uses calamine 0.39, which fixes crashes and unbounded memory use on crafted .xls, .xlsb and .ods files (RUSTSEC-2026-0628).
+
+- Device transfers with phones (Quick Share and AirDrop) are faster, more reliable, and more responsive, and resolve the phone's real name whenever available instead of falling back to "Android phone":
+  - Quick Share merges Bluetooth and local-network sightings of the same phone by its endpoint ID, preserves real names across hidden Receive-screen advertisements, reads passive Bluetooth GAP Local Name without disrupting discovery, and always prefers the direct local-network path over Bluetooth.
+  - Sending to a phone over Bluetooth on Linux now dials fresh sightings immediately without an extra rescan, remembers companion connectable addresses for Receive-screen phones, shortens PSM waiting and BlueZ settle delays, ignores duplicate hotspot upgrade offers instead of aborting the upgrade, and pauses periodic discovery refreshes while a send is active.
+  - Refreshing nearby devices now triggers new Bluetooth scan windows too (instead of stopping after the first window), probes mDNS devices concurrently, removes a 12-second stall before macOS Bluetooth sends, and speeds up Wi-Fi hotspot joining on Linux and macOS.
+  - Device transfers pushes nearby device, offer, PIN and transfer updates directly to the UI via events instead of polling, pre-warms Quick Share on open, turns visibility off immediately when closing Receive, skips re-reading the multi-MB bundled service on startup via a build-time stamp, throttles intermediate progress JSON, and caches macOS AirDrop computer name and Downloads checks.
+  - Quick Share LAN transfers enable `TCP_NODELAY`, eliminate redundant 512 KiB per-chunk buffer copies and double protobuf encoding, and use hardware-accelerated AES-256-CBC with cached key schedules.
+
+- On macOS, Device transfers is simpler. Receive shows one line, the name to choose on the phone (the Mac's computer name, which phones list for AirDrop and Quick Share alike), and asks for AirDrop **Everyone** only when it is needed. Quick Share appears only when it finds a phone or gets an offer, and the hotspot hint and Gall device codes wait under **More options**.
+
+- On macOS, Device transfers › Receive explains that an Android phone with Quick Share for AirDrop can send to the Mac through AirDrop, without a shared network. When AirDrop accepts only contacts or is off, Receive says so and **Open AirDrop** opens the window where you choose **Everyone**. Files AirDrop saves to Downloads while Receive is open are listed there, and **Open received files** selects them in Gall.
+
+- On macOS, Device transfers › Receive explains how a phone that is not on the Mac's Wi-Fi can still send: turn on the phone's hotspot and connect the Mac to it. **Open Wi-Fi settings** opens the right page in System Settings. macOS does not let apps advertise the Mac to phones over Bluetooth, so receiving needs a shared network.
+
+- On macOS, after sending to a phone over its temporary Wi-Fi network, Gall no longer turns Wi-Fi off and on when the Mac is already back on its usual network, which dropped the connection for several seconds. Current macOS hides the Wi-Fi network's name, so Gall now tells by the Mac's address whether it is still on the phone's network. Gall also forgets the phone's network after a transfer even if you joined another network meanwhile.
+
+- On macOS, Device transfers between Gall devices receive many small files about ten times faster. Before renaming each received file into place, Gall now asks the disk only to write the file's data first, instead of also emptying the drive's whole cache, which cost several milliseconds per file. 128 files of 256 KiB take about 50 ms instead of 520 ms on a loopback benchmark. Files received from Android phones over Quick Share use the same lighter step, which saves about 3 ms per file.
+
+- On macOS, extracting a ZIP archive with many small files is about three times faster: Gall writes the files on several threads while it goes on decompressing, because APFS creates files in parallel. 5 000 files take about 150 ms instead of 440 ms on an Apple M1.
+
+- On macOS, Gall's window has the system's own frame: real traffic lights with the full screen and window tiling menu on the green button, rounded corners and the native shadow. Gall's title bar row stays as it was, with room for the buttons sized to the macOS version. **Window buttons › Never show** hides them.
+
+- Device transfers uses Gall's own bundled Quick Share service on Linux too, the same one as on Windows and macOS, so phone transfers work the same way on every platform with nothing to install or configure. As on Windows, a phone can send to a Linux computer without a shared network: the transfer starts over Bluetooth and moves to a Wi-Fi hotspot the phone brings up, and the computer reconnects to its previous Wi-Fi afterwards. Linux no longer uses an external KuickShare or MultiDrop service, and in-window AirDrop on Linux is removed with MultiDrop. Incoming Quick Share progress now shows on Windows and macOS as well.
+
+- On Windows, Linux and macOS, Device transfers can also send to a phone without a shared network. Open Quick Share's **Receive** screen on the phone and Gall finds it over Bluetooth, starts the transfer there and moves it to a temporary Wi-Fi network the phone brings up, then reconnects to the previous Wi-Fi. A phone that hides its name over Bluetooth is listed as “Android phone”. On macOS, Gall asks once for Bluetooth access; a phone that waits for a sender's Bluetooth wake-up signal, such as a Samsung phone, needs the same network there, because macOS cannot send that signal.
+
+- Device transfers between Gall devices are faster. Many small files arrive several times sooner on Wi-Fi, because they share one request instead of waiting for a reply each. Large files move more data per second, and finish without a long pause at 100 %, because the receiver writes and verifies while the next data arrives and the sender reads ahead. Quick Share progress from phones updates more smoothly.
+
+- On macOS, Device transfers can send to and receive from Android phones with Quick Share on the local network, using the same bundled service as Windows. Gall starts it on demand, so nothing has to be installed. macOS asks once to allow Gall on the local network. AirDrop stays available through the system picker.
+
+- Device transfers highlights the selected **Send files** or **Receive files** tab with the same accent treatment as the Git graph tabs.
+
+- On Windows, Device transfers can send to and receive from Android phones with Quick Share on the local network. The official build includes the service and starts it on demand, so nothing has to be installed or enabled. Windows asks once to allow Gall through the firewall. A phone can also send to Gall when the two are not on the same network, with no firewall prompt or administrator rights: the transfer starts over Bluetooth and moves to a Wi-Fi hotspot the phone brings up. The PC leaves its Wi-Fi network for the transfer and reconnects to it afterwards.
+
+- Gall's default Quick Share name includes the computer name so the right PC is easier to find on a phone.
+
+- Device transfers labels Quick Share devices found over Bluetooth or the local network and replaces old network entries when a device announces a new port.
+
+- Device transfers uses a compact window header and supports keyboard navigation, including Vim shortcuts when enabled. Open the shortcut list with `?`.
+
+- Device transfers automatically finds offers from saved Gall devices while Receive is open. Send to a saved device directly from the file selection.
+
+- Official Linux builds include a Quick Share service. Gall starts it when needed and reuses an existing service when available.
+
+- Device transfers opens the system AirDrop picker on macOS and the Windows share sheet on Windows. The Gall device-code workflow stays available on each platform.
+- Linux shows the installed phone transfer providers and can use a host KuickShare service from Flatpak.
+- Manual Device transfers accepts IPv6 addresses with a local interface name or index.
+
+- Device transfers shows incoming Quick Share progress and selects the saved files in Gall when the transfer finishes.
+
+- Device transfers opens ready to receive and finds nearby devices automatically when files are selected. AirDrop and Gall device codes are under Connection settings.
+
+- On Linux, nearby phone discovery, transfer consent and send progress are available in Gall’s Device transfers dialog. Quick Share supports KuickShare for direct Android connections when its Wi-Fi upgrade is configured.
+
+- On Linux, Device transfers can send and receive through AirDrop and Quick Share with MultiDrop installed. Gall can open the companion’s received-files folder.
+
+- Device transfers can save an entire offer at once. Choose the destination folder and rename individual downloads in Gall’s own picker.
+
+- The device transfer picker appears below the folder panes and shows the selected items as you select or deselect them.
+
+- Device transfers now use one picker for mixed file and folder selections and show Gall’s file and folder icons in the send list.
+
+- Device transfers now select files and folders in Gall’s folder pane. You can also stage selected items from their context menu or the current folder from **More actions**.
+
+- Moved **Device transfers** to the bottom sidebar toolbar next to **About**.
+
+- Device transfers now guide sending and receiving in separate views, with one-click code copying and manual connection details shown on demand.
+
+- Device transfers need fewer network round trips when downloading large files.
+
+- **Device transfers** shares selected files and folders with a nearby Gall device using device codes. Preview files before saving, pause and resume downloads while the offer is active, and continue an interrupted batch without overwriting existing files.
+
+- Archives open in more forms. RAR (1.5 to 7, read by the pure-Rust `rar-rs`, no UnRAR program) and ISO disc images (ISO 9660 with Joliet or Rock Ridge names) open like folders and extract like the others, encrypted RAR included. Files that are zip archives under another name open too: `.jar`, `.apk`, `.ipa`, `.whl`, `.nupkg`, `.vsix`, `.xpi`, `.appx` and more open with Enter; documents, e-books and comics (`.docx`, `.xlsx`, `.epub`, `.cbz`, `.cbr` …) still open in their program, and **Browse contents** in the context menu goes inside.
+
+- An archive inside an archive opens like a folder: `release.zip › linux.tar.gz › bin`. The inner archive is unpacked into the cache once; paths, copying, previews and passwords work as for any archive.
+
+- Video and audio inside an archive play at once, also a 1 GB clip: a member stored without compression (and every file of an ISO image) is read in place, so seeking is instant, and any other is played while it unpacks. The unpacked copy stays in the cache for the next preview, copy or open.
+
+- Archives on the web open without downloading them: type or paste an `https://…/name.zip` address into the path bar, or use **Open archive from the web…** in the palette. Only the listing and the files you open are fetched, by HTTP range requests (zip, 7z, ISO and tar; RAR has to be downloaded first).
+
+- The preview of an archive shows its size, what it unpacks to and the ratio, and marks an archive that unpacks to more than 1 GB at over 100 times its size, which is what "zip bombs" do. Extracting such an archive asks first.
+
+- Two selected archives can be compared by content (**Compare contents** in the context menu), and Compare folders accepts archives and folders inside them.
+
+- Copying is faster, most of all with many small files. Up to eight files are copied at the same time, inside folders and when many files are selected (large files still go one at a time, so a hard disk does not seek between them). Windows copies each file with the system's own copy (`CopyFileExW`, as Explorer does) instead of reading and writing it in 1 MB pieces, also for paths longer than 260 characters: attributes, times and alternate streams come in the same call, a network share can copy on the server without sending the data through this computer, and files from 256 MB bypass the file cache. macOS copies a file below 256 KB with one read and one write, and asks for an APFS clone only once per folder when the destination is another volume. On macOS, 20,000 files of 4 KB to another drive took 0.9 s instead of 3.2 s, 5,000 selected files 0.36 s instead of 0.93 s, and a folder copy on the same APFS drive 0.9 s instead of 2.5 s. `cargo run --release -p gall-core --example copy_bench -- <fixture> <dest>` measures it.
+
+- The preview pane no longer flashes while you arrow through files. The previous preview stays until the next one is ready (an icon only appears after a slow load), previews already seen come back in the same frame, and the files next to the focus are read ahead once the cursor settles. Source code is coloured in two steps (the first 300 lines at once or from the cache, the rest if the file stays in view; a 256 KB file took 260 ms to colour in one go), and a Markdown file that fits the preview is rendered without a second read.
+
+- macOS: shortcut labels name the keys that really work. The Explorer and Commander leader is a double tap of Control, so menus, the key help, which-key, Settings and the welcome screen now say *Control Control* instead of *Cmd Cmd* (pressing Cmd twice did nothing). Ctrl+Tab and Ctrl+Space stay *Control+Tab* and *Control+Space*, because Cmd+Tab and Cmd+Space belong to macOS. The screenshot countdown no longer says *Cmd/Cmd+Shift+Enter*, the key help's "either one" example no longer uses Insert, which Mac keyboards lack, and Settings › Shortcuts shows *Cmd* and *Option* and accepts them when typed (*Cmd+R* used to be saved as a plain R).
+
+- macOS: holding Cmd in a context menu shows and runs the alternative item (*Edit with…*, *Terminal with…*, extract and trash), as the menu's "Hold Cmd" hint says. Only Control did, and a Control-click is a right-click on a Mac.
+
+- Breadcrumbs keep the current folder readable: the folders above it shrink first and end with "…". The segments had taken the look of the segmented control, so a long path cut the current folder off mid-letter ("td" showed as "t").
+
+- The path in the title bar is hidden when a narrow window leaves it only a sliver, instead of showing a cut-off glyph.
+
+- Quick Open says "1 match" instead of "1 matches", a bug report attachment shows its size as "48 KB" instead of "0.00 MiB", and Git key captions write the letter of a chord in capitals (*Cmd+Shift+P*, not *Cmd+Shift+p*).
+
+- Git: a failed fetch, pull or push puts Git's reason first. The error bar shows one line until it is opened, and for these that line was the bare "From <url>"; it now reads, for example, "! [rejected] review-tag -> review-tag (would clobber existing tag)".
+
+- Development: the full graphical self-test checks "window starts maximized" before it makes the window smaller for its scenarios (it failed on macOS, where the window shrinks at once), and the merge-AI process check of `scripts/selftest.sh` starts a new report line and counts its failure, so it can no longer be glued to "0 failure(s)" and ignored.
+
+- macOS: the Trash window shows its list again. After a three-way merge or a patch import had been opened, the **Full Disk Access…** button in the note above the list (also in Quick Open) took the size of that window, so the note filled the whole Trash window and pushed the list and its buttons out of sight.
+
+- Preview: a `.torrent` or another file of unknown type whose first kilobytes are readable but which holds binary data further on is no longer shown as text. It used to take seconds while hundreds of kilobytes of binary were drawn as text; it now shows the file's icon and details at once.
+
+- macOS: applications look and behave as in Finder. A `.app` shows its own icon and its name without `.app`, Open starts it, and **Show package contents** in its context menu goes inside. The details pane calls it an application. **Applications** is in the left panel after the home folder, added once to existing favourites as well (removing it keeps it removed).
+
+- Folder sizes count the space a file takes on disk when that is less than its length (sparse disk images, iCloud and OneDrive placeholders, compressed files), like `du`. `~/Library` showed 516 GB on a 228 GB disk; it now shows what it really occupies.
+
+- Preview: the icon of a file without a preview no longer jumps while you move through a list. The line under the icon keeps its height while the preview loads (a faint ellipsis after a moment), and a folder's icon keeps its size.
+
 - Git: **Create pull request…** and **Pull requests of this branch…** in the Actions menu and the command palette. When the branch's remote is on GitHub or GitLab and `gh` or `glab` is installed and signed in, Gall proposes a title and description from the branch's commits, creates the request with that tool and opens it in the browser, or lists the branch's requests to open one. Gall stores no credentials; without the tool it says what to install. Nothing runs while the Git workspace opens.
 
 - Development: `scripts/release_preflight.py` no longer builds and tests in an Ubuntu container. Those tests run in CI on the public branch `next`.

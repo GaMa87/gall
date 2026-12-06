@@ -2,6 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Gall uses the local network to find and transfer files to devices you choose.</string>
+  <!-- The bundled gall-quickshare service finds phones over Bluetooth and sends to them
+       without a shared network; macOS attributes its Bluetooth use to Gall. -->
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>Gall uses Bluetooth to find nearby phones and send files to them without a shared network.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_gall-drop._tcp</string>
+    <!-- Quick Share, found and advertised by the bundled gall-quickshare service. -->
+    <string>_FC9F5ED42C8A._tcp</string>
+  </array>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

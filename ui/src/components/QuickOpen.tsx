@@ -479,7 +479,7 @@ export function QuickOpen({ initial }: { initial?: string }) {
             {!cmdMode && getState().info?.platform === "macos" && (status?.restrictedDirs ?? 0) > 0 && (
               <div className="fda-banner qo-fda" role="note">
                 <span>{tt("Some ~/Library folders were skipped without macOS Full Disk Access")}</span>
-                <button className="btn sm" onClick={() => { api.openFullDiskAccessSettings().catch(A.fail); }}>
+                <button className="btn fda-btn" onClick={() => { api.openFullDiskAccessSettings().catch(A.fail); }}>
                   {tt("Full Disk Access…")}
                 </button>
               </div>
@@ -487,7 +487,7 @@ export function QuickOpen({ initial }: { initial?: string }) {
           </div>
           {curEntry && (
             <div className="qo-preview">
-              <div className="qo-pv">{info ? <Preview entry={info.entry ?? curEntry} info={info} /> : <div className="pv-icon"><FileIcon entry={curEntry} size={56} /></div>}</div>
+              <div className="qo-pv"><Preview entry={info?.entry ?? curEntry} info={info} /></div>
               <div className="qo-pv-path" title={curEntry.path}><bdi>{curEntry.path}</bdi></div>
             </div>
           )}
@@ -498,11 +498,11 @@ export function QuickOpen({ initial }: { initial?: string }) {
             {cmdMode
               ? tt("{count} commands", { count: rows.length })
               : everything
-                ? <>{everythingBusy ? (scopeHere ? tt("Searching {liveName} (including hidden)…", { liveName }) : tt("Searching everywhere (including hidden)…")) : (scopeHere ? tt("Including hidden files in {liveName}", { liveName }) : tt("Including hidden files everywhere"))}{stats ? <> · <b>{stats.total.toLocaleString()}</b> {tt("matches ·")} {stats.ms} {tt("ms")}</> : null}</>
+                ? <>{everythingBusy ? (scopeHere ? tt("Searching {liveName} (including hidden)…", { liveName }) : tt("Searching everywhere (including hidden)…")) : (scopeHere ? tt("Including hidden files in {liveName}", { liveName }) : tt("Including hidden files everywhere"))}{stats ? <> · <b>{stats.total.toLocaleString()}</b> {stats.total === 1 ? tt("match ·") : tt("matches ·")} {stats.ms} {tt("ms")}</> : null}</>
                 : status
                   ? scopeHere && covered === false
-                    ? <span title={tt("Folders in WSL, on network shares and outside Settings › Search › Indexed folders are not in the system index; Quick Open reads them when it opens there.")}>{liveBusy ? tt("Reading {liveName}…", { liveName }) : `${(scan?.entries ?? 0).toLocaleString()} items in ${liveName}`}{stats ? <> · <b>{stats.total.toLocaleString()}</b> {tt("matches ·")} {stats.ms} {tt("ms")}</> : null}</span>
-                    : <>{status.entries.toLocaleString()} {tt("items indexed")}{indexing ? " · updating…" : ""}{stats ? <> · <b>{stats.total.toLocaleString()}</b> {tt("matches ·")} {stats.ms} {tt("ms")}</> : null}</>
+                    ? <span title={tt("Folders in WSL, on network shares and outside Settings › Search › Indexed folders are not in the system index; Quick Open reads them when it opens there.")}>{liveBusy ? tt("Reading {liveName}…", { liveName }) : `${(scan?.entries ?? 0).toLocaleString()} items in ${liveName}`}{stats ? <> · <b>{stats.total.toLocaleString()}</b> {stats.total === 1 ? tt("match ·") : tt("matches ·")} {stats.ms} {tt("ms")}</> : null}</span>
+                    : <>{status.entries.toLocaleString()} {tt("items indexed")}{indexing ? " · updating…" : ""}{stats ? <> · <b>{stats.total.toLocaleString()}</b> {stats.total === 1 ? tt("match ·") : tt("matches ·")} {stats.ms} {tt("ms")}</> : null}</>
                   : tt("Loading index…")}
           </span>
           <span className="qo-hints">
