@@ -4070,9 +4070,9 @@ checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "rar-rs"
-version = "0.18.0"
+version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fc54b99348e884fc0f749cf2947c0dcc27bbba815f16823da8ece0e0edbc6a6"
+checksum = "d3e030433abf82794a2c42b6aa77442e08e6c66b5a7804a514ae3132b8b2bc12"
 dependencies = [
  "aes",
  "crc32fast",

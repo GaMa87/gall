@@ -54,7 +54,7 @@ tempfile = "3"
 lzma-rust2 = "0.26"
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["aes256", "compress", "util", "deflate", "ppmd"] }
 # Pure-Rust RAR reader (RAR 1.5 to 7), no native code; BSD-2-Clause and Apache-2.0.
-rar-rs = { version = "0.18.0", default-features = false }
+rar-rs = { version = "0.19.2", default-features = false }
 ruzstd = "0.9.1"
 bzip2-rs = "0.1.2"
 fontdb = "0.24.0"
