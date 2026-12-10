@@ -322,7 +322,8 @@
 .gg-side-row .gg-ref-highlighted { color: var(--accent-text, var(--accent)); }
 /* The grey of the cloud beside a covered branch, which also keeps the red strike apart from the accent. */
 .gg-side-row .gg-ref-local { color: var(--readable-graph-8f9bb3, #8f9bb3); }
-.gg-unfocus { margin-right: 6px; }
+.gg-unfocus { display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; max-width: min(240px, 60%); }
+.gg-unfocus span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .git-graph-lines .gg-row.gg-ref-arrival { animation: gg-ref-arrival .55s ease-out; }
 @keyframes gg-ref-arrival { 0%, 25% { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); } 100% { background: transparent; } }

@@ -4,11 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import type { BrowserState, TabPair } from "../api/types";
 import { findPairForTab, pairColor, pairGlyph, pairModeLabel, partnerTabOf } from "../core/pairs";
 import { basename, tildify } from "../core/path";
+import { isSetPath, setIdOf } from "../core/resultSet";
+import { getSet } from "../state/resultSets";
 import * as A from "../state/actions";
 import { draggedTab, dropInto, isFileDrag, onDragOverTarget, startTabDrag } from "../state/dnd";
 import { useStore } from "../state/store";
 import { useKeyLabels } from "../state/keyLabels";
-import { Icon } from "./Icon";
+import { Icon, PairModeIcon } from "./Icon";
 import { platformLabel } from "../core/keymap";
 import { tt } from "../i18n";
 
@@ -43,8 +45,8 @@ export function TabBar({ b, browser, right }: { b: number; browser: BrowserState
           label: tr("pair.pairWithOther"),
           icon: "link" as const,
           submenu: [
-            { label: `${tr("pair.linked")} (⇄)`, run: () => A.pairTabs(leftIdx, rightIdx, "linked") },
-            { label: `${tr("pair.tandem")} (🔗)`, run: () => A.pairTabs(leftIdx, rightIdx, "tandem") },
+            { label: `${tr("pair.linked")} (🔗)`, run: () => A.pairTabs(leftIdx, rightIdx, "linked") },
+            { label: `${tr("pair.tandem")} (⇉)`, run: () => A.pairTabs(leftIdx, rightIdx, "tandem") },
             { separator: true as const },
             { label: `${tr("pair.flowCopy")} (→)`, run: () => A.pairTabs(leftIdx, rightIdx, "flow", "leftToRight", "copy") },
             { label: `${tr("pair.flowMove")} (→)`, run: () => A.pairTabs(leftIdx, rightIdx, "flow", "leftToRight", "move") },
@@ -59,8 +61,8 @@ export function TabBar({ b, browser, right }: { b: number; browser: BrowserState
         label: tr("pair.bridgeMode"),
         icon: "link" as const,
         submenu: [
-          { label: `${tr("pair.linked")} (⇄)`, checked: pair.mode === "linked", run: () => A.setPairMode(pair.id, "linked") },
-          { label: `${tr("pair.tandem")} (🔗)`, checked: pair.mode === "tandem", run: () => A.setPairMode(pair.id, "tandem") },
+          { label: `${tr("pair.linked")} (🔗)`, checked: pair.mode === "linked", run: () => A.setPairMode(pair.id, "linked") },
+          { label: `${tr("pair.tandem")} (⇉)`, checked: pair.mode === "tandem", run: () => A.setPairMode(pair.id, "tandem") },
           { separator: true as const },
           {
             label: `${tr("pair.flowCopy")} (→)`,
@@ -128,7 +130,7 @@ export function TabBar({ b, browser, right }: { b: number; browser: BrowserState
       }}
     >
       {browser.tabs.map((t, idx) => {
-        const label = t.alias ?? (settings.tabsShowFullPath ? t.path : basename(t.path));
+        const label = t.alias ?? (isSetPath(t.path) ? `▦ ${getSet(setIdOf(t.path) ?? "")?.name ?? tt("Collection")}` : settings.tabsShowFullPath ? t.path : basename(t.path));
         const k = `t${t.id}`;
         const pair = pairsEnabled ? findPairForTab(session, b, t.id) : null;
         const partner = pair ? partnerTabOf(session, pair, b) : null;
@@ -250,7 +252,7 @@ export function TabBar({ b, browser, right }: { b: number; browser: BrowserState
                   }
                 }}
               >
-                {pairGlyph(pair)}
+                <PairModeIcon pair={pair} size={14} />
               </button>
             )}
             {browser.tabs.length > 1 && (

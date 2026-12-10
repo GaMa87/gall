@@ -63,12 +63,11 @@ it("aims at buttons, rows, tabs and fields, not at every line of a diff", () => 
   expect(HINT_TARGETS).not.toContain(".gc-diff-line");
 });
 
-it("has a Git command for it on `;` and the chord Ctrl+;, which works without Vim keys and hides no other key", () => {
+it("has a Git command for it on `;` and the chord Ctrl+;, which hides no other key", () => {
   for (const scope of ["history", "branches", "tags", "stashes", "files", "worktrees"] as const) {
     const command = gitCommandForKey(scope, ";");
     expect(command?.action, scope).toBe("hints");
     expect(gitCommandForKey(scope, "Ctrl+;")?.action, scope).toBe("hints");
-    expect(command?.always).toBe(true);
   }
   expect(gitCommandForKey("history", "f")?.action).toBe("quick:fixup");
   expect(gitCommandForKey("branches", "f")?.action).toBe("fetch");

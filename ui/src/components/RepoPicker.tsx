@@ -24,8 +24,8 @@ type Item = { path: string; name: string; depth: number; mark: MarkKind; hint: s
  * Repository selector styled like the app's menus: a tree with guide lines per level,
  * a "main" badge on the opened repository and a muted note on submodules that cannot be opened.
  */
-export function RepoPicker({ value, mainPath, mainName, entries, disabled, vim, onSelect }: {
-  value: string; mainPath: string; mainName: string; entries: RepoPickerEntry[]; disabled?: boolean; vim: boolean; onSelect: (path: string) => void;
+export function RepoPicker({ value, mainPath, mainName, entries, disabled, onSelect }: {
+  value: string; mainPath: string; mainName: string; entries: RepoPickerEntry[]; disabled?: boolean; onSelect: (path: string) => void;
 }) {
   const [open, setOpen] = useState(false), [active, setActive] = useState(0), [box, setBox] = useState<DropdownBox | null>(null);
   const button = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null);
@@ -57,7 +57,7 @@ export function RepoPicker({ value, mainPath, mainName, entries, disabled, vim, 
   useEffect(() => { if (open) list.current?.querySelector(".rp-item.kb")?.scrollIntoView({ block: "nearest" }); }, [open, active]);
   useEffect(() => { if (disabled) close(); }, [disabled]);
   const onKeyDown = (e: React.KeyboardEvent) => {
-    const down = e.key === "ArrowDown" || (vim && open && e.key === "j"), up = e.key === "ArrowUp" || (vim && open && e.key === "k");
+    const down = e.key === "ArrowDown" || (open && e.key === "j"), up = e.key === "ArrowUp" || (open && e.key === "k");
     if (!open) { if (down || up || e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); show(); } return; }
     e.stopPropagation();
     if (e.key === "Escape" || e.key === "Tab") { if (e.key === "Escape") e.preventDefault(); close(); return; }

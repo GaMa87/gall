@@ -42,11 +42,11 @@ function elements(node: unknown): ReactElement<Props>[] {
   if (!isValidElement<Props>(node)) return [];
   return [node, ...elements(node.props.children)];
 }
-let path = "/repo-a", vim = false;
+let path = "/repo-a";
 const callbacks = { onBusy: vi.fn(), onChanged: vi.fn(), onCreate: mocks.create };
 function render() {
   hooks.cursor = 0;
-  const tree = GitWorktreeList({ path, vim, reloadKey: 0, busy: false, ...callbacks });
+  const tree = GitWorktreeList({ path, reloadKey: 0, busy: false, ...callbacks });
   hooks.pending.splice(0).forEach((effect) => effect());
   return tree;
 }
@@ -66,7 +66,7 @@ function key(name: string) {
 }
 beforeEach(() => {
   vi.clearAllMocks(); hooks.cursor = 0; hooks.values = []; hooks.deps.clear(); hooks.cleanups.clear(); hooks.pending = [];
-  path = "/repo-a"; vim = false;
+  path = "/repo-a";
   mocks.advanced.mockReset().mockImplementation((path: string) => Promise.resolve(snapshot(path)));
   mocks.invoke.mockImplementation((command: string, args: { path: string }) => {
     if (command === "git_advanced") return mocks.advanced(args.path);
@@ -105,15 +105,13 @@ describe("worktree repository and keyboard boundaries", () => {
     expect(JSON.stringify(render())).not.toContain("old repository unavailable");
     expect(rows()[0].props.title).toBe("/repo-b-linked");
   });
-  it("leaves d and n inactive with Vim disabled and preserves Enter", async () => {
+  it("opens a worktree with Enter", async () => {
     render(); await flush();
-    expect(key("d").preventDefault).not.toHaveBeenCalled(); key("n"); await flush();
-    expect(mocks.confirm).not.toHaveBeenCalled(); expect(mocks.create).not.toHaveBeenCalled();
     expect(key("Enter").stopPropagation).toHaveBeenCalled();
     expect(mocks.navigate).toHaveBeenCalledWith(1, "/repo-a-linked");
   });
-  it("allows Vim create and confirmed remove shortcuts without bubbling", async () => {
-    vim = true; render(); await flush();
+  it("runs create and confirmed remove shortcuts in every keyboard profile without bubbling", async () => {
+    render(); await flush();
     expect(key("n").stopPropagation).toHaveBeenCalled(); expect(mocks.create).toHaveBeenCalledOnce();
     expect(key("d").stopPropagation).toHaveBeenCalled(); await flush();
     expect(mocks.confirm).toHaveBeenCalledWith("Remove worktree", expect.stringContaining("/repo-a-linked"), "Remove", true);

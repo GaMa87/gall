@@ -14,6 +14,7 @@
 #   ./scripts/selftest.sh --key-help [binary] help notation and layout only
 #   ./scripts/selftest.sh --key-profiles [binary] keyboard profiles and function keys
 #   ./scripts/selftest.sh --quick-open [binary] deleted Quick Open results only
+#   ./scripts/selftest.sh --collections [binary] collections: Alt+A in Quick Open, delete, remove from set, identical content, renames
 #   ./scripts/selftest.sh --search-hidden [binary] hidden-filter search UX (Quick Open, Find in files, F3)
 #   ./scripts/selftest.sh --standalone-merge [binary] standalone and windowed Git merges
 #   ./scripts/selftest.sh --merge-ai [binary] offline merge proposal scenarios with compare_ai_fake
@@ -82,6 +83,7 @@ MODE=1
 if [ "${1:-}" = "--themed-select" ]; then MODE=themed-select; shift; fi
 if [ "${1:-}" = "--updates" ]; then MODE=updates; shift; fi
 if [ "${1:-}" = "--quick-open" ]; then MODE=quick-open; shift; fi
+if [ "${1:-}" = "--collections" ]; then MODE=collections; shift; fi
 if [ "${1:-}" = "--search-hidden" ]; then MODE=search-hidden; shift; fi
 if [ "${1:-}" = "--bug-report" ]; then MODE=bug-report; shift; fi
 if [ "${1:-}" = "--bug-report-entry" ]; then MODE=bug-report-entry; shift; fi
@@ -218,7 +220,7 @@ if [ -d "$APP_INPUT" ] && [ -x "$APP_INPUT/Contents/MacOS/gall" ]; then
   APP_INPUT="$APP_INPUT/Contents/MacOS/gall"
 fi
 APP="$(resolve_path "$APP_INPUT")"
-if [ "$MODE" = "drop-portal" ] || [ "$MODE" = "video-preview" ] || [ "$MODE" = "e2e-compare-scale" ] || [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "search-hidden" ] || [ "$MODE" = "bug-report" ] || [ "$MODE" = "bug-report-entry" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "linux-live" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "git-compare" ] || [ "$MODE" = "file-groups" ] || [ "$MODE" = "git-baseline" ] || [ "$MODE" = "git-workspace" ] || [ "$MODE" = "standalone-merge" ] || [ "$MODE" = "merge-ai" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ] || [ "$MODE" = "rich-formats" ] || [ "$MODE" = "patch-import" ] || [ "$MODE" = "doc-compare" ] || [ "$MODE" = "compare-tabs" ] || [ "$MODE" = "git-scrubber" ] || [ "$MODE" = "git-rebase-submodules" ] || [ "$MODE" = "structural-diff" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ]; then
+if [ "$MODE" = "drop-portal" ] || [ "$MODE" = "video-preview" ] || [ "$MODE" = "e2e-compare-scale" ] || [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "collections" ] || [ "$MODE" = "search-hidden" ] || [ "$MODE" = "bug-report" ] || [ "$MODE" = "bug-report-entry" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "linux-live" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "git-compare" ] || [ "$MODE" = "file-groups" ] || [ "$MODE" = "git-baseline" ] || [ "$MODE" = "git-workspace" ] || [ "$MODE" = "standalone-merge" ] || [ "$MODE" = "merge-ai" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ] || [ "$MODE" = "rich-formats" ] || [ "$MODE" = "patch-import" ] || [ "$MODE" = "doc-compare" ] || [ "$MODE" = "compare-tabs" ] || [ "$MODE" = "git-scrubber" ] || [ "$MODE" = "git-rebase-submodules" ] || [ "$MODE" = "structural-diff" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ]; then
   # This focused test has isolated config/data and must preserve an existing user session.
   export GALL_MULTI_INSTANCE=1
 elif pgrep -x gall >/dev/null; then echo "Gall is running; close it first."; exit 2; fi
@@ -919,7 +921,7 @@ elif [ "$MODE" = "git-compare" ]; then
   git -c user.name=Test -c user.email=test@example.com commit --allow-empty -qm "unrelated commit"
   printf 'working\n' > file.txt
   printf 'untracked\n' > new.txt
-elif [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ]; then
+elif [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "collections" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ]; then
   mkdir -p Projects Documents Music Pictures Downloads Videos Desktop src node_modules .git/hooks Photos
   if [ "$MODE" = "omarchy" ] || [ "$MODE" = "rendering" ]; then
     git init -q -b main Projects

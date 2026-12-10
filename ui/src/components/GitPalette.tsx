@@ -41,7 +41,7 @@ export function GitPaletteHost({ handle, ...props }: Props & { handle: React.Ref
 
 /** All Git commands by name (`:` or Ctrl+Shift+P); a command with a parameter asks for it in a second step. */
 function GitPalette({ scope, source, current, canRun, onRun, onClose, start }: Props & { start?: string }) {
-  const { shortcuts, vim } = useGitKeys();
+  const { shortcuts } = useGitKeys();
   const [query, setQuery] = useState(""), [index, setIndex] = useState(0), [step, setStep] = useState<RankedCommand | null>(() => {
     const item = start ? paletteCommands(scope, shortcuts).find((entry) => entry.command.action === start) : undefined;
     return item ? { ...item, state: "pick", label: tt(item.command.label), positions: [] } : null;
@@ -101,7 +101,7 @@ function GitPalette({ scope, source, current, canRun, onRun, onClose, start }: P
       <div className="gp-list" id="gp-list" role="listbox" ref={list}>
         {step ? targets.map((item, i) => <div key={item.key} id={`gp-${i}`} role="option" aria-selected={i === active} className={`gp-row ${i === active ? "on" : ""}`} onMouseMove={(e) => hover(e, i)} onClick={() => accept(i)}>
           <span className="gp-label"><Marked text={item.label} positions={item.positions} /></span><small className="gp-detail">{item.detail}</small><small className="gp-scope">{tt(kindLabels[item.kind])}</small>
-        </div>) : rows.map((row, i) => { const key = platformLabel(gitShownKey(row.command, vim)); return <div key={row.command.id} id={`gp-${i}`} role="option" aria-selected={i === active} aria-disabled={row.state === "off"} className={`gp-row ${i === active ? "on" : ""} ${row.state === "off" ? "off" : ""} ${row.command.danger ? "danger" : ""}`} title={row.state === "off" ? tt("Not possible with the current selection") : undefined} onMouseMove={(e) => hover(e, i)} onClick={() => accept(i)}>
+        </div>) : rows.map((row, i) => { const key = platformLabel(gitShownKey(row.command)); return <div key={row.command.id} id={`gp-${i}`} role="option" aria-selected={i === active} aria-disabled={row.state === "off"} className={`gp-row ${i === active ? "on" : ""} ${row.state === "off" ? "off" : ""} ${row.command.danger ? "danger" : ""}`} title={row.state === "off" ? tt("Not possible with the current selection") : undefined} onMouseMove={(e) => hover(e, i)} onClick={() => accept(i)}>
           <span className="gp-label"><Marked text={row.label} positions={row.positions} /></span>{row.state === "pick" && <small className="gp-detail">{tt("choose a target")}</small>}<small className="gp-scope">{tt(row.scopeLabel)}</small>{key && <kbd>{key === "Space" ? tt("Space") : key}</kbd>}
         </div>; })}
         {!count && <p className="gp-empty">{step ? tt("No matching target") : tt("No matching Git command")}</p>}

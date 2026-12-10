@@ -113,6 +113,13 @@ pub enum Request {
     UpdateSubmodule {
         file: String,
     },
+    /// `git submodule update --init --recursive`, the Gall way: every submodule at every depth
+    /// is initialized and checked out at the commit its parent records. With `force`, local
+    /// edits of a submodule that has to move are saved as recovery references and dropped.
+    SyncSubmodules {
+        #[serde(default)]
+        force: bool,
+    },
     BisectStart {
         good: String,
         bad: String,
@@ -148,6 +155,33 @@ pub enum Request {
     Clone {
         url: String,
         destination: String,
+    },
+    /// Repository maintenance, see [`super::gitmaintenance`]. These leave references, the
+    /// index and the work tree alone, so they need no review token of the whole repository.
+    CompressDatabase {
+        aggressive: bool,
+    },
+    RecoverLostObjects,
+    RecoverCommit {
+        commit: String,
+        branch: String,
+    },
+    DeleteLocks {
+        files: Vec<String>,
+    },
+    ClearGcLog,
+    VerifyRepository,
+    WriteCommitGraph,
+    SetBackgroundMaintenance {
+        enabled: bool,
+    },
+    /// Settings the health check recommends; only a fixed list of keys and helpers.
+    SetConfig {
+        changes: Vec<super::gitmaintenance::ConfigChange>,
+    },
+    /// `git branch -d` of branches whose upstream is gone: unmerged ones stay.
+    DeleteGoneBranches {
+        branches: Vec<String>,
     },
 }
 
@@ -246,7 +280,7 @@ fn is_full_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-fn concrete_commit(path: &Path, value: &str) -> Result<String> {
+pub(super) fn concrete_commit(path: &Path, value: &str) -> Result<String> {
     if !is_full_id(value) {
         return Err(fail("Select a full commit ID before this operation"));
     }
@@ -261,7 +295,7 @@ fn concrete_commit(path: &Path, value: &str) -> Result<String> {
     Ok(value)
 }
 
-fn branch_name(path: &Path, name: &str) -> Result<()> {
+pub(super) fn branch_name(path: &Path, name: &str) -> Result<()> {
     if name.starts_with('-') || name.chars().any(char::is_control) {
         return Err(fail("Enter a valid branch name"));
     }
@@ -928,12 +962,27 @@ fn stop(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn run(
+pub(super) fn run(
     path: &Path,
     args: &[&str],
     cancel: &AtomicBool,
     progress: &impl Fn(String),
     max_output: usize,
+) -> Result<Vec<u8>> {
+    run_idle(path, args, cancel, progress, max_output, IDLE_LIMIT)
+}
+
+const IDLE_LIMIT: Duration = Duration::from_secs(180);
+
+/// [`run`] that stops Git after `idle` without output instead of three minutes: `gc` and `fsck`
+/// print no progress when their output is not a terminal.
+pub(super) fn run_idle(
+    path: &Path,
+    args: &[&str],
+    cancel: &AtomicBool,
+    progress: &impl Fn(String),
+    max_output: usize,
+    idle: Duration,
 ) -> Result<Vec<u8>> {
     if cancel.load(Ordering::Relaxed) {
         return Err(fail("Git operation cancelled before starting"));
@@ -992,9 +1041,7 @@ fn run(
                 "https:ssh:git"
             },
         );
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        command.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes -oConnectTimeout=15");
-    }
+    super::gitnetwork::default_ssh(&mut command, path);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1056,8 +1103,14 @@ fn run(
                 }
             }
         }
-        if cancel.load(Ordering::Relaxed) || last_activity.elapsed() > Duration::from_secs(180) {
+        if cancel.load(Ordering::Relaxed) || last_activity.elapsed() > idle {
             stop(&mut child);
+            if idle != IDLE_LIMIT {
+                return Err(fail(format!(
+                    "Git operation stopped (cancelled or no output for {} minutes)",
+                    idle.as_secs() / 60
+                )));
+            }
             return Err(fail("Git operation stopped (cancelled or no output for 3 minutes). A partially created worktree remains available for inspection; refresh before continuing"));
         }
         if let Some(status) = child.try_wait().map_err(|e| fail(e.to_string()))? {
@@ -1238,6 +1291,11 @@ fn verify_filtered_checkout_bytes(path: &Path, cancel: &AtomicBool) -> Result<()
     let index = git(path, &["ls-files", "--stage", "-z"])?;
     for (name, id) in filtered_index_files(path, &index)? {
         check_cancel()?;
+        // A tracked file that is gone from the folder (deleted, or outside a sparse checkout) holds no bytes to lose.
+        if matches!(path.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
         verify_filtered_file(path, name, id, cancel, || {
             fail(format!(
                 "Could not verify original filtered bytes at {name}. Move the file aside before removing the worktree"
@@ -1533,6 +1591,210 @@ fn fetch_submodule_commit(
     concrete_commit(path, id)
 }
 
+/// Brings one submodule of `p` to the commit `p` records for it: an initialized one is
+/// switched (a missing commit is fetched first), an uninitialized one is cloned. Returns
+/// whether it moved, and Git's output. A module that is already there is left as it is, edits
+/// included. With `force`, the edits of a module that has to move are saved as recovery
+/// references and dropped; untracked and ignored files are never touched.
+fn update_submodule(
+    p: &Path,
+    module: &Submodule,
+    force: bool,
+    cancel: &AtomicBool,
+    progress: &impl Fn(String),
+) -> Result<(bool, String)> {
+    let checkout = p.join(&module.path);
+    if checkout.join(".git").exists() {
+        initialized_submodule(p, &module.path)?;
+        require_idle_checkout(&checkout)?;
+        let target = match concrete_commit(&checkout, &module.id) {
+            Ok(target) => target,
+            Err(_) => fetch_submodule_commit(&checkout, &module.id, cancel, progress)?,
+        };
+        if git(&checkout, &["rev-parse", "--verify", "HEAD"])?.trim() == target {
+            return Ok((false, String::new()));
+        }
+        if force {
+            discard_submodule_edits(&checkout)?;
+        }
+        // The implicit submodule checkout can overwrite ignored files.
+        super::gitprogress::report_phase("Updating submodule", Some(module.path.clone()));
+        let mut switch_args = vec!["switch", "--detach"];
+        if super::gitprogress::is_active() {
+            switch_args.push("--progress");
+        }
+        switch_args.extend(["--no-overwrite-ignore", &target]);
+        let output = run(&checkout, &switch_args, cancel, progress, 1024 * 1024)?;
+        return Ok((true, String::from_utf8_lossy(&output).into_owned()));
+    }
+    empty_submodule_destination(&checkout)?;
+    checked_url(&module.url)?;
+    // An explicit checkout strategy cannot execute a configured custom
+    // submodule update command. Never force or recurse into nested modules here.
+    super::gitprogress::report_phase("Updating submodule", Some(module.path.clone()));
+    let mut sub_args = vec!["submodule", "update", "--init", "--checkout"];
+    if super::gitprogress::is_active() {
+        sub_args.push("--progress");
+    }
+    sub_args.extend(["--", &module.path]);
+    let output = run(p, &sub_args, cancel, progress, 1024 * 1024)?;
+    Ok((true, String::from_utf8_lossy(&output).into_owned()))
+}
+
+const SYNC_RECOVERY: &str = "Gall recovery before submodule sync";
+
+/// Keeps the HEAD of `checkout` and its tracked edits (index and work tree) as recovery
+/// references, then drops the edits so the switch that follows cannot be refused by them.
+fn discard_submodule_edits(checkout: &Path) -> Result<()> {
+    let keep = |id: &str| {
+        git(
+            checkout,
+            &[
+                "update-ref",
+                "--no-deref",
+                "--create-reflog",
+                "-m",
+                SYNC_RECOVERY,
+                &format!("refs/gall/recovery/{id}"),
+                id,
+            ],
+        )
+    };
+    let head = git(checkout, &["rev-parse", "--verify", "HEAD"])?;
+    keep(head.trim())?;
+    let saved = git(checkout, &["stash", "create", SYNC_RECOVERY])?;
+    if !saved.trim().is_empty() {
+        keep(saved.trim())?;
+    }
+    git(
+        checkout,
+        &["-c", "submodule.recurse=false", "reset", "-q", "--hard"],
+    )?;
+    Ok(())
+}
+
+/// Refuses, before anything moves, what would stop the sync half way: a module in a state
+/// Gall cannot handle, one in the middle of an operation, one with tracked edits that has to
+/// move (unless `force`), or a destination that is not an empty folder. Walks the modules
+/// that exist now, at every depth. Modules that appear with a new commit are fresh clones.
+fn preflight_submodules(repo: &Path, label: &str, depth: usize, force: bool) -> Result<()> {
+    for module in submodules(repo)? {
+        let checkout = repo.join(&module.path);
+        match module.state.as_str() {
+            "unsupportedPath" => {
+                return Err(fail(format!(
+                "The submodule {} cannot be synchronized: its path or Git directory is unsupported",
+                module.path
+            )))
+            }
+            "notInitialized" => {
+                empty_submodule_destination(&checkout)?;
+                checked_url(&module.url)?;
+            }
+            state => {
+                require_idle_checkout(&checkout)?;
+                if state == "differentCommit" && !force {
+                    let changed = git(
+                        &checkout,
+                        &[
+                            "status",
+                            "--porcelain=v1",
+                            "-z",
+                            "--untracked-files=no",
+                            "--ignore-submodules=all",
+                        ],
+                    )?;
+                    if let Some(name) = changed
+                        .split_terminator('\0')
+                        .next()
+                        .and_then(|r| r.get(3..))
+                    {
+                        return Err(fail(format!(
+                                "{label}{} has local changes ({name}). Commit or stash them, or sync with discard to save them as recovery references first. Nothing was changed",
+                                module.path
+                            )));
+                    }
+                }
+                if depth + 1 < MAX_SUBMODULE_DEPTH {
+                    preflight_submodules(
+                        &checkout,
+                        &format!("{label}{}/", module.path),
+                        depth + 1,
+                        force,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Depth first, parent before child: what a module records is read only after the module
+/// itself is at its commit, because a new commit brings other children.
+fn sync_level(
+    repo: &Path,
+    label: &str,
+    depth: usize,
+    force: bool,
+    cancel: &AtomicBool,
+    progress: &impl Fn(String),
+    report: &mut Vec<String>,
+) -> Result<()> {
+    for module in submodules(repo)? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(fail(
+                "Git operation cancelled; the submodules updated so far stay updated",
+            ));
+        }
+        let shown = format!("{label}{}", module.path);
+        let (moved, _) = update_submodule(repo, &module, force, cancel, progress).map_err(|e| {
+            fail(format!(
+                "{shown}: {e}. Submodules updated before it stay updated; run the sync again after fixing this. Edits dropped by a forced sync are kept in refs/gall/recovery"
+            ))
+        })?;
+        if moved {
+            report.push(format!(
+                "{shown} -> {}",
+                module.id.get(..12).unwrap_or(&module.id)
+            ));
+        }
+        if depth + 1 < MAX_SUBMODULE_DEPTH {
+            sync_level(
+                &repo.join(&module.path),
+                &format!("{shown}/"),
+                depth + 1,
+                force,
+                cancel,
+                progress,
+                report,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `git submodule update --init --recursive`: see [`Request::SyncSubmodules`].
+fn sync_submodules(
+    p: &Path,
+    force: bool,
+    cancel: &AtomicBool,
+    progress: &impl Fn(String),
+) -> Result<String> {
+    preflight_submodules(p, "", 0, force)?;
+    let mut report = Vec::new();
+    sync_level(p, "", 0, force, cancel, progress, &mut report)?;
+    Ok(if report.is_empty() {
+        "All submodules are at the commits their repositories record.".to_owned()
+    } else {
+        format!(
+            "Updated {} submodule{}:\n{}",
+            report.len(),
+            if report.len() == 1 { "" } else { "s" },
+            report.join("\n")
+        )
+    })
+}
+
 fn empty_submodule_destination(path: &Path) -> Result<()> {
     match path.symlink_metadata() {
         Ok(meta) if !meta.is_dir() || meta.is_symlink() => Err(fail(
@@ -1826,8 +2088,10 @@ fn settle_index_in_background(place: &Path) {
     let mut all = REFRESHING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    all.get_or_insert_default()
-        .insert(folder, Refresh { hurry, thread });
+    let all = all.get_or_insert_default();
+    // A refresh that has finished needs no call-off: forget it, or every worktree ever made stays here.
+    all.retain(|_, refresh| !refresh.thread.is_finished());
+    all.insert(folder, Refresh { hurry, thread });
 }
 
 /// How long until the second in which the index of `place` was written is over, at most
@@ -3076,6 +3340,9 @@ pub fn execute(
         Request::UndoWorktree { destination } => {
             return undo_worktree(path, &destination, cancel, &progress)
         }
+        other if super::gitmaintenance::handles(&other) => {
+            return super::gitmaintenance::execute(path, other, cancel, &progress)
+        }
         other => other,
     };
     let state = snapshot(path, None)?;
@@ -3168,6 +3435,18 @@ pub fn execute(
         }
         Request::QuickWorktree(_) | Request::UndoWorktree { .. } => {
             unreachable!("handled before the snapshot")
+        }
+        Request::CompressDatabase { .. }
+        | Request::RecoverLostObjects
+        | Request::RecoverCommit { .. }
+        | Request::DeleteLocks { .. }
+        | Request::ClearGcLog
+        | Request::VerifyRepository
+        | Request::WriteCommitGraph
+        | Request::SetBackgroundMaintenance { .. }
+        | Request::SetConfig { .. }
+        | Request::DeleteGoneBranches { .. } => {
+            unreachable!("maintenance is handled before the snapshot")
         }
         _ if current.is_none() => Err(fail("Initialize or clone a Git repository first")),
         Request::CreateWorktree {
@@ -3379,39 +3658,14 @@ pub fn execute(
             }
             // The checkout writes inside this module only. Keep unrelated parent changes in place.
             require_idle_repository(p)?;
-            let checkout = p.join(&module.path);
-            if checkout.join(".git").exists() {
-                initialized_submodule(p, &module.path)?;
-                require_idle_checkout(&checkout)?;
-                let target = match concrete_commit(&checkout, &module.id) {
-                    Ok(target) => target,
-                    Err(_) => fetch_submodule_commit(&checkout, &module.id, cancel, &progress)?,
-                };
-                if git(&checkout, &["rev-parse", "--verify", "HEAD"])?.trim() == target {
-                    return Ok(String::new());
-                }
-                // The implicit submodule checkout can overwrite ignored files.
-                super::gitprogress::report_phase("Updating submodule", Some(module.path.clone()));
-                let mut switch_args = vec!["switch", "--detach"];
-                if super::gitprogress::is_active() {
-                    switch_args.push("--progress");
-                }
-                switch_args.extend(["--no-overwrite-ignore", &target]);
-                let output = run(&checkout, &switch_args, cancel, &progress, 1024 * 1024)?;
-                return Ok(String::from_utf8_lossy(&output).into_owned());
-            } else {
-                empty_submodule_destination(&checkout)?;
+            update_submodule(p, module, false, cancel, &progress).map(|(_, output)| output)
+        }
+        Request::SyncSubmodules { force } => {
+            if state.bisect.is_some() {
+                return Err(fail("Reset the active bisect before updating submodules"));
             }
-            checked_url(&module.url)?;
-            // An explicit checkout strategy cannot execute a configured custom
-            // submodule update command. Never force or recurse into nested modules.
-            super::gitprogress::report_phase("Updating submodule", Some(module.path.clone()));
-            let mut sub_args = vec!["submodule", "update", "--init", "--checkout"];
-            if super::gitprogress::is_active() {
-                sub_args.push("--progress");
-            }
-            sub_args.extend(["--", &module.path]);
-            invoke(&sub_args)
+            require_idle_repository(p)?;
+            sync_submodules(p, force, cancel, &progress)
         }
         Request::BisectStart { good, bad } => {
             if state.bisect.is_some() {
@@ -4995,6 +5249,127 @@ mod tests {
             fs::read_to_string(module.join("unrelated untracked")).unwrap(),
             "keep it"
         );
+    }
+
+    /// A repository `top` that records `mid`, which records `leaf`, each at its first commit
+    /// while the sources have a second one; returns the clone of `top` (no submodules checked
+    /// out), the first and second commit of `leaf` and `mid`, as `(clone, leaf, mid)`.
+    fn nested_fixture(base: &Path) -> (PathBuf, (String, String), (String, String)) {
+        init(base); // the hermetic Git configuration is set once
+        let global = std::env::var("GIT_CONFIG_GLOBAL").unwrap();
+        fs::write(global, "[protocol \"file\"]\n\tallow = always\n").unwrap();
+        let make = |name: &str| {
+            let dir = base.join(name);
+            fs::create_dir(&dir).unwrap();
+            init(&dir);
+            dir
+        };
+        let (leaf, mid, top) = (make("leaf"), make("mid"), make("top"));
+        fs::write(leaf.join("leaf.txt"), "one\n").unwrap();
+        let leaf_one = commit(&leaf, "leaf one");
+        git(
+            &mid,
+            &["submodule", "add", "-q", leaf.to_str().unwrap(), "leaf"],
+        )
+        .unwrap();
+        fs::write(mid.join("mid.txt"), "one\n").unwrap();
+        let mid_one = commit(&mid, "mid one");
+        git(
+            &top,
+            &["submodule", "add", "-q", mid.to_str().unwrap(), "mid"],
+        )
+        .unwrap();
+        commit(&top, "top");
+        // Both sources move on; the clone of top below records the first commits.
+        fs::write(leaf.join("leaf.txt"), "two\n").unwrap();
+        let leaf_two = commit(&leaf, "leaf two");
+        fs::write(mid.join("mid.txt"), "two\n").unwrap();
+        let mid_two = commit(&mid, "mid two");
+        let clone = base.join("clone");
+        git(
+            base,
+            &[
+                "clone",
+                "-q",
+                top.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        git(&clone, &["config", "user.name", "Test User"]).unwrap();
+        git(&clone, &["config", "user.email", "test@example.com"]).unwrap();
+        ((clone), (leaf_one, leaf_two), (mid_one, mid_two))
+    }
+
+    #[test]
+    fn sync_initializes_and_updates_nested_submodules_to_their_recorded_commits() {
+        let base = tempfile::tempdir().unwrap();
+        let (clone, (leaf_one, _), (mid_one, _)) = nested_fixture(base.path());
+        assert_eq!(
+            snapshot(&clone, None).unwrap().submodules[0].state,
+            "notInitialized"
+        );
+        let report = act(&clone, Request::SyncSubmodules { force: false }).unwrap();
+        assert!(
+            report.contains("mid") && report.contains("mid/leaf"),
+            "{report}"
+        );
+        let mid = clone.join("mid");
+        assert_eq!(git(&mid, &["rev-parse", "HEAD"]).unwrap().trim(), mid_one);
+        assert_eq!(
+            git(&mid.join("leaf"), &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim(),
+            leaf_one
+        );
+        // Everything is where it should be: a second sync changes nothing.
+        let again = act(&clone, Request::SyncSubmodules { force: false }).unwrap();
+        assert!(again.starts_with("All submodules"), "{again}");
+        // Even a forced sync leaves the edits of a module that does not have to move.
+        fs::write(mid.join("leaf/leaf.txt"), "local\n").unwrap();
+        act(&clone, Request::SyncSubmodules { force: true }).unwrap();
+        assert_eq!(
+            fs::read_to_string(mid.join("leaf/leaf.txt")).unwrap(),
+            "local\n"
+        );
+    }
+
+    #[test]
+    fn sync_refuses_a_dirty_grandchild_without_moving_anything_and_saves_it_when_forced() {
+        let base = tempfile::tempdir().unwrap();
+        let (clone, (leaf_one, leaf_two), (mid_one, _)) = nested_fixture(base.path());
+        act(&clone, Request::SyncSubmodules { force: false }).unwrap();
+        let (mid, leaf) = (clone.join("mid"), clone.join("mid/leaf"));
+        // The grandchild sits at another commit and has an edit; the child is behind too.
+        git(&leaf, &["fetch", "-q", "origin"]).unwrap();
+        git(&leaf, &["switch", "-q", "--detach", &leaf_two]).unwrap();
+        fs::write(leaf.join("leaf.txt"), "precious edit\n").unwrap();
+        git(&mid, &["fetch", "-q", "origin"]).unwrap();
+        let mid_head = git(&mid, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+        assert_eq!(mid_head, mid_one);
+        let error = act(&clone, Request::SyncSubmodules { force: false })
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("mid/leaf"), "{error}");
+        assert_eq!(
+            fs::read_to_string(leaf.join("leaf.txt")).unwrap(),
+            "precious edit\n"
+        );
+        assert_eq!(git(&leaf, &["rev-parse", "HEAD"]).unwrap().trim(), leaf_two);
+        // Forced: the edit is dropped from the work tree but kept in a recovery reference.
+        act(&clone, Request::SyncSubmodules { force: true }).unwrap();
+        assert_eq!(git(&leaf, &["rev-parse", "HEAD"]).unwrap().trim(), leaf_one);
+        assert_eq!(fs::read_to_string(leaf.join("leaf.txt")).unwrap(), "one\n");
+        let kept = git(&leaf, &["for-each-ref", "refs/gall/recovery/"]).unwrap();
+        assert_eq!(kept.lines().count(), 2, "{kept}");
+        let saved = kept
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .any(|id| {
+                git(&leaf, &["show", &format!("{id}:leaf.txt")])
+                    .is_ok_and(|text| text == "precious edit\n")
+            });
+        assert!(saved, "{kept}");
     }
 
     #[test]

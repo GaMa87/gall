@@ -6,7 +6,10 @@ import type { FileEntry, GitStatus, HiddenState, ResolvedPrefs, Settings } from 
 import { archiveOf } from "../core/archive";
 import { createRafCoalescer } from "../core/resizeThrottle";
 import { sameTick } from "../core/sameTick";
+import { isSetPath, setIdOf } from "../core/resultSet";
+import { getSet, subscribeSets } from "./resultSets";
 import { onFolderChanged } from "./controllers";
+import { parent as parentOf } from "../core/path";
 import { useStore } from "./store";
 
 interface CacheEntry {
@@ -50,7 +53,12 @@ export function useDirList(path: string | null, settings: Settings | null, dirsO
   const load = () => {
     if (!path) return;
     const my = ++seq.current;
-    listShared(path, showHidden, hideTemp, dirsOnly)
+    // A result set lists exactly its paths (those that still exist), from many folders.
+    const read = isSetPath(path)
+      ? api.listPaths(getSet(setIdOf(path) ?? "")?.paths ?? [])
+          .then((all) => all.filter((e) => (showHidden || !e.isHidden) && !(dirsOnly && !e.isDir)))
+      : listShared(path, showHidden, hideTemp, dirsOnly);
+    read
       .then((entries) => {
         if (my !== seq.current) return;
         cache.set(k, { entries, at: Date.now() });
@@ -67,6 +75,18 @@ export function useDirList(path: string | null, settings: Settings | null, dirsO
     const cached = cache.get(k);
     setState({ entries: cached?.entries ?? [], error: null, loading: !cached, k });
     load();
+    if (isSetPath(path)) {
+      // No folder to watch: the set changing refreshes it, and so does a change in any
+      // folder that holds one of its items (the folders are watched while it is shown).
+      const offSet = subscribeSets(load);
+      const dirs = [...new Set((getSet(setIdOf(path) ?? "")?.paths ?? []).map((p) => parentOf(p) ?? ""))].filter(Boolean).slice(0, 64);
+      const offs = dirs.map((d) => {
+        api.watch(d).catch(() => {});
+        const off = onFolderChanged(d, () => load());
+        return () => { off(); api.unwatch(d).catch(() => {}); };
+      });
+      return () => { offSet(); offs.forEach((f) => f()); };
+    }
     api.watch(path).catch(() => {});
     const off = onFolderChanged(path, (storm) => {
       if (storm) {
@@ -108,6 +128,13 @@ export function useTags(path: string | null, nonce: number): Map<string, number>
   useEffect(() => {
     if (!path) return;
     let alive = true;
+    if (isSetPath(path)) {
+      // A set spans many folders: the tags of each folder that holds one of its items.
+      const dirs = [...new Set((getSet(setIdOf(path) ?? "")?.paths ?? []).map((p) => parentOf(p) ?? ""))].filter(Boolean).slice(0, 64);
+      Promise.all(dirs.map((d) => api.tagsIn(d).catch(() => [])))
+        .then((all) => alive && setTags(new Map(all.flat().map((x) => [x.path, x.color]))));
+      return () => { alive = false; };
+    }
     api.tagsIn(path).then((t) => alive && setTags(new Map(t.map((x) => [x.path, x.color])))).catch(() => {});
     return () => {
       alive = false;

@@ -150,7 +150,11 @@ pub fn init(dirs: &gall_core::util::appdirs::AppDirs) {
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
             .unwrap_or_default();
         record("panic", &location);
+        // Log under a dedicated target excluded from the UI log sink so the panic hook
+        // never re-enters `record("error", ...)` (which blocks on `DIAGNOSTICS`) or emits
+        // raw panic details to the UI.
         log::error!(
+            target: "gall_panic",
             "panic: {info}\n{}",
             std::backtrace::Backtrace::force_capture()
         );

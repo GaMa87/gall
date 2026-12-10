@@ -36,14 +36,29 @@ pub fn validate_name(name: &str) -> Result<()> {
     }
 }
 
+/// Reads until `buf` is full or the file ends; a plain `read` may return fewer bytes than
+/// are left (pipes, network shares, interrupted reads), which must not look like a difference.
+fn read_full(f: &mut fs::File, buf: &mut [u8], path: &Path) -> Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match f.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(CoreError::io("read", path, e)),
+        }
+    }
+    Ok(filled)
+}
+
 fn files_equal(a: &Path, b: &Path) -> Result<bool> {
     let mut a_file = fs::File::open(a).ctx("read", a)?;
     let mut b_file = fs::File::open(b).ctx("read", b)?;
     let mut left = [0; 64 * 1024];
     let mut right = [0; 64 * 1024];
     loop {
-        let a_len = a_file.read(&mut left).ctx("read", a)?;
-        let b_len = b_file.read(&mut right).ctx("read", b)?;
+        let a_len = read_full(&mut a_file, &mut left, a)?;
+        let b_len = read_full(&mut b_file, &mut right, b)?;
         if a_len != b_len || left[..a_len] != right[..b_len] {
             return Ok(false);
         }
@@ -54,7 +69,7 @@ fn files_equal(a: &Path, b: &Path) -> Result<bool> {
 }
 
 /// Device names Windows reserves in every folder, also with an extension (`NUL.txt`).
-fn windows_reserved(name: &str) -> bool {
+pub(crate) fn windows_reserved(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
@@ -114,7 +129,10 @@ fn unique_path_avoiding_kind(
     // a name, not the 2026th copy of "Budget.xlsx").
     let (base, start) = match stem.rfind(" (") {
         Some(i) if stem.ends_with(')') => match stem[i + 2..stem.len() - 1].parse::<u32>() {
-            Ok(n) if !free(&dir.join(format!("{}{ext}", &stem[..i]))) => (&stem[..i], n + 1),
+            Ok(n) if !free(&dir.join(format!("{}{ext}", &stem[..i]))) => match n.checked_add(1) {
+                Some(next) => (&stem[..i], next),
+                None => (stem, 2),
+            },
             _ => (stem, 2),
         },
         _ => (stem, 2),
@@ -1498,10 +1516,12 @@ fn rename_many_with_ids(
     }
     for (i, (_, to)) in pairs.iter().enumerate() {
         if let Err(e) = mv(&tmp[i], to) {
+            // Move placed targets back to their free temp slots first, then restore every
+            // original path: chains and swaps would otherwise collide on occupied targets.
             for j in (0..i).rev() {
-                let _ = mv(&pairs[j].1, &pairs[j].0);
+                let _ = mv(&pairs[j].1, &tmp[j]);
             }
-            for j in i..pairs.len() {
+            for j in (0..pairs.len()).rev() {
                 let _ = mv(&tmp[j], &pairs[j].0);
             }
             return Err(e);
@@ -1512,11 +1532,21 @@ fn rename_many_with_ids(
 
 static RENAME_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Plain rename for file systems that lack `renameat2` flags: refuses an existing `to`.
+#[cfg(target_os = "linux")]
+fn rename_noreplace_fallback(from: &Path, to: &Path) -> std::io::Result<()> {
+    if exists_no_follow(to) {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
+}
+
 /// Atomically renames without replacing an entry created concurrently at `to`.
 pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
+        let (from_path, to_path) = (from, to);
         let from = std::ffi::CString::new(from.as_os_str().as_bytes())
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
         let to = std::ffi::CString::new(to.as_os_str().as_bytes())
@@ -1533,10 +1563,18 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
             )
         };
         if result == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
+            return Ok(());
         }
+        let err = std::io::Error::last_os_error();
+        // NTFS-3g, sshfs, gvfs-FUSE and some network shares cannot rename with flags. There,
+        // check first and rename plainly: not atomic, but it never replaces what is there.
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+        ) {
+            return rename_noreplace_fallback(from_path, to_path);
+        }
+        Err(err)
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
@@ -2083,6 +2121,17 @@ fn save_text_inner(
         rename_noreplace(&tmp, &real)
     } else {
         if let Ok(m) = fs::metadata(&real) {
+            // The saved file stays with its owner and group where this user may give them (best
+            // effort); if changing the owner is refused (non-root saving another user's file in
+            // a shared group), still try to keep the group. The mode comes after, because a
+            // change of owner clears set-id bits.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if std::os::unix::fs::chown(&tmp, Some(m.uid()), Some(m.gid())).is_err() {
+                    let _ = std::os::unix::fs::chown(&tmp, None, Some(m.gid()));
+                }
+            }
             let _ = fs::set_permissions(&tmp, m.permissions());
         }
         if exists_no_follow(&real) {
@@ -4862,6 +4911,45 @@ mod tests {
     use super::test_support::test_dir;
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_flagless_rename_fallback_never_replaces() {
+        let dir = test_dir();
+        let (a, b, c) = (
+            dir.path().join("a"),
+            dir.path().join("b"),
+            dir.path().join("c"),
+        );
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let err = rename_noreplace_fallback(&a, &b).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        rename_noreplace_fallback(&a, &c).unwrap();
+        assert_eq!(fs::read(&c).unwrap(), b"a");
+        assert!(!a.exists());
+    }
+
+    #[test]
+    fn files_equal_compares_whole_files_across_buffer_boundaries() {
+        let dir = test_dir();
+        let data: Vec<u8> = (0..64 * 1024 + 5).map(|i| (i % 251) as u8).collect();
+        let (a, b, c) = (
+            dir.path().join("a"),
+            dir.path().join("b"),
+            dir.path().join("c"),
+        );
+        fs::write(&a, &data).unwrap();
+        fs::write(&b, &data).unwrap();
+        let mut other = data.clone();
+        *other.last_mut().unwrap() ^= 1;
+        fs::write(&c, &other).unwrap();
+        assert!(files_equal(&a, &b).unwrap());
+        assert!(!files_equal(&a, &c).unwrap());
+        fs::write(&c, &data[..data.len() - 1]).unwrap();
+        assert!(!files_equal(&a, &c).unwrap());
+    }
+
     /// Where the trash refuses (a network drive), undo can delete what it created for good.
     #[cfg(all(
         unix,
@@ -7538,5 +7626,59 @@ mod tests {
         // Restore write bit so tempdir cleanup succeeds cleanly.
         let _ = fs::set_permissions(&src, fs::Permissions::from_mode(0o644));
         let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o644));
+    }
+
+    #[test]
+    fn rename_many_phase2_rollback_restores_chains_and_swaps() {
+        let d = test_dir();
+        let a = d.path().join("a.txt");
+        let b = d.path().join("b.txt");
+        let c = d.path().join("c.txt");
+        let missing_dir_target = d.path().join("no-such-dir").join("d.txt");
+        fs::write(&a, b"A").unwrap();
+        fs::write(&b, b"B").unwrap();
+        fs::write(&c, b"C").unwrap();
+
+        // Chain: a -> b, b -> c, c -> missing_dir/d.txt (fails in phase 2).
+        let err = rename_many(&[
+            (a.clone(), b.clone()),
+            (b.clone(), c.clone()),
+            (c.clone(), missing_dir_target.clone()),
+        ]);
+        assert!(err.is_err());
+        assert_eq!(fs::read(&a).unwrap(), b"A");
+        assert_eq!(fs::read(&b).unwrap(), b"B");
+        assert_eq!(fs::read(&c).unwrap(), b"C");
+        let entries: Vec<_> = fs::read_dir(d.path()).unwrap().collect();
+        assert_eq!(entries.len(), 3, "no temp files left behind");
+
+        // Swap + failing third item: a <-> b, c -> missing_dir/d.txt.
+        let err = rename_many(&[
+            (a.clone(), b.clone()),
+            (b.clone(), a.clone()),
+            (c.clone(), missing_dir_target),
+        ]);
+        assert!(err.is_err());
+        assert_eq!(fs::read(&a).unwrap(), b"A");
+        assert_eq!(fs::read(&b).unwrap(), b"B");
+        assert_eq!(fs::read(&c).unwrap(), b"C");
+        let entries: Vec<_> = fs::read_dir(d.path()).unwrap().collect();
+        assert_eq!(
+            entries.len(),
+            3,
+            "no temp files left behind after swap rollback"
+        );
+    }
+
+    #[test]
+    fn unique_path_u32_max_counter_does_not_overflow() {
+        let d = test_dir();
+        fs::write(d.path().join("a.txt"), b"orig").unwrap();
+        let max_name = format!("a ({}).txt", u32::MAX);
+        fs::write(d.path().join(&max_name), b"max").unwrap();
+        let picked = unique_path(d.path(), &max_name);
+        assert_ne!(picked, d.path().join(&max_name));
+        assert_ne!(picked, d.path().join("a (0).txt"));
+        assert!(!picked.exists());
     }
 }

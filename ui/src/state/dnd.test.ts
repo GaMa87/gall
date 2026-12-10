@@ -47,4 +47,22 @@ describe("file:// URIs given to other apps when dragging out", () => {
     for (const p of ["/a/50% off.txt", "/a/x#y/z?.md", "/a/č ž/ü&b;c.txt"])
       expect(decodeURIComponent(fileUri(p).slice(7))).toBe(p);
   });
+
+  it("handles malformed percent sequences and Windows file:/// drive URIs", async () => {
+    const { draggedPaths } = await import("./dnd");
+    const dt = {
+      getData: () => [
+        "file:///C:/Users/Test/My%20File.txt",
+        "file:///bad/%ZZ/skip.txt",
+        "file://localhost/tmp/ok%201.txt",
+      ].join("\r\n"),
+    } as unknown as DataTransfer;
+    expect(draggedPaths(dt)).toEqual(["C:/Users/Test/My File.txt", "/tmp/ok 1.txt"]);
+  });
+
+  it("overrideMods evaluates the action without mutating global modifier state", () => {
+    withDefault("consistent");
+    expect(currentAction(["/a/x"], "/b", keys(), { known: true, ctrl: true, shift: false, alt: false })).toBe("copy");
+    expect(currentAction(["/a/x"], "/b", keys())).toBe("move");
+  });
 });

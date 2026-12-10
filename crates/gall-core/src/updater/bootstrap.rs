@@ -422,9 +422,7 @@ pub fn maybe_handoff_to_overlay(
         .env(BASE_EXE_ENV, &base_exe)
         .env(BASE_VERSION_ENV, &base_version);
     if is_appimage {
-        for key in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
-            cmd.env_remove(key);
-        }
+        crate::updater::install::strip_appimage_env(&mut cmd, true);
     }
     #[cfg(debug_assertions)]
     cmd.env_remove("GALL_UPDATER_TEST_VERSION");

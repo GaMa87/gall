@@ -1,16 +1,16 @@
 // Panel controls in the title bar, right above the divider between the browsers:
 // ‹ / › hide one browser so the other takes the whole window (and bring both back),
 // ⇄ swaps their folders while each keeps its own panes, and the live Pair Bridge
-// links/cycles Linked (⇄), Tandem (🔗), and Flow (→ / ←) modes (WN-180, Variant A).
+// links/cycles Linked (🔗), Tandem (⇉), and Flow (→ / ←) modes (WN-180, Variant A).
 import { useState } from "react";
 import { t, tt } from "../i18n";
 import type { Action } from "../core/keymap";
-import { activePair, pairColor, pairGlyph, pairModeLabel } from "../core/pairs";
+import { activePair, pairColor, pairModeLabel } from "../core/pairs";
 import * as A from "../state/actions";
 import { draggedTab } from "../state/dnd";
 import { useKeyLabels } from "../state/keyLabels";
 import { arrangement, setState, useStore } from "../state/store";
-import { Icon } from "./Icon";
+import { Icon, PairModeIcon } from "./Icon";
 
 const SIDE = ["Left", "Right"] as const;
 
@@ -48,8 +48,8 @@ export function PanelMap() {
     e.stopPropagation();
     if (!pair) {
       A.showMenuFor(e, [
-        { label: `${t("pair.linked")} (⇄)`, run: () => A.pairActiveTabs("linked") },
-        { label: `${t("pair.tandem")} (🔗)`, run: () => A.pairActiveTabs("tandem") },
+        { label: `${t("pair.linked")} (🔗)`, run: () => A.pairActiveTabs("linked") },
+        { label: `${t("pair.tandem")} (⇉)`, run: () => A.pairActiveTabs("tandem") },
         { separator: true },
         { label: `${t("pair.flowCopy")} (→)`, run: () => A.pairActiveTabs("flow", "leftToRight", "copy") },
         { label: `${t("pair.flowMove")} (→)`, run: () => A.pairActiveTabs("flow", "leftToRight", "move") },
@@ -59,8 +59,8 @@ export function PanelMap() {
       return;
     }
     A.showMenuFor(e, [
-      { label: `${t("pair.linked")} (⇄)`, checked: pair.mode === "linked", run: () => A.setPairMode(pair.id, "linked") },
-      { label: `${t("pair.tandem")} (🔗)`, checked: pair.mode === "tandem", run: () => A.setPairMode(pair.id, "tandem") },
+      { label: `${t("pair.linked")} (🔗)`, checked: pair.mode === "linked", run: () => A.setPairMode(pair.id, "linked") },
+      { label: `${t("pair.tandem")} (⇉)`, checked: pair.mode === "tandem", run: () => A.setPairMode(pair.id, "tandem") },
       { separator: true },
       {
         label: `${t("pair.flowCopy")} (→)`,
@@ -213,7 +213,7 @@ export function PanelMap() {
             }
             onClick={() => (pair ? A.cycleActivePairMode(pair.id) : A.toggleActivePair())}
           >
-            {pair ? <span className="pm-bridge-glyph">{pairGlyph(pair)}</span> : <Icon name="link" size={13} />}
+            {pair ? <span className="pm-bridge-glyph"><PairModeIcon pair={pair} size={15} /></span> : <Icon name="link" size={13} />}
           </button>
           {pair?.mode === "flow" && (
             <button

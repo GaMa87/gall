@@ -2887,3 +2887,11 @@ html.omarchy-glassy, body.omarchy-glassy, .omarchy-glassy #root { background: tr
 
 .device-transfer-preview video { display: block; max-width: 100%; max-height: 220px; margin-block: 8px; }
 .device-transfer-preview audio { width: 100%; margin-block: 8px; }
+
+/* Result-set tab bar */
+.set-bar { display: flex; align-items: center; gap: 6px; padding: 4px 8px; flex-wrap: wrap; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); }
+.set-bar .set-name { background: transparent; border: 0; color: var(--fg); font-weight: 600; cursor: pointer; padding: 2px 4px; }
+.set-bar .set-note { color: var(--fg-dim); font-size: 12px; }
+.set-bar .set-spacer { flex: 1; }
+.set-bar .set-auto { display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--fg-dim); }
+.set-bar .set-why { color: var(--fg); font-size: 12px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono, monospace); }

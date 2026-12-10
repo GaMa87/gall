@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// What Git says about an item; for a folder, the most important state inside it.
@@ -100,11 +100,49 @@ fn status_key(name: &str) -> String {
 /// result is the same, credential helpers, `ssh` and LFS included. If it disappears (Git
 /// was updated while the app runs), `git` from `PATH` is used again.
 pub(super) fn program() -> &'static Path {
-    static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
-    match REAL.get_or_init(real_program) {
+    let mut real = REAL_PROGRAM.lock().unwrap_or_else(|e| e.into_inner());
+    let found = match real.current {
+        Some(found) => found,
+        None => {
+            // Leaked so callers keep a `&'static Path`; a new one only when Git moved.
+            let path =
+                real_program().map(
+                    |path| match real.known.iter().find(|known| **known == path) {
+                        Some(known) => *known,
+                        None => {
+                            let leaked: &'static Path = Box::leak(path.into_boxed_path());
+                            real.known.push(leaked);
+                            leaked
+                        }
+                    },
+                );
+            real.current = Some(path);
+            path
+        }
+    };
+    match found {
         Some(real) if real.is_file() => real,
         _ => Path::new("git"),
     }
+}
+
+struct RealProgram {
+    current: Option<Option<&'static Path>>,
+    known: Vec<&'static Path>,
+}
+static REAL_PROGRAM: Mutex<RealProgram> = Mutex::new(RealProgram {
+    current: None,
+    known: Vec::new(),
+});
+
+/// Looks for the real program again on the next call: an update can install Git in a new
+/// folder and keep the old one (Scoop keeps every version), which would otherwise keep
+/// running until the app restarts.
+pub(super) fn forget_program() {
+    REAL_PROGRAM
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .current = None;
 }
 
 fn real_program() -> Option<PathBuf> {
@@ -518,6 +556,20 @@ mod tests {
 
     fn out(lines: &[&str]) -> Vec<u8> {
         lines.join("\0").into_bytes()
+    }
+
+    #[test]
+    fn forgetting_the_program_finds_it_again_without_a_new_copy() {
+        let first = program();
+        forget_program();
+        let again = program();
+        assert_eq!(first, again);
+        // The same folder reuses the leaked path instead of leaking another one.
+        assert!(std::ptr::eq(first, again) || first == Path::new("git"));
+        let known = REAL_PROGRAM.lock().unwrap().known.len();
+        forget_program();
+        program();
+        assert_eq!(REAL_PROGRAM.lock().unwrap().known.len(), known);
     }
 
     #[test]

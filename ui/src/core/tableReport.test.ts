@@ -16,6 +16,16 @@ const sheet: SheetDiff = {
 };
 
 describe("table change report", () => {
+  it("a changed row takes its id from the side that has the key column", () => {
+    const oneSided: SheetDiff = {
+      ...sheet,
+      columns: [{ name: "id", left: null, right: 0 }, { name: "price", left: 0, right: 1 }],
+      leftRows: [["1.0"]],
+      rightRows: [["7", "2"]],
+      rows: [{ status: "changed", left: 0, right: 0, cells: [1] }],
+    };
+    expect(changeReport(oneSided).trim().split("\n")[1]).toBe("S,changed,7,price,1.0,2");
+  });
   it("one line per changed cell / row, CSV-quoted", () => {
     const lines = changeReport(sheet).trim().split("\n");
     expect(lines[0]).toBe("sheet,change,id,column,left,right");

@@ -41,7 +41,10 @@ export function ImageCompare({
   stamp?: number;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const [mode, setMode] = useState<Mode>(() => (localStorage.getItem("imgcmp:mode") as Mode) || "side");
+  const [mode, setMode] = useState<Mode>(() => {
+    const stored = localStorage.getItem("imgcmp:mode");
+    return MODES.some(([m]) => m === stored) ? (stored as Mode) : "side";
+  });
   const [split, setSplit] = useState(50);
   const [opacity, setOpacity] = useState(50);
   const [diff, setDiff] = useState<ImageDiff | null>(null);
@@ -52,6 +55,8 @@ export function ImageCompare({
   const stackRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const canDiff = canPixelDiff(left, right);
+  // A remembered pixel-diff mode does not apply to a pair that cannot be diffed.
+  useEffect(() => { if (mode === "diff" && !canDiff) setMode("side"); }, [mode, canDiff]);
   const byteLimit = imageByteLimitMessage(leftSize) ?? imageByteLimitMessage(rightSize);
   const pixelLimit = imagePixelLimitMessage(dims[0]) ?? imagePixelLimitMessage(dims[1]);
   const pairLayout = fitImagePair(dims[0], dims[1]);
@@ -93,6 +98,7 @@ export function ImageCompare({
     const onKey = (e: KeyboardEvent) => {
       if (embedded && !box.current?.contains(document.activeElement)) return;
       if (getState().overlay?.type === "dialog") return; // a dialog over the compare view has the keys
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+C, Ctrl+N… keep their meaning
       const i = ["1", "2", "3", "4"].indexOf(e.key);
       if (i >= 0) {
         if (MODES[i][0] === "diff" && !canDiff) return;

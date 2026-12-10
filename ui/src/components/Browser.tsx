@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { tt } from "../i18n";
 import type { Layout } from "../api/types";
 import type { Action } from "../core/keymap";
+import { isSetPath } from "../core/resultSet";
 import { createRafCoalescer, workspaceSplitFlex } from "../core/resizeThrottle";
 import { useKeyLabels } from "../state/keyLabels";
 import * as A from "../state/actions";
@@ -17,11 +18,13 @@ import { TabBar } from "./TabBar";
 
 function Browser({ b, layout }: { b: number; layout: Layout }) {
   const session = useStore((s) => s.session)!;
-  const navColumns = useStore((s) => A.columnsShown(s, b));
+  const columnsOn = useStore((s) => A.columnsShown(s, b));
   const detailsVisible = useStore((s) => A.detailsShown(s, b));
   const keys = useKeyLabels();
   const browser = session.browsers[b];
   const tab = browser.tabs[browser.active];
+  // A result set is no folder with parents: no Miller columns above it.
+  const navColumns = columnsOn && !isSetPath(tab.path);
   // In Classic the active browser is the one shown (the other stays mounted, hidden).
   const active = session.activeBrowser === b;
   const [ref, wideForDetails] = useWidthAbove<HTMLDivElement>(520);

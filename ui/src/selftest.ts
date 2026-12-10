@@ -734,6 +734,7 @@ export async function runSelfTest() {
   if (mode === "preview-shortcuts") return runPreviewShortcutsSelfTest();
   if (mode === "video-preview") return runVideoPreviewSelfTest();
   if (mode === "quick-open") return runQuickOpenSelfTest();
+  if (mode === "collections") return (await import("./selftestCollections")).runCollectionsSelfTest(gitSelftest);
   if (mode === "search-hidden") return runSearchHiddenSelfTest();
   if (mode === "key-profiles") return runKeyboardProfilesSelfTest();
   if (mode === "key-profiles-reload") return runKeyboardProfilesReloadSelfTest();

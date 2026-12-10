@@ -125,9 +125,17 @@ fn is_empty_dir(p: &Path) -> bool {
         .unwrap_or(true)
 }
 
-/// Adds a folder if it exists.
+/// Scratch folders some clients register next to the real one, such as OneDrive's
+/// `OneDriveCloudTemp`, which holds only the client's own temporary files.
+fn is_client_scratch(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with("cloudtemp"))
+}
+
+/// Adds a folder if it exists and is not a client's scratch folder.
 fn push(out: &mut Vec<CloudFolder>, provider: &str, name: &str, path: PathBuf) {
-    if path.is_dir() {
+    if !is_client_scratch(&path) && path.is_dir() {
         out.push(CloudFolder {
             provider: provider.into(),
             name: name.into(),
@@ -471,6 +479,20 @@ mod tests {
         let out = dedupe(vec![f("/h/OneDrive", "registry"), f("/h/OneDrive/", "env")]);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "registry");
+    }
+
+    #[test]
+    fn client_scratch_folders_are_not_listed() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("OneDrive - Contoso");
+        let scratch = t.path().join("OneDriveCloudTemp");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&scratch).unwrap();
+        let mut out = Vec::new();
+        push(&mut out, "onedrive", "OneDrive - Contoso", scratch);
+        push(&mut out, "onedrive", "OneDrive - Contoso", real.clone());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].path, real.to_string_lossy());
     }
 
     #[test]

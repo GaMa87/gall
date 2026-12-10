@@ -37,7 +37,6 @@ const reportWaitError = (message: string) => { void finishCompareWait("error", u
  */
 export function StandaloneMerge({ base, left, right, waitOutput }: { base?: string; left?: string; right?: string; waitOutput?: string }) {
   const wait = waitOutput !== undefined;
-  const vim = useStore((s) => !!s.settings?.vimKeys);
   const platform = useStore((s) => s.info?.platform ?? "");
   const [paths, setPaths] = useState<Record<Field, string>>({ base: base ?? "", left: left ?? "", right: right ?? "" });
   const [noBase, setNoBase] = useState(!base);
@@ -157,7 +156,10 @@ export function StandaloneMerge({ base, left, right, waitOutput }: { base?: stri
     } finally { closing.current = false; }
   };
   useCompareWaitClose(wait, () => void close());
-  const conflict = useMemo(() => (loaded ? { file: basename(waitOutput ?? output?.path ?? paths.left), base: loaded.base, ours: loaded.ours, theirs: loaded.theirs, result: "" } : null), [loaded, waitOutput, output?.path, paths.left]);
+  // Keep `conflict.file` tied to the loaded merge inputs rather than the mutable `output`
+  // target: `GitMergeEditor` resets all choices and manual edits whenever `conflict.file`
+  // changes, which would wipe the merge if saving fails or the user re-picks the output.
+  const conflict = useMemo(() => (loaded ? { file: basename(waitOutput ?? paths.left), base: loaded.base, ours: loaded.ours, theirs: loaded.theirs, result: "" } : null), [loaded, waitOutput, paths.left]);
 
   const row = (field: Field, label: string, hint: string) => {
     const id = `${fieldsId}-${field}`;
@@ -206,7 +208,7 @@ export function StandaloneMerge({ base, left, right, waitOutput }: { base?: stri
         {error && <p className="gm-note" role="alert">{error}</p>}
       </div>
       {conflict
-        ? <GitMergeEditor conflict={conflict} vim={vim} busy={busy} onDirty={setDirty} onOpenExternal={() => { if (paths.left) A.editPaths([paths.left]); }} onConfirm={confirm} onFailure={wait ? reportWaitError : undefined} />
+        ? <GitMergeEditor conflict={conflict} busy={busy} onDirty={setDirty} onOpenExternal={() => { if (paths.left) A.editPaths([paths.left]); }} onConfirm={confirm} onFailure={wait ? reportWaitError : undefined} />
         : !error && <p className="sm-hint">{wait ? tt("Computing the merge…") : tt("Choose the files, then Merge. The result is saved only when every conflict has a choice.")}</p>}
     </div>
   );

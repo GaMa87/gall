@@ -270,7 +270,9 @@ function OptRow({ o, s }: { o: Opt; s: Settings }) {
         commit={(t) => {
           const n = Number(t);
           if (t.trim() === "" || !Number.isFinite(n)) return false;
-          set(Math.min(o.max ?? Infinity, Math.max(o.min ?? -Infinity, n)));
+          const clamped = Math.min(o.max ?? Infinity, Math.max(o.min ?? -Infinity, n));
+          if (clamped === v) return false; // nothing changes: the box goes back to the saved text
+          set(clamped);
           return true;
         }} />
     ); break;

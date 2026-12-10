@@ -62,15 +62,19 @@ pub(crate) static MEDIA_BASE: OnceLock<String> = OnceLock::new();
 static UI_READY: AtomicBool = AtomicBool::new(false);
 static BACKLOG: Mutex<Vec<UiLogLine>> = Mutex::new(Vec::new());
 
+fn should_forward_log_to_ui(target: &str) -> bool {
+    target.starts_with("gall")
+        && !target.starts_with("gall_core::fs::listing")
+        && target != "gall_panic"
+}
+
 /// Log target that sends our own warnings and errors to the UI, so nothing that went
 /// wrong is visible only in the log file. The UI's own messages (target "ui") are
 /// already shown, and per-entry listing warnings would be noise.
 fn ui_log_target() -> tauri_plugin_log::fern::Dispatch {
     tauri_plugin_log::fern::Dispatch::new()
         .level(log::LevelFilter::Warn)
-        .filter(|m| {
-            m.target().starts_with("gall") && !m.target().starts_with("gall_core::fs::listing")
-        })
+        .filter(|m| should_forward_log_to_ui(m.target()))
         .chain(tauri_plugin_log::fern::Output::call(|record| {
             let level = if record.level() == log::Level::Error {
                 "error"
@@ -90,14 +94,19 @@ fn ui_log_target() -> tauri_plugin_log::fern::Dispatch {
                 Some(app) if UI_READY.load(Ordering::Acquire) => {
                     let _ = app.emit("backend-log", line);
                 }
-                _ => BACKLOG.lock().unwrap().push(line),
+                _ => BACKLOG
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(line),
             }
         }))
 }
 
 /// Called by the UI once it listens for "backend-log": returns what was logged before.
 pub(crate) fn take_log_backlog() -> Vec<UiLogLine> {
-    let mut b = BACKLOG.lock().unwrap();
+    let mut b = BACKLOG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     UI_READY.store(true, Ordering::Release);
     std::mem::take(&mut *b)
 }
@@ -137,6 +146,15 @@ fn index_refresh_due(minutes: u32, waited: Duration) -> bool {
     minutes != 0 && waited >= Duration::from_secs(u64::from(minutes) * 60)
 }
 
+/// A release build on Windows is a GUI program: borrow the console of the caller, if any.
+fn attach_parent_console() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
 /// Early bootstrapper step run at the start of `main()` before initializing Tauri or
 /// single-instance locking: handles `--gall-update-probe`, Git editor helper mode,
 /// `--gall-wait-pid` synchronization, `.gall-old` cleanup, and signed overlay handoff.
@@ -149,12 +167,7 @@ pub fn pre_run(raw_args: &[std::ffi::OsString]) -> Option<i32> {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     if let Some(info) = headless::info_text(&text) {
-        // A release build on Windows is a GUI program: borrow the console of the caller, if any.
-        #[cfg(windows)]
-        {
-            use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
-            let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
-        }
+        attach_parent_console();
         // A closed pipe (`gall --help | head`) is not an error.
         use std::io::Write;
         let _ = writeln!(std::io::stdout().lock(), "{info}");
@@ -162,6 +175,7 @@ pub fn pre_run(raw_args: &[std::ffi::OsString]) -> Option<i32> {
     }
     // Window-less subcommands (search, grep, selection, skill) never start the app.
     if headless::is_headless(&text) {
+        attach_parent_console();
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
@@ -171,6 +185,7 @@ pub fn pre_run(raw_args: &[std::ffi::OsString]) -> Option<i32> {
         }
     }
     if let Some(msg) = cli::usage_error(&text) {
+        attach_parent_console();
         eprintln!("{msg}");
         return Some(gall_core::handoff::EXIT_ERROR);
     }
@@ -282,6 +297,9 @@ const STARTUP_STAGE_TITLE: &str = "Gall (preparing window)";
 
 fn parse_hex_rgb(value: &str) -> Option<(u8, u8, u8)> {
     let hex = value.trim().strip_prefix('#')?;
+    if !hex.is_ascii() {
+        return None;
+    }
     match hex.len() {
         3 => {
             let expand = |i| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|n| n * 17);
@@ -309,7 +327,7 @@ fn initial_window_background(
     let (r, g, b) = if settings.theme == ThemeMode::Omarchy && omarchy.active {
         omarchy
             .palette_tokens
-            .get("background")
+            .get("--bg")
             .and_then(|v| parse_hex_rgb(v))
             .unwrap_or(if omarchy.theme_mode == "light" {
                 LIGHT_BG
@@ -704,8 +722,27 @@ pub(crate) fn route_fm_to_window(
     Ok(())
 }
 
+/// True when the proprietary NVIDIA kernel driver is loaded (its userspace GL stack is the
+/// one that crashes in the WebKitGTK/GDK paint path, see `avoid_nvidia_gl_crash`).
+#[cfg(target_os = "linux")]
+fn proprietary_nvidia_loaded() -> bool {
+    std::path::Path::new("/proc/driver/nvidia/version").exists()
+}
+
+/// Linux + proprietary NVIDIA: the driver's EGL core segfaults in `glClearColor` while GDK
+/// begins painting the window (WebKitGTK's DMA-BUF renderer path). Fall back to WebKit's
+/// shared-memory renderer unless the user already chose a renderer themselves.
+#[cfg(target_os = "linux")]
+fn avoid_nvidia_gl_crash() {
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() && proprietary_nvidia_loaded() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
 pub fn run() {
     startup_ms();
+    #[cfg(target_os = "linux")]
+    avoid_nvidia_gl_crash();
     #[cfg(target_os = "macos")]
     gall_core::util::macpath::fix_path();
     let args = cli::parse(std::env::args());
@@ -920,6 +957,12 @@ pub fn run() {
                         .db
                         .move_tag(&from.to_string_lossy(), &to.to_string_lossy());
                 }
+                // Result sets follow their files too.
+                let _ = tauri::Emitter::emit(
+                    &h4,
+                    "path-moved",
+                    serde_json::json!({ "from": from.to_string_lossy(), "to": to.to_string_lossy() }),
+                );
             });
             // Watching pauses inside a folder that is renamed, moved or deleted. Windows
             // refuses those while a folder inside is watched (the other browser shows a
@@ -1114,13 +1157,19 @@ pub fn run() {
             commands::git_custom_run,
             commands::git_custom_cancel,
             commands::git_pr_draft,
-            commands::git_pr_list,
+            commands::git_pr_requests,
+            commands::git_pr_detail,
+            commands::git_pr_action,
+            commands::git_pr_fetch,
             commands::git_pr_create,
             commands::git_worktree_location,
             commands::git_worktree_places,
             commands::git_worktree_state,
             commands::git_worktree_cleanup,
             commands::git_advanced_cancel,
+            commands::git_maintenance,
+            commands::git_latest_version,
+            commands::git_update,
             commands::git_rebase_plan,
             commands::git_rebase_conflicts,
             commands::git_rebase_conflicts_cancel,
@@ -1198,6 +1247,9 @@ pub fn run() {
             commands::cancel_task,
             commands::find_conflicts,
             commands::find_existing,
+            commands::list_paths,
+            commands::identical_groups,
+            commands::identical_cancel,
             commands::conflict_info,
             commands::batch_rename,
             commands::git_status,
@@ -1483,10 +1535,23 @@ mod tests {
         omarchy.active = true;
         omarchy
             .palette_tokens
-            .insert("background".into(), "#1e222a".into());
+            .insert("--bg".into(), "#1e222a".into());
         assert_eq!(
             initial_window_background(&settings, &omarchy),
             tauri::window::Color(0x1e, 0x22, 0x2a, 255)
         );
+        // Non-ASCII strings of length 3/6/8 must return None instead of panicking.
+        assert_eq!(parse_hex_rgb("#€"), None);
+        assert_eq!(parse_hex_rgb("#€€"), None);
+        assert_eq!(parse_hex_rgb("#abc"), Some((0xaa, 0xbb, 0xcc)));
+    }
+
+    #[test]
+    fn ui_log_target_excludes_panic_logs_to_avoid_self_deadlock() {
+        assert!(should_forward_log_to_ui("gall_app::commands"));
+        assert!(should_forward_log_to_ui("gall_core::fs::ops"));
+        assert!(!should_forward_log_to_ui("gall_core::fs::listing"));
+        assert!(!should_forward_log_to_ui("gall_panic"));
+        assert!(!should_forward_log_to_ui("other_crate"));
     }
 }

@@ -35,6 +35,8 @@ const BACKUP_FILE_NAME: &str = "default-file-manager.json";
 pub const LINUX_DIRECTORY_MIME: &str = "inode/directory";
 /// Standard desktop file id shipped by Linux packages.
 pub const LINUX_GALL_DESKTOP_ID: &str = "gall.desktop";
+/// Legacy capitalized desktop file id shipped by un-normalized Tauri Linux packages.
+pub const LINUX_GALL_LEGACY_DESKTOP_ID: &str = "Gall.desktop";
 /// Alternate reverse-DNS desktop id.
 pub const LINUX_GALL_RDNS_DESKTOP_ID: &str = "org.gall.app.desktop";
 /// Flatpak desktop id (matches `packaging/flatpak/io.github.gama87.Gall.yml`).
@@ -396,6 +398,12 @@ impl LinuxEnv {
         }
         if self.find_desktop_file(LINUX_GALL_RDNS_DESKTOP_ID).is_some() {
             return LINUX_GALL_RDNS_DESKTOP_ID.to_string();
+        }
+        if self
+            .find_desktop_file(LINUX_GALL_LEGACY_DESKTOP_ID)
+            .is_some()
+        {
+            return LINUX_GALL_LEGACY_DESKTOP_ID.to_string();
         }
         LINUX_GALL_DESKTOP_ID.to_string()
     }
@@ -827,14 +835,15 @@ fn write_file_atomic(path: &Path, content: &str) -> Result<()> {
 pub fn linux_status_in(env: &LinuxEnv, data_dir: &Path) -> DefaultFileManagerStatus {
     let expected = env.gall_desktop_id();
     let current_id = env.current_directory_desktop_id();
-    let is_default = current_id
-        .as_deref()
-        .is_some_and(|id| is_gall_desktop_id(id, &expected));
-    let current_handler = current_id.as_deref().map(|id| {
+    let is_default = current_id.as_deref().is_some_and(|id| {
+        is_gall_desktop_id(id, &expected)
+            && (env.in_flatpak || id == expected || env.find_desktop_file(id).is_some())
+    });
+    let current_handler = current_id.as_deref().and_then(|id| {
         if is_gall_desktop_id(id, &expected) {
-            "Gall".to_string()
+            is_default.then(|| "Gall".to_string())
         } else {
-            env.display_name_for_desktop_id(id)
+            Some(env.display_name_for_desktop_id(id))
         }
     });
     let has_desktop = env.in_flatpak || env.find_desktop_file(&expected).is_some();
@@ -1931,6 +1940,98 @@ mod tests {
         let after_restore = linux_restore_default_in(&env, &data_dir).unwrap();
         assert!(!after_restore.is_default);
         assert!(after_restore.current_handler.is_none());
+    }
+
+    #[test]
+    fn linux_reuses_packaged_legacy_gall_desktop_without_creating_duplicate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("gall-data");
+        let env = temp_linux_env(tmp.path(), &[]);
+
+        write_file(
+            &env.data_dirs[0].join("applications/org.gnome.nautilus.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Files\nExec=nautilus %U\n",
+        );
+        write_file(
+            &env.data_dirs[0].join("applications/Gall.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Gall\nExec=/usr/bin/true %U\nMimeType=inode/directory;\n",
+        );
+        let mimeapps = env.config_home.join("mimeapps.list");
+        write_file(
+            &mimeapps,
+            "[Default Applications]\ninode/directory=org.gnome.nautilus.desktop;\n",
+        );
+
+        assert_eq!(env.gall_desktop_id(), "Gall.desktop");
+
+        let after_set = linux_set_default_in(&env, &data_dir).unwrap();
+        assert!(after_set.is_default);
+        assert_eq!(after_set.current_id.as_deref(), Some("Gall.desktop"));
+        assert_eq!(after_set.current_handler.as_deref(), Some("Gall"));
+        assert_eq!(after_set.restore_target.as_deref(), Some("Files"));
+        assert!(
+            !env.data_home.join("applications/gall.desktop").exists(),
+            "must not write a duplicate local gall.desktop when packaged Gall.desktop exists"
+        );
+        assert!(
+            !env.data_home.join("applications/Gall.desktop").exists(),
+            "must not write a local Gall.desktop when packaged Gall.desktop exists"
+        );
+        assert_eq!(
+            read_default_from_mimeapps_text(
+                &std::fs::read_to_string(&mimeapps).unwrap(),
+                LINUX_DIRECTORY_MIME,
+            )
+            .as_deref(),
+            Some("Gall.desktop")
+        );
+
+        let after_restore = linux_restore_default_in(&env, &data_dir).unwrap();
+        assert!(!after_restore.is_default);
+        assert_eq!(after_restore.current_handler.as_deref(), Some("Files"));
+    }
+
+    #[test]
+    fn linux_prefers_canonical_lowercase_gall_desktop_and_ignores_dangling_legacy_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("gall-data");
+        let env = temp_linux_env(tmp.path(), &[]);
+
+        write_file(
+            &env.data_dirs[0].join("applications/gall.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Gall\nExec=gall %U\nMimeType=inode/directory;\n",
+        );
+        let mimeapps = env.config_home.join("mimeapps.list");
+        write_file(
+            &mimeapps,
+            "[Default Applications]\ninode/directory=Gall.desktop;\n",
+        );
+
+        // `Gall.desktop` was removed (e.g. upgraded to a normalized package shipping `gall.desktop`).
+        let before = linux_status_in(&env, &data_dir);
+        assert!(!before.is_default);
+        assert_eq!(before.current_id.as_deref(), Some("Gall.desktop"));
+        assert_eq!(before.current_handler, None);
+
+        let after_set = linux_set_default_in(&env, &data_dir).unwrap();
+        assert!(after_set.is_default);
+        assert_eq!(after_set.current_id.as_deref(), Some("gall.desktop"));
+        assert_eq!(after_set.current_handler.as_deref(), Some("Gall"));
+        assert_eq!(
+            read_default_from_mimeapps_text(
+                &std::fs::read_to_string(&mimeapps).unwrap(),
+                LINUX_DIRECTORY_MIME,
+            )
+            .as_deref(),
+            Some("gall.desktop")
+        );
+
+        // If both exist, canonical lowercase `gall.desktop` still wins.
+        write_file(
+            &env.data_dirs[0].join("applications/Gall.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Gall\nExec=gall %U\n",
+        );
+        assert_eq!(env.gall_desktop_id(), "gall.desktop");
     }
 
     #[test]

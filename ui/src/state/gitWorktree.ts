@@ -211,9 +211,9 @@ export function startChangeDrag(event: { dataTransfer: DataTransfer }, value: Ch
   event.dataTransfer.effectAllowed = "copyMove";
 }
 /** The sentence of the confirmation that names the key doing the same as a drop. */
-export function transferKeyboard(vim: boolean): string {
+export function transferKeyboard(): string {
   const command = gitCommands("files", getState().settings?.shortcuts ?? {}).find((item) => item.action === "file:w");
-  return tt("Keyboard equivalent: {command} ({key})", { command: command ? tt(command.label) : "file:w", key: (command && platformLabel(gitShownKey(command, vim))) || tt("Find a Git command…") });
+  return tt("Keyboard equivalent: {command} ({key})", { command: command ? tt(command.label) : "file:w", key: (command && platformLabel(gitShownKey(command))) || tt("Find a Git command…") });
 }
 const folderLabel = (value: string) => value.split(/[\\/]/).filter(Boolean).pop() ?? value;
 /**

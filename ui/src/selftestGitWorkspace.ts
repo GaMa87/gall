@@ -101,6 +101,14 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     $(".git-graph")?.focus(); key("Enter");
     log(!!await until(() => $(".gg-working-details")), "Enter opens highlighted Working Changes even when other branches precede HEAD");
     await press("Collapse", $(".gg-working-title")!); await sleep(100);
+    const focusBranch = $<HTMLButtonElement>(".gg-side-row[data-drop-ref='refs/heads/conflict-left']");
+    if (!focusBranch) throw new Error("Missing conflict-left branch");
+    click(focusBranch);
+    log(!!await until(() => $(".gg-unfocus")?.textContent?.includes("conflict-left")), "highlight control names the selected branch");
+    log(($("[aria-label='Filter Git reference']") as HTMLSelectElement)?.value === "", "highlighting keeps the all-references filter");
+    await shot("workspace-highlighted-branch");
+    click($(".gg-unfocus")!);
+    log(!!await until(() => !$(".gg-unfocus") && !$(".gg-side-row.gg-focused")), "clearing the highlighted branch returns to all references");
     const initial = await repo(), beforeFiles = await h.api.listDir(path, { showHidden: false, hideTemp: false });
     click(history("add beta")!);
     log(!!await until(() => $(".git-commit-details")?.textContent?.includes("beta.txt") && $(".gcd-patch")?.textContent?.includes("+beta")), "commit click opens metadata, changed files and parent diff");
@@ -303,10 +311,12 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     log(!!$(".git-advanced"), "a click on a hint runs the command");
     key("Escape", {}, $(".git-advanced")); await sleep(300);
     await h.updateSettings({ keyboardProfile: "explorer" }); await sleep(200);
-    key("Z", { shiftKey: true }, document.activeElement); await sleep(400);
-    log(!$(".git-advanced"), "without Vim keys a remapped letter stays quiet");
+    key("Z", { shiftKey: true }, document.activeElement); await sleep(600);
+    log(!!$(".git-advanced"), "the Explorer profile runs a remapped Git letter too");
+    key("Escape", {}, $(".git-advanced")); await sleep(300);
+    log(footer().includes("tools"), "the Explorer profile shows the Git key hints", footer());
     key("g", { ctrlKey: true }, document.activeElement); await sleep(600);
-    log(!!$(".git-advanced"), "without Vim keys a chosen chord runs the command");
+    log(!!$(".git-advanced"), "a chosen chord runs the command in the Explorer profile");
     key("Escape", {}, $(".git-advanced")); await sleep(300);
     await h.updateSettings({ keyboardProfile: "vim", shortcuts: {} }); await sleep(200);
     // The palette: every command by name, its keys stay in it, and a target is asked for in a second step.

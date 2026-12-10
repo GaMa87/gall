@@ -50,10 +50,11 @@ export function gitActionEnabled(action: string, state: GitActionState): boolean
   if (action === "setUpstream") return (state.referenceKind === "branch" || state.branch) && state.remotes > 0;
   if (stashEntryActions.includes(action)) return state.stash;
   if (action === "stashSave") return state.head && !state.operation;
-  if (["renameRemote", "setRemoteUrl", "removeRemote"].includes(action)) return state.remote;
-  if (action === "fetch") return state.remotes > 0;
+  if (["renameRemote", "setRemoteUrl", "removeRemote", "openRemote"].includes(action)) return state.remote;
+  if (action === "fetch" || action === "openRepository") return state.remotes > 0;
   if (["pull", "push", "forcePush"].includes(action)) return state.remotes > 0 && state.branch && !state.operation;
-  if (action === "createPullRequest" || action === "pullRequests") return state.remotes > 0 && state.branch;
+  if (action === "pullRequests") return state.remotes > 0;
+  if (action === "createPullRequest") return state.remotes > 0 && state.branch;
   if (action.startsWith("resolve") || action === "editConflict") return state.conflict;
   if (action === "continue") return !!state.operation && state.conflicts === 0;
   if (action === "skip") return !!state.operation && state.operation !== "merge";
@@ -66,7 +67,7 @@ export const gitMenuGroups = ["Rewrite history", "Integrate", "Remote", "More"];
 export function gitMenuGroup(action: string): string | null {
   if (action.startsWith("quick:") || ["reword", "amendSelected", "rebase", "interactiveRebase", "interactiveRebaseOnto"].includes(action)) return "Rewrite history";
   if (["cherryPick", "cherryPickTo", "revert", "reset", "merge"].includes(action)) return "Integrate";
-  if (["fetch", "pull", "push", "forcePush", "setUpstream", "createPullRequest", "pullRequests"].includes(action)) return "Remote";
+  if (["fetch", "pull", "push", "forcePush", "setUpstream", "createPullRequest", "pullRequests", "openRepository"].includes(action)) return "Remote";
   if (["search", "refresh"].includes(action) || action === "tools" || action.startsWith("tools:")) return "More";
   return null;
 }

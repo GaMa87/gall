@@ -620,19 +620,30 @@ mod linux {
     }
 
     pub(super) fn run_command_timeout(mut cmd: Command, timeout: Duration) -> Option<String> {
+        use std::io::Read;
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = cmd.spawn().ok()?;
+        // Drain stdout concurrently on a background thread so commands whose output
+        // exceeds the OS pipe buffer (e.g. `hyprctl clients -j` with many windows)
+        // never deadlock waiting for a reader.
+        let reader = child.stdout.take().map(|mut stdout| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stdout.read_to_end(&mut buf);
+                buf
+            })
+        });
         let t0 = Instant::now();
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    let out = reader.and_then(|h| h.join().ok()).unwrap_or_default();
                     if !status.success() {
                         return None;
                     }
-                    let out = child.wait_with_output().ok()?;
-                    return String::from_utf8(out.stdout).ok();
+                    return String::from_utf8(out).ok();
                 }
                 Ok(None) if t0.elapsed() < timeout => {
                     std::thread::sleep(Duration::from_millis(15));
@@ -640,6 +651,9 @@ mod linux {
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = reader {
+                        let _ = h.join();
+                    }
                     return None;
                 }
             }
@@ -1728,5 +1742,16 @@ mod tests {
         assert!(linux::is_mutation_event(&Event::new(EventKind::Modify(
             ModifyKind::Any
         ))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_command_timeout_drains_output_larger_than_pipe_buffer() {
+        let mut cmd = std::process::Command::new("sh");
+        // Emit >128 KiB on stdout (exceeds Linux's 64 KiB pipe buffer).
+        cmd.args(["-c", "head -c 131072 /dev/zero | tr '\\0' 'x'"]);
+        let out = linux::run_command_timeout(cmd, std::time::Duration::from_secs(2))
+            .expect("command with >64 KiB stdout must not deadlock");
+        assert_eq!(out.len(), 131_072);
     }
 }

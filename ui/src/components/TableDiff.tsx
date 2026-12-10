@@ -82,12 +82,24 @@ export function TableDiff({ left, right, onText }: { left: string; right: string
   const spreadsheet = SHEET_EXT.has(ext(left)) || SHEET_EXT.has(ext(right));
 
   useEffect(() => {
+    let alive = true;
     setLoading(true);
     setErr(null);
     api.tableCompare(left, right, opts)
-      .then((r) => { setRes(r); setSheet((s) => Math.min(s, Math.max(0, r.sheets.length - 1))); setCur(-1); })
-      .catch((e) => setErr(String(e)))
-      .finally(() => setLoading(false));
+      .then((r) => {
+        if (!alive) return;
+        setRes(r);
+        setSheet((s) => Math.min(s, Math.max(0, r.sheets.length - 1)));
+        setCur(-1);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setErr(String(e));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => { alive = false; };
   }, [left, right, opts]);
   useEffect(() => { const { key: _k, ...rest } = opts; localStorage.setItem(OPTS_KEY, JSON.stringify(rest)); }, [opts]);
   useEffect(() => {
@@ -117,6 +129,7 @@ export function TableDiff({ left, right, onText }: { left: string; right: string
     const onKey = (e: KeyboardEvent) => {
       if (getState().overlay?.type === "dialog") return; // a dialog over the compare view has the keys
       if ((e.target as HTMLElement).tagName === "SELECT" || (e.target as HTMLElement).tagName === "INPUT") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+C, Ctrl+N… keep their meaning
       if (e.key === "n" || e.key === "]") goRef.current(1);
       else if (e.key === "N" || e.key === "[") goRef.current(-1);
       else if (e.key === "c") setOnlyChanges((v) => !v);
@@ -182,7 +195,7 @@ export function TableDiff({ left, right, onText }: { left: string; right: string
             {res.sheets.map((sh, i) => {
               const n = sh.counts.added + sh.counts.removed + sh.counts.changed;
               return (
-                <button key={sh.name} className={`tb-sheet ${i === sheet ? "on" : ""} ${sh.presence}`} title={sh.presence === "both" ? `${n} changed rows` : `only on the ${sh.presence === "leftOnly" ? "left" : "right"}`} onClick={() => setSheet(i)}>
+                <button key={sh.name} className={`tb-sheet ${i === sheet ? "on" : ""} ${sh.presence}`} title={sh.presence === "both" ? `${n} changed rows` : `only on the ${sh.presence === "leftOnly" ? "left" : "right"}`} onClick={() => { setSheet(i); setCur(-1); }}>
                   {sh.name}{sh.presence !== "both" ? (sh.presence === "leftOnly" ? " ◧" : " ◨") : n ? <b>{n}</b> : <span className="ok">=</span>}
                 </button>
               );

@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliArgs } from "../api/types";
 
-const { compare, compareFolders, finishCompareWait, open, openOverlay, pathResolve } = vi.hoisted(() => ({
+const { compare, compareFolders, finishCompareWait, open, openOverlay, pathResolve, navigate, focusBrowser, activeBrowser, controller } = vi.hoisted(() => ({
   compare: vi.fn(),
   compareFolders: vi.fn(),
   finishCompareWait: vi.fn(),
   open: vi.fn(),
   openOverlay: vi.fn(),
   pathResolve: vi.fn(),
+  navigate: vi.fn(),
+  focusBrowser: vi.fn(),
+  activeBrowser: vi.fn(() => 1),
+  controller: vi.fn(),
 }));
 
 vi.mock("../api/ipc", () => ({
@@ -15,7 +19,8 @@ vi.mock("../api/ipc", () => ({
   events: {},
 }));
 vi.mock("../i18n", () => ({ tt: (text: string) => text }));
-vi.mock("./actions", () => ({ compare, compareFolders, openOverlay }));
+vi.mock("./actions", () => ({ compare, compareFolders, openOverlay, navigate, focusBrowser, activeBrowser }));
+vi.mock("./controllers", () => ({ controller }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
 
 function args(overrides: Partial<CliArgs>): CliArgs {
@@ -75,5 +80,32 @@ describe("comparison launches", () => {
     expect(open).toHaveBeenCalledTimes(2);
     expect(compare).not.toHaveBeenCalled();
     expect(finishCompareWait).not.toHaveBeenCalled();
+  });
+
+  it("selects launch targets in browser 0 even while activeBrowser still reports the right pane", async () => {
+    const { applyLaunch } = await import("./launch");
+    activeBrowser.mockReturnValue(1);
+    const select0 = vi.fn();
+    const select1 = vi.fn();
+    controller.mockImplementation((b: number) =>
+      b === 0
+        ? {
+            path: () => "/tmp/dir",
+            entries: () => [{ path: "/tmp/dir/target.txt" }],
+            selection: () => [{ path: "/tmp/dir/target.txt" }],
+            select: select0,
+          }
+        : {
+            path: () => "/other",
+            entries: () => [],
+            selection: () => [],
+            select: select1,
+          },
+    );
+    await applyLaunch(args({ path1: "/tmp/dir", selectPaths: ["/tmp/dir/target.txt"] }));
+    expect(navigate).toHaveBeenCalledWith(0, "/tmp/dir");
+    expect(focusBrowser).toHaveBeenCalledWith(0);
+    expect(select0).toHaveBeenCalledWith(["/tmp/dir/target.txt"], "/tmp/dir/target.txt");
+    expect(select1).not.toHaveBeenCalled();
   });
 });

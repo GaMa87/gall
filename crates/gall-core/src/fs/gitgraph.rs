@@ -115,6 +115,16 @@ pub(super) fn git_with_attr_source(root: &Path, args: &[&str], source: &str) -> 
     git_with_options(root, args, None, Some(source), false)
 }
 
+/// `args` without the leading `-c name=value` pairs: where the subcommand starts.
+fn subcommand<'a, 'b>(mut args: &'a [&'b str]) -> &'a [&'b str] {
+    while let [flag, _, rest @ ..] = args {
+        if *flag != "-c" {
+            break;
+        }
+        args = rest;
+    }
+    args
+}
 fn git_with_options(
     root: &Path,
     args: &[&str],
@@ -147,7 +157,7 @@ fn git_with_options(
         // Non-interactive Git calls must never launch or fail on an inherited GIT_EDITOR
         // (GIT_EDITOR takes precedence over `-c core.editor=true`).
         .env("GIT_EDITOR", "true");
-    if args.starts_with(&["stash", "push"]) {
+    if subcommand(args).starts_with(&["stash", "push"]) {
         cmd.env("LC_ALL", "C");
     }
     super::gitexec::forward_env(&mut cmd);
@@ -525,6 +535,7 @@ pub(super) fn history_part(
         args.extend([
             "--exclude=refs/gall/recovery/*",
             "--exclude=refs/gall/journal/*",
+            "--exclude=refs/gall/pull/*",
         ]);
         // A stash is shown as one row of its own (see `merge_stash_rows`), not as the commit with its helper
         // commits (index, untracked files) that `refs/stash` leads to.
@@ -534,6 +545,7 @@ pub(super) fn history_part(
         args.push("--all");
         args.push("--decorate-refs-exclude=refs/gall/recovery/*");
         args.push("--decorate-refs-exclude=refs/gall/journal/*");
+        args.push("--decorate-refs-exclude=refs/gall/pull/*");
     }
     let (log, head) = std::thread::scope(|scope| {
         // HEAD is only needed once the log is there: read it while the log runs.
@@ -1008,6 +1020,26 @@ fn switch_now(path: &Path, target: &str, branch: bool, action: &str, message: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_subcommand_follows_the_leading_config_flags() {
+        let args = [
+            "-c",
+            "a=b",
+            "-c",
+            "submodule.recurse=false",
+            "stash",
+            "push",
+        ];
+        assert_eq!(subcommand(&args), ["stash", "push"]);
+        assert_eq!(
+            subcommand(&["stash", "push", "-c"]),
+            ["stash", "push", "-c"]
+        );
+        assert_eq!(subcommand(&["-c"]), ["-c"]);
+        assert!(subcommand(&[]).is_empty());
+    }
+
     #[test]
     fn failed_rebase_continue_reports_stdout_and_preserves_the_index_and_worktree() {
         let temp = tempfile::tempdir().unwrap();

@@ -45,6 +45,11 @@ const P: Record<string, string> = {
   up: "M12 19V5 M6 11l6-6 6 6",
   back: "M19 12H5 M11 6l-6 6 6 6",
   forward: "M5 12h14 M13 6l6 6-6 6",
+  // Live Tab Pair modes: Linked reuses the chain ("link"); Tandem is two people walking the same way;
+  // Flow is a folder passing items to the other folder along an arc. Solid strokes only: dashes vanish at 14 px.
+  pairTandem: "M9.5 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M3 14.5a4 4 0 0 1 8 0 M19.5 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M13 14.5a4 4 0 0 1 8 0 M3 19.5h17 M17 16.5l3 3-3 3",
+  flowRight: "M2 21v-7h3l1.5 1.5H10V21z M14 21v-7h3l1.5 1.5H22V21z M6 10.5C8 5 16 5 18 10.5 M15.4 9L18 10.5L19 7.7",
+  flowLeft: "M22 21v-7h-3l-1.5 1.5H14V21z M10 21v-7H7l-1.5 1.5H2V21z M18 10.5C16 5 8 5 6 10.5 M8.6 9L6 10.5L5 7.7",
   swap: "M4 8h16 M16 4l4 4-4 4 M20 16H4 M8 12l-4 4 4 4",
   sort: "M7 4v16 M3 16l4 4 4-4 M17 20V4 M13 8l4-4 4 4",
   view: "M4 5h6v6H4z M14 5h6v6h-6z M4 15h6v4H4z M14 15h6v4h-6z",
@@ -102,6 +107,12 @@ export function Icon({ name, size = 16, color, style, title }: { name: string; s
       <path d={d} />
     </svg>
   );
+}
+
+/** The icon for a Live Tab Pair mode (chain = Linked, parallel arrows = Tandem, wall + arrow = Flow). */
+export function PairModeIcon({ pair, size = 14 }: { pair: { mode: string; flowDir?: string }; size?: number }) {
+  const name = pair.mode === "tandem" ? "pairTandem" : pair.mode === "flow" ? (pair.flowDir === "rightToLeft" ? "flowLeft" : "flowRight") : "link";
+  return <Icon name={name} size={size} />;
 }
 
 /** "Not on any remote": an empty cloud with a thin red strike. The outline breaks beside the strike,

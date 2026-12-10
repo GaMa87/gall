@@ -30,6 +30,15 @@ fn be32(b: &[u8], at: usize) -> Option<u32> {
 /// The paths (relative, `/` separated) stored in a Git index file's bytes (versions 2, 3 and 4).
 /// `None` for anything unexpected: the caller then falls back to walking the folder.
 pub fn parse_index(data: &[u8]) -> Option<Vec<String>> {
+    // The object ID (and the checksum after the entries) is 20 bytes in a SHA-1 repository and
+    // 32 in a SHA-256 one; the file does not say which. Only the width that makes the parse end
+    // exactly at the checksum is right.
+    [20, 32]
+        .into_iter()
+        .find_map(|width| parse_index_with(data, width))
+}
+
+fn parse_index_with(data: &[u8], oid: usize) -> Option<Vec<String>> {
     if data.get(..4)? != b"DIRC" {
         return None;
     }
@@ -43,8 +52,8 @@ pub fn parse_index(data: &[u8]) -> Option<Vec<String>> {
     let mut prev: Vec<u8> = Vec::new();
     for _ in 0..count {
         let start = pos;
-        let flags = u16::from_be_bytes(data.get(pos + 60..pos + 62)?.try_into().ok()?);
-        pos += 62;
+        let flags = u16::from_be_bytes(data.get(pos + 40 + oid..pos + 42 + oid)?.try_into().ok()?);
+        pos += 42 + oid;
         if version >= 3 && flags & 0x4000 != 0 {
             pos += 2;
         }
@@ -82,7 +91,19 @@ pub fn parse_index(data: &[u8]) -> Option<Vec<String>> {
         out.push(String::from_utf8_lossy(&path).into_owned());
         prev = path;
     }
-    Some(out)
+    // Extensions follow the entries, then the 20-byte checksum. A split index (`link`: most
+    // entries live in a shared file) and a sparse index (`sdir`: folders stand for their
+    // files) do not list every file here, so the caller must walk the folder instead.
+    let end = data.len().checked_sub(oid)?;
+    while pos + 8 <= end {
+        if matches!(data.get(pos..pos + 4)?, b"link" | b"sdir") {
+            return None;
+        }
+        pos = pos
+            .checked_add(8)?
+            .checked_add(be32(data, pos + 4)? as usize)?;
+    }
+    (pos == end).then_some(out)
 }
 
 /// Every tracked file of the repository at `root` plus the folders that contain them, as absolute
@@ -160,6 +181,44 @@ mod tests {
         assert!(all.contains(&(root.join("src/deep"), true)));
         assert!(all.contains(&(root.join("src/deep/er/a.rs"), false)));
         assert!(!all.iter().any(|(p, _)| p.starts_with(root.join(".git"))));
+    }
+
+    #[test]
+    fn a_sha256_repository_lists_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        if !git(root, &["init", "-q", "--object-format=sha256"]) {
+            return; // git is not installed, or too old for SHA-256
+        }
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        std::fs::write(root.join("src/deep/b c.rs"), "").unwrap();
+        assert!(git(root, &["add", "-A"]));
+        for version in ["2", "4"] {
+            assert!(git(root, &["update-index", "--index-version", version]));
+            let data = std::fs::read(root.join(".git/index")).unwrap();
+            let mut got = parse_index(&data).expect("a SHA-256 index is read");
+            got.sort();
+            assert_eq!(got, ["a.txt", "src/deep/b c.rs"], "index version {version}");
+        }
+    }
+
+    #[test]
+    fn a_split_index_is_left_to_the_folder_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        if !git(root, &["init", "-q"]) {
+            return; // git is not installed
+        }
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        assert!(git(root, &["add", "-A"]));
+        if !git(root, &["update-index", "--split-index"]) {
+            return; // an old git without split index
+        }
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        assert!(git(root, &["add", "-A"]));
+        let data = std::fs::read(root.join(".git/index")).unwrap();
+        assert!(parse_index(&data).is_none());
     }
 
     #[test]

@@ -332,6 +332,20 @@ fn read_capped<R: Read + Send + 'static>(mut reader: R) -> std::thread::JoinHand
     })
 }
 
+/// Removes what a running AppImage exports for its own use, so a different AppImage started from
+/// it begins from a clean environment. `bundled_libs` also drops `LD_LIBRARY_PATH` and the GIO
+/// paths; the new AppImage's `AppRun` sets its own.
+pub fn strip_appimage_env(cmd: &mut Command, bundled_libs: bool) {
+    let keys: &[&str] = if bundled_libs {
+        crate::fs::gvfs::appimage_gio_env_removals(true)
+    } else {
+        &["APPIMAGE", "APPDIR", "ARGV0", "OWD"]
+    };
+    for key in keys {
+        cmd.env_remove(key);
+    }
+}
+
 /// Runs `<exe> --gall-update-probe` with a strict timeout to ensure dynamic libraries,
 /// executable permissions, and antivirus/loader checks pass before switching versions.
 pub fn probe_binary(
@@ -344,10 +358,10 @@ pub fn probe_binary(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // Strip AppImage variables so a staged AppImage probes itself cleanly.
-    for key in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
-        cmd.env_remove(key);
-    }
+    // Strip AppImage variables so a staged AppImage probes itself cleanly. Without dropping
+    // `LD_LIBRARY_PATH` too, its `AppRun` shell loads our bundled libreadline and dies with
+    // "undefined symbol".
+    strip_appimage_env(&mut cmd, std::env::var_os("APPIMAGE").is_some());
     #[cfg(debug_assertions)]
     cmd.env_remove("GALL_UPDATER_TEST_VERSION");
     for (k, v) in extra_env {

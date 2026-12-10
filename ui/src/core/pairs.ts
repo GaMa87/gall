@@ -1,4 +1,4 @@
-// Pure helpers for Live Tab Pairs: Linked (⇄), Tandem (🔗), and Flow (→ / ←) (WN-180).
+// Pure helpers for Live Tab Pairs: Linked (🔗), Tandem (⇉), and Flow (→ / ←) (WN-180).
 import type { FlowDirection, FlowOp, PairMode, Session, TabPair } from "../api/types";
 import { basename, parent, tildify } from "./path";
 
@@ -17,9 +17,9 @@ export function pairColor(pair: Pick<TabPair, "colorSlot">): string {
 }
 
 export function pairGlyph(pair: Pick<TabPair, "mode" | "flowDir">): string {
-  if (pair.mode === "tandem") return "🔗";
+  if (pair.mode === "tandem") return "⇉";
   if (pair.mode === "flow") return pair.flowDir === "rightToLeft" ? "←" : "→";
-  return "⇄";
+  return "🔗";
 }
 
 export function pairModeLabel(mode: PairMode, flowDir: FlowDirection = "leftToRight", flowOp: FlowOp = "copy"): string {

@@ -590,7 +590,10 @@ impl<'a> Lexer<'a> {
                         // A character literal is one token; a lifetime's quote is just a mark.
                         let mut after = rest[1..].chars();
                         let end = match (after.next(), after.next()) {
-                            (Some('\\'), _) => rest[2..].find('\'').map(|at| at + 3),
+                            (Some('\\'), Some(esc)) => {
+                                let after_esc = 2 + esc.len_utf8();
+                                rest[after_esc..].find('\'').map(|at| after_esc + at + 1)
+                            }
                             (Some(ch), Some('\'')) => Some(1 + ch.len_utf8() + 1),
                             _ => None,
                         };
@@ -1511,5 +1514,22 @@ index 1..2 100644\n\
             patch_marks("a.rs", crlf),
             [None, Some(vec![]), Some(vec![])]
         );
+    }
+
+    #[test]
+    fn rust_escaped_single_quote_char_literal_is_one_token() {
+        assert!(same(
+            "a.rs",
+            "let a = '\\''; let b = \"hi\";\n",
+            "let a = '\\'';\nlet b = \"hi\";\n"
+        ));
+        let (changed, a, b) = block(
+            "a.rs",
+            "let a = '\\''; let b = \"hi\";\n",
+            "let a = '\\''; let b = \"bye\";\n",
+        );
+        assert!(changed);
+        assert_eq!(a, ["hi"]);
+        assert_eq!(b, ["bye"]);
     }
 }

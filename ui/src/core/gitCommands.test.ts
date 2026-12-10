@@ -83,25 +83,25 @@ describe("remapping", () => {
     expect(gitDefaultKey("diff", "x", shortcuts)).toBe("");
     expect(gitDefaultKey("diff", "j", shortcuts)).toBe("j");
     expect(gitDefaultKey("diff", "Enter", shortcuts)).toBe("Enter");
-    expect(gitPanelKey(["diff", "files"], event("a"), {}, true)).toEqual({ key: "a", on: true });
-    expect(gitPanelKey(["diff", "files"], event("x"), shortcuts, true)).toEqual({ key: "x", on: true });
+    expect(gitPanelKey(["diff", "files"], event("a"), {})).toBe("a");
+    expect(gitPanelKey(["diff", "files"], event("x"), shortcuts)).toBe("x");
   });
-  it("keeps letters for typing without Vim keys but lets a chosen chord run", () => {
-    expect(gitPanelKey(["files"], event("d"), {}, false)).toEqual({ key: "d", on: false });
-    expect(gitPanelKey(["merge"], event("p"), {}, true)).toEqual({ key: "p", on: true });
-    expect(gitPanelKey(["merge"], event("p"), {}, false)).toEqual({ key: "p", on: false });
-    expect(gitPanelKey(["merge"], event("g"), { "git.merge.p": "g" }, true)).toEqual({ key: "p", on: true });
+  it("gives letters to the Git panels whatever the keyboard profile", () => {
+    expect(gitPanelKey(["files"], event("d"), {})).toBe("d");
+    expect(gitPanelKey(["merge"], event("p"), {})).toBe("p");
+    expect(gitPanelKey(["merge"], event("g"), { "git.merge.p": "g" })).toBe("p");
     expect(gitCommandForKey("merge", "p")?.label).toBe("Propose a resolution (local model)…");
-    expect(gitPanelKey(["files"], event("d"), { "git.files.d": "Ctrl+D" }, false)).toEqual({ key: "", on: false });
-    expect(gitPanelKey(["files"], event("d", { ctrlKey: true }), { "git.files.d": "Ctrl+D" }, false)).toEqual({ key: "d", on: true });
-    expect(gitKeyCap("files", "d", {}, false)).toBe("");
-    expect(gitKeyCap("files", "d", { "git.files.d": "Ctrl+D" }, false)).toBe("Ctrl+D");
-    expect(gitKeyCap("files", " ", {}, true)).toBe("Space");
-    expect(gitKeyCap("history", "r", shortcuts, true)).toBe("z");
+    expect(gitPanelKey(["files"], event("d"), { "git.files.d": "Ctrl+D" })).toBe("");
+    expect(gitPanelKey(["files"], event("d", { ctrlKey: true }), { "git.files.d": "Ctrl+D" })).toBe("d");
+    expect(gitKeyCap("files", "d", {})).toBe("d");
+    expect(gitKeyCap("history", "P", {})).toBe("P");
+    expect(gitKeyCap("files", "d", { "git.files.d": "Ctrl+D" })).toBe("Ctrl+D");
+    expect(gitKeyCap("files", " ", {})).toBe("Space");
+    expect(gitKeyCap("history", "r", shortcuts)).toBe("z");
   });
-  it("opens the palette with its chord without Vim keys, but not with its letter", () => {
-    expect(gitPanelKey(["history"], event("P", { ctrlKey: true, shiftKey: true }), {}, false)).toMatchObject({ on: true });
-    expect(gitPanelKey(["history"], event(":", { shiftKey: true }), {}, false).on).toBe(false);
+  it("opens the palette with its letter and its chord", () => {
+    expect(gitPanelKey(["history"], event("P", { ctrlKey: true, shiftKey: true }), {})).toBe("Ctrl+Shift+p");
+    expect(gitPanelKey(["history"], event(":", { shiftKey: true }), {})).toBe(":");
     expect(gitCommandForKey("history", "Ctrl+Shift+p")?.action).toBe("palette");
   });
   it("leaves the file list alone", () => {

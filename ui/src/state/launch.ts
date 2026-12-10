@@ -169,7 +169,9 @@ export async function applyLaunch(a: CliArgs) {
     A.sessionCmd({ op: "newTab", b: 0, path: extra, activate: false });
   }
   if (folder) A.focusBrowser(0);
-  if (folder && select.length) await selectWhenListed(A.activeBrowser(), folder, select, seq);
+  // Target browser 0 directly: `focusBrowser(0)` runs asynchronously through the workspace
+  // queue, so `A.activeBrowser()` still returns 1 when the right pane was active.
+  if (folder && select.length) await selectWhenListed(0, folder, select, seq);
 }
 
 /** `ShowItemProperties`: the folder and selection come with the `cli-args` of the same request. */
@@ -177,7 +179,7 @@ async function applyFileManager(f: FileManagerAction) {
   api.uiLog("info", `filemanager: ${f.kind} ${JSON.stringify(f)}`).catch(() => {});
   if (f.kind !== "showItemProperties") return;
   const seq = launchSeq;
-  const entry = await selectWhenListed(A.activeBrowser(), f.folder, [f.target], seq);
+  const entry = await selectWhenListed(0, f.folder, [f.target], seq);
   if (entry) A.openOverlay({ type: "properties", entry });
   // A newer launch request replaced this one: that is no "not found".
   else if (seq === launchSeq) A.notify(`“${f.target}” was not found in ${f.folder}`, "warn");

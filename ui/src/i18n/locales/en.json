@@ -142,7 +142,7 @@
   "workspace.dropPortalTitle": "Drop into {name}",
   "pair.pairWithOther": "Pair with other pane",
   "pair.pairActive": "Pair active left & right tabs",
-  "pair.pairActiveHint": "Links both tabs into a live bridge (Linked ⇄, Tandem walk 🔗, or Flow →). Click to pair, right-click to pick a mode, or drop a tab here.",
+  "pair.pairActiveHint": "Links both tabs into a live bridge (Linked 🔗, Tandem walk ⇉, or Flow →). Click to pair, right-click to pick a mode, or drop a tab here.",
   "pair.bridgeMode": "Pair bridge mode",
   "pair.bridgeHint": "Click to cycle mode · middle-click to unpair · right-click for options",
   "pair.descLinked": "activates both paired tabs together across panes",

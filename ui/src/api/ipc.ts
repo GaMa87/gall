@@ -326,6 +326,9 @@ export const api = {
   createFileWithUndo: (parent: string, name: string, template?: string) => invoke<{ path: string; undoId: number | null }>("create_file_with_undo", { parent, name, template }),
   /** Starts a duplicate task; resolves to where the copies will appear. */
   duplicate: (paths: string[]) => invoke<string[]>("duplicate", { paths }),
+  identicalGroups: (paths: string[]) => invoke<string[][]>("identical_groups", { paths }),
+  identicalCancel: () => invoke<void>("identical_cancel"),
+  listPaths: (paths: string[]) => invoke<T.FileEntry[]>("list_paths", { paths }),
   findExisting: (paths: string[]) => invoke<string[]>("find_existing", { paths }),
   trash: (paths: string[]) => invoke<number | null>("trash", { paths }),
   symlink: (target: string, destDir: string) => invoke<string>("symlink", { target, destDir }),
@@ -378,12 +381,15 @@ export const api = {
   searchHidden: (dir: string) => invoke<T.HiddenState>("search_hidden", { dir }),
   /** Whether the system index holds `path`; Quick Open scans other folders itself. */
   indexCovers: (path: string) => invoke<{ covered: boolean; scanning: boolean; entries: number }>("index_covers", { path }),
-  indexQuery: (query: string, scope: string | null, limit: number, includeIgnored?: boolean, priority?: string | null) =>
+  indexQuery: (query: string, scope: string | null, limit: number, includeIgnored?: boolean, priority?: string | null, all?: boolean) =>
     invoke<T.IndexResult>(
       "index_query",
-      includeIgnored
-        ? (priority ? { query, scope, limit, includeIgnored, priority } : { query, scope, limit, includeIgnored })
-        : { query, scope, limit },
+      {
+        ...(includeIgnored
+          ? (priority ? { query, scope, limit, includeIgnored, priority } : { query, scope, limit, includeIgnored })
+          : { query, scope, limit }),
+        ...(all ? { all } : {}),
+      },
     ),
   indexHiddenCount: (query: string, scope: string | null, priority?: string | null) =>
     invoke<T.HiddenCount>("index_hidden_count", priority ? { query, scope, priority } : { query, scope }),
@@ -515,8 +521,12 @@ export type MarkCmd =
   | { op: "remove"; key: string };
 
 export const events = {
+  pathMoved: (cb: (p: { from: string; to: string }) => void): Promise<UnlistenFn> =>
+    listen<{ from: string; to: string }>("path-moved", (e) => cb(e.payload)),
   fsChanged: (cb: (p: { path: string; storm: boolean }) => void): Promise<UnlistenFn> =>
     listen<{ path: string; storm: boolean }>("fs-changed", (e) => cb(e.payload)),
+  settingsChanged: (cb: (p: { origin: string; settings: T.Settings }) => void): Promise<UnlistenFn> =>
+    listen<{ origin: string; settings: T.Settings }>("settings-changed", (e) => cb(e.payload)),
   task: (cb: (e: T.TaskEvent) => void) => listen<T.TaskEvent>("task", (e) => cb(e.payload)),
   searchBatch: (cb: (p: { id: number; entries: T.SearchHit[] }) => void) =>
     listen<{ id: number; entries: T.SearchHit[] }>("search-batch", (e) => cb(e.payload)),

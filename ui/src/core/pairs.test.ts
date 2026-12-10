@@ -71,8 +71,8 @@ describe("Live Tab Pairs (WN-180)", () => {
     expect(nextPairMode("tandem")).toBe("flow");
     expect(nextPairMode("flow")).toBe("linked");
 
-    expect(pairGlyph(samplePair({ mode: "linked" }))).toBe("⇄");
-    expect(pairGlyph(samplePair({ mode: "tandem" }))).toBe("🔗");
+    expect(pairGlyph(samplePair({ mode: "linked" }))).toBe("🔗");
+    expect(pairGlyph(samplePair({ mode: "tandem" }))).toBe("⇉");
     expect(pairGlyph(samplePair({ mode: "flow", flowDir: "leftToRight" }))).toBe("→");
     expect(pairGlyph(samplePair({ mode: "flow", flowDir: "rightToLeft" }))).toBe("←");
   });

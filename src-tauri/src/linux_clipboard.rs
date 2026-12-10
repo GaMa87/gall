@@ -411,16 +411,15 @@ mod gtk_impl {
         static ACTIVE_DRAG: RefCell<Option<ActiveDrag>> = const { RefCell::new(None) };
     }
 
-    fn cleanup_active_drag(current_widget: &gtk::Widget) {
+    fn cleanup_active_drag() {
         ACTIVE_DRAG.with(|slot| {
             if let Some(drag) = slot.borrow_mut().take() {
+                // Only disconnect from the original widget; if it was already destroyed,
+                // its signal handlers are gone and must never be disconnected from a
+                // different widget whose handler IDs are unrelated.
                 if let Some(w) = drag.widget.upgrade() {
                     for id in drag.handlers {
                         w.disconnect(id);
-                    }
-                } else {
-                    for id in drag.handlers {
-                        current_widget.disconnect(id);
                     }
                 }
             }
@@ -439,7 +438,7 @@ mod gtk_impl {
 
         win.with_webview(move |webview| {
             let widget: gtk::Widget = webview.inner().upcast();
-            cleanup_active_drag(&widget);
+            cleanup_active_drag();
 
             let failed = Rc::new(Cell::new(false));
             let tx_cell = Rc::new(RefCell::new(Some(tx)));
@@ -458,8 +457,8 @@ mod gtk_impl {
 
             let failed_end = failed.clone();
             let tx_end = tx_cell.clone();
-            let end_id = widget.connect_drag_end(move |w, ctx| {
-                cleanup_active_drag(w);
+            let end_id = widget.connect_drag_end(move |_w, ctx| {
+                cleanup_active_drag();
                 let outcome = if failed_end.get() || ctx.selected_action().is_empty() {
                     "cancelled"
                 } else {
@@ -489,7 +488,7 @@ mod gtk_impl {
                 -1,
             );
             if ctx.is_none() {
-                cleanup_active_drag(&widget);
+                cleanup_active_drag();
                 if let Some(sender) = tx_cell.borrow_mut().take() {
                     let _ = sender.send(Err("could not start native drag".into()));
                 }

@@ -14,7 +14,7 @@ export const gitPickers: Record<string, PickKind[]> = {
   reword: ["commit"], amendSelected: ["commit"], "quick:fixup": ["commit"], "quick:squash": ["commit"], "quick:drop": ["commit"], "quick:moveEarlier": ["commit"], "quick:moveLater": ["commit"],
   checkoutRemote: ["remote"], renameBranch: ["branch"], deleteBranch: ["branch", "remote"], setUpstream: ["branch"], deleteTag: ["tag"], deleteRemoteTag: ["tag"], pushTag: ["tag"], copyRef: ["branch", "remote", "tag"], showHistory: ["branch", "remote", "tag"],
   stashApply: ["stash"], stashPop: ["stash"], stashDrop: ["stash"], stashBranch: ["stash"], stashRename: ["stash"],
-  setRemoteUrl: ["remoteRepository"], renameRemote: ["remoteRepository"], removeRemote: ["remoteRepository"],
+  setRemoteUrl: ["remoteRepository"], renameRemote: ["remoteRepository"], removeRemote: ["remoteRepository"], openRemote: ["remoteRepository"],
   editConflict: ["conflict"], resolveOurs: ["conflict"], resolveTheirs: ["conflict"], resolveMark: ["conflict"],
 };
 /** Asked even when something is selected: the point of finding them by name is to name the target as well. */

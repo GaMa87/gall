@@ -79,10 +79,21 @@ impl Rules {
             }
             let mut kept = String::with_capacity(text.len());
             let mut at = 0;
-            for (start, end) in ranges {
-                // Matches of one rule never overlap and lie on character boundaries.
+            for (raw_start, raw_end) in ranges {
+                // Byte-mode regexes (e.g. `(?-u:.)`) can match inside a multi-byte UTF-8
+                // character; widen to enclosing char boundaries before slicing.
+                let mut start = raw_start.min(text.len());
+                while start > 0 && !text.is_char_boundary(start) {
+                    start -= 1;
+                }
+                let mut end = raw_end.min(text.len());
+                while end < text.len() && !text.is_char_boundary(end) {
+                    end += 1;
+                }
                 if start >= at {
                     kept.push_str(&text[at..start]);
+                    at = end;
+                } else if end > at {
                     at = end;
                 }
             }
@@ -137,5 +148,13 @@ mod tests {
         assert!(error(rules(&many, &[])).contains("At most"));
         // Empty patterns are skipped.
         assert!(rules(&[""], &[""]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn byte_mode_text_rules_on_non_ascii_do_not_panic() {
+        let r = rules(&[], &["(?-u:.)"]).unwrap();
+        assert_eq!(r.strip("čas"), "");
+        let partial = rules(&[], &[r"(?-u:\x8d)"]).unwrap();
+        assert_eq!(partial.strip("ačb"), "ab");
     }
 }

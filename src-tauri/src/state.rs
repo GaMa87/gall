@@ -234,8 +234,10 @@ pub struct AppState {
     pub db: Db,
     pub tasks: Arc<TaskManager>,
     pub watcher: FolderWatcher,
-    pub search_cancel: Mutex<Option<Arc<AtomicBool>>>,
-    pub grep_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// The running search of each window (by label): one window's search never stops another's.
+    pub search_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// The running find-in-files of each window (by label).
+    pub grep_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub quick_hidden_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub index: Arc<FileIndex>,
     /// Quick Open in a folder the system index does not hold (WSL, a network share):
@@ -386,8 +388,8 @@ impl AppState {
             db,
             tasks,
             watcher,
-            search_cancel: Mutex::new(None),
-            grep_cancel: Mutex::new(None),
+            search_cancel: Mutex::new(HashMap::new()),
+            grep_cancel: Mutex::new(HashMap::new()),
             quick_hidden_cancel: Mutex::new(None),
             index: Arc::new(FileIndex::new()),
             folder_scan: Mutex::new(None),

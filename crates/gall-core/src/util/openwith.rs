@@ -980,7 +980,8 @@ pub mod xdg {
             let mut mime_types: Vec<String> = Vec::new();
             let mut try_exec: Option<String> = None;
             let mut in_group = false;
-            for line in text.lines() {
+            // Some editors save a byte order mark, which would hide the first group header.
+            for line in text.trim_start_matches('\u{feff}').lines() {
                 let line = line.trim();
                 if line.starts_with('[') {
                     in_group = line == "[Desktop Entry]";
@@ -1659,6 +1660,9 @@ pub mod xdg {
     /// `~/.config/mimeapps.list`), preserving other sections and comments, and removes
     /// `desktop_id` from `[Removed Associations]` for `mime` if present.
     pub fn set_default_in_file(mimeapps_path: &Path, mime: &str, desktop_id: &str) -> Result<()> {
+        // A symlinked list (stow, home-manager) is edited where it points, not replaced by a copy.
+        let resolved = std::fs::canonicalize(mimeapps_path).ok();
+        let mimeapps_path = resolved.as_deref().unwrap_or(mimeapps_path);
         let existing = std::fs::read_to_string(mimeapps_path).unwrap_or_default();
         let updated = update_mimeapps_text(&existing, mime, desktop_id);
         if let Some(parent) = mimeapps_path.parent() {
@@ -3104,6 +3108,27 @@ mod tests {
                 .0,
             "omawrite.desktop"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setting_a_default_writes_through_a_symlinked_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles-mimeapps.list");
+        std::fs::write(&real, "[Default Applications]\ntext/plain=a.desktop;\n").unwrap();
+        let link = dir.path().join("mimeapps.list");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        xdg::set_default_in_file(&link, "text/markdown", "b.desktop").unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert!(std::fs::read_to_string(&real)
+            .unwrap()
+            .contains("text/markdown=b.desktop;"));
+    }
+
+    #[test]
+    fn a_desktop_entry_with_a_byte_order_mark_is_read() {
+        let entry = xdg::DesktopEntry::parse("\u{feff}[Desktop Entry]\nName=Edit\nExec=edit %f\n");
+        assert_eq!(entry.map(|e| e.name), Some("Edit".to_string()));
     }
 
     #[test]

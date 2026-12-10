@@ -25,10 +25,8 @@ export type GitCommand = {
   shared: boolean;
   /** The user chose the keys. */
   custom: boolean;
-  /** Its chord works without Vim keys, whoever chose it. */
-  always: boolean;
 };
-type Definition = { keys: string[]; label: string; action: string; danger?: boolean; always?: boolean };
+type Definition = { keys: string[]; label: string; action: string; danger?: boolean };
 const def = (keys: string | string[], label: string, action: string, danger = false): Definition => ({ keys: typeof keys === "string" ? [keys] : keys, label, action, ...(danger ? { danger } : {}) });
 
 const common: Definition[] = [
@@ -36,18 +34,20 @@ const common: Definition[] = [
   def("p", "Pull (fast-forward only)", "pull"),
   def("P", "Push branch", "push"),
   def([], "Create pull request…", "createPullRequest"),
-  def([], "Pull requests of this branch…", "pullRequests"),
+  def([], "View pull requests…", "pullRequests"),
+  def([], "Open repository on website", "openRepository"),
   def("R", "Refresh workspace", "refresh"),
   def("m", "Continue / skip / abort", "operation"),
   def("x", "Repository tools…", "tools"),
+  def([], "Git maintenance…", "tools:maintenance"),
   def("u", "Undo the last operation…", "undo"),
   def("Ctrl+r", "Redo the undone operation…", "redo"),
   def("U", "Operation history (undo timeline)", "journal"),
   def("z", "Go to the stashes", "showStashes"),
   def("H", "Reflog: find lost commits", "reflog"),
-  { ...def([":", "Ctrl+Shift+p"], "Find a Git command…", "palette"), always: true },
-  // `f` is Fetch here, so hint mode takes `;`; its chord works without Vim keys and from inside a dialog.
-  { ...def([";", "Ctrl+;"], "Show hint labels (click by typing)", "hints"), always: true },
+  def([":", "Ctrl+Shift+p"], "Find a Git command…", "palette"),
+  // `f` is Fetch here, so hint mode takes `;`; its chord also works from inside a dialog.
+  def([";", "Ctrl+;"], "Show hint labels (click by typing)", "hints"),
 ];
 const worktreeHere = [def("W", "Create worktree here", "worktreeHere"), def("N", "New branch in a new worktree…", "worktreeNewBranch"), def("w", "Worktree options…", "tools:worktrees"), def("X", "Try in a temporary worktree", "worktreeTry")];
 /** Actions starting with `file:`, `detail:`, `diff:` and `panel:` are carried out by the panel itself, on the default key after the colon. */
@@ -148,6 +148,7 @@ const definitions: Record<GitScope, Definition[]> = {
     def("e", "Edit fetch URL…", "setRemoteUrl"),
     def("r", "Rename remote…", "renameRemote"),
     def("d", "Remove remote…", "removeRemote", true),
+    def("O", "Open remote on website", "openRemote"),
   ],
   conflicts: [
     def("e", "Edit conflicted file", "editConflict"),
@@ -166,12 +167,14 @@ const definitions: Record<GitScope, Definition[]> = {
     def("e", "Open worktree in editor", "panel:e"),
   ],
   tools: [
+    def("v", "Pull requests", "panel:v"),
     def("w", "Worktrees", "panel:w"),
     def("s", "Submodules", "panel:s"),
     def("b", "Bisect", "panel:b"),
     def("p", "Patches", "panel:p"),
     def("n", "Notes", "panel:n"),
     def("r", "Repository", "panel:r"),
+    def("g", "Maintenance", "panel:g"),
   ],
   details: [
     def("Enter", "Focus file diff", "detail:Enter"),
@@ -241,7 +244,7 @@ export function gitKeyOf(e: KeyEvent): string {
   const shift = !!e.shiftKey && (key.length > 1 || ((ctrl || alt) && /^[a-z]$/.test(key)));
   return `${ctrl ? "Ctrl+" : ""}${alt ? "Alt+" : ""}${shift ? "Shift+" : ""}${key}`;
 }
-/** A key that types nothing, so it works without Vim keys too. */
+/** A key that types nothing, so it also works from inside a text field. */
 export function isGitChord(key: string): boolean {
   return /^(Ctrl|Alt)\+./.test(key) || /^(Shift\+)?F\d{1,2}$/.test(key);
 }
@@ -276,7 +279,7 @@ function resolve(list: { scope: GitScope | "common"; item: Definition }[], short
     if ((scope === "common") !== shared || (chosen[i] !== null) !== custom) return;
     keys[i] = (chosen[i] ?? item.keys).filter((key) => !taken.has(key) && !!taken.add(key));
   });
-  return list.map(({ scope, item }, i) => ({ id: commandId(scope, item.action), key: keys[i][0] ?? "", keys: keys[i], defaults: item.keys, label: item.label, action: item.action, ...(item.danger ? { danger: true } : {}), shared: scope === "common", custom: chosen[i] !== null, always: !!item.always }));
+  return list.map(({ scope, item }, i) => ({ id: commandId(scope, item.action), key: keys[i][0] ?? "", keys: keys[i], defaults: item.keys, label: item.label, action: item.action, ...(item.danger ? { danger: true } : {}), shared: scope === "common", custom: chosen[i] !== null }));
 }
 /** The commands of a panel and the shared ones, with the keys that run them now. Shared commands whose keys the panel uses itself are left out. */
 /** The panel a custom command of a context belongs to. */
@@ -319,23 +322,22 @@ export function gitDefaultKey(scope: GitScope, pressed: string, shortcuts: GitSh
   if (command) return command.defaults.includes(pressed) ? pressed : command.defaults[0];
   return definitions[scope].some((item) => item.keys.includes(pressed)) ? "" : pressed;
 }
-/** The key for a panel (the first of `scopes` that knows it) and whether it may act: letters need Vim keys, a chord the user chose does not. */
-export function gitPanelKey(scopes: GitScope[], event: KeyEvent, shortcuts: GitShortcuts, vim: boolean): { key: string; on: boolean } {
+/** The key for a panel (the first of `scopes` that knows it). Git keys work in every keyboard profile: the profile shapes only the file manager. */
+export function gitPanelKey(scopes: GitScope[], event: KeyEvent, shortcuts: GitShortcuts): string {
   const pressed = gitKeyOf(event);
   for (const scope of scopes) {
     const command = gitCommandForKey(scope, pressed, shortcuts);
-    if (command) return { key: command.shared ? pressed : gitDefaultKey(scope, pressed, shortcuts), on: vim || ((command.custom || command.always) && isGitChord(pressed)) };
+    if (command) return command.shared ? pressed : gitDefaultKey(scope, pressed, shortcuts);
   }
-  return { key: scopes.some((scope) => gitDefaultKey(scope, pressed, shortcuts) === "") ? "" : pressed, on: vim };
+  return scopes.some((scope) => gitDefaultKey(scope, pressed, shortcuts) === "") ? "" : pressed;
 }
-/** The key cap for a command given by its default key, empty when it would not work (no key left, or a letter without Vim keys). */
-export function gitKeyCap(scope: GitScope, defaultKey: string, shortcuts: GitShortcuts, vim: boolean): string {
+/** The key cap for a command given by its default key, empty when no key is left for it. */
+export function gitKeyCap(scope: GitScope, defaultKey: string, shortcuts: GitShortcuts): string {
   const command = gitCommands(scope, shortcuts).find((item) => item.defaults.includes(defaultKey));
-  return command ? gitShownKey(command, vim) : "";
+  return command ? gitShownKey(command) : "";
 }
-export function gitShownKey(command: GitCommand, vim: boolean): string {
-  const key = vim ? command.key : command.custom || command.always ? command.keys.find(isGitChord) ?? "" : "";
-  return gitKeyName(key);
+export function gitShownKey(command: GitCommand): string {
+  return gitKeyName(command.key);
 }
 /** Two commands of one panel on the same default key. */
 export function gitKeyConflicts(): string[] {
@@ -366,7 +368,7 @@ export const contextHints: Record<GitContext, [key: string, label: string][]> = 
   worktrees: [[" ", "open"], ["n", "new"], ["c", "compare"], ["g", "clean up"], ["r", "move"], ["t", "terminal"], ["d", "remove"]],
   conflicts: [["e", "edit"], ["o", "ours"], ["t", "theirs"], [" ", "mark resolved"]],
   details: [["j", "next file"], ["d", "diff"], ["v", "file"], ["f", "history"], ["b", "blame"], ["y", "copy path"]],
-  tools: [["w", "worktrees"], ["s", "submodules"], ["b", "bisect"], ["p", "patches"], ["n", "notes"], ["r", "repository"]],
+  tools: [["v", "pull requests"], ["w", "worktrees"], ["s", "submodules"], ["b", "bisect"], ["p", "patches"], ["n", "notes"], ["r", "repository"], ["g", "maintenance"]],
 };
 /** The hints with the keys that work now; a command without a key is left out. */
 export function gitHints(context: GitContext, shortcuts: GitShortcuts = {}): { key: string; label: string }[] {

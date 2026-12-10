@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { journalKinds, journalNodes, jumpPreview, refMove, type JournalView } from "../core/gitJournal";
-import { useGitKeys } from "../state/gitKeys";
 import { formatLocale, tt } from "../i18n";
 import "./GitJournal.css";
 
@@ -16,7 +15,6 @@ type Props = {
 
 /** The operation journal as a timeline (`U`): every node is a state to go back or forward to. */
 export function GitJournal({ path, revision, busy, onJump, onClose }: Props) {
-  const { vim } = useGitKeys();
   const [view, setView] = useState<JournalView | null>(null), [error, setError] = useState(""), [selected, setSelected] = useState<number | null>(null);
   const root = useRef<HTMLElement>(null), request = useRef(0);
   const load = useCallback(() => {
@@ -33,10 +31,10 @@ export function GitJournal({ path, revision, busy, onJump, onClose }: Props) {
   return <section className="gj" ref={root} tabIndex={-1} role="dialog" aria-label={tt("Operation history")} onKeyDown={(e) => {
     e.stopPropagation();
     const go = (step: number) => { e.preventDefault(); const next = nodes[Math.max(0, Math.min(at + step, nodes.length - 1))]; if (next) setSelected(next.applied); };
-    if (e.key === "Escape" || (vim && e.key === "q")) { e.preventDefault(); onClose(); }
+    if (e.key === "Escape" || e.key === "q") { e.preventDefault(); onClose(); }
     else if (e.ctrlKey || e.metaKey || e.altKey) return;
-    else if (e.key === "ArrowDown" || (vim && e.key === "j")) go(1);
-    else if (e.key === "ArrowUp" || (vim && e.key === "k")) go(-1);
+    else if (e.key === "ArrowDown" || e.key === "j") go(1);
+    else if (e.key === "ArrowUp" || e.key === "k") go(-1);
     else if (e.key === "Enter" && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); jump(); }
   }}>
     <div className="gj-head"><strong>{tt("Operation history")}</strong><button aria-label={tt("Close operation history")} title={tt("Close (Esc)")} onClick={onClose}>✕</button></div>

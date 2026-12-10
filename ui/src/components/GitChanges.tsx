@@ -59,7 +59,7 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
     element?.addEventListener("gall-git-command", listener);
     return () => element?.removeEventListener("gall-git-command", listener);
   }, []);
-  const gitKeys = useGitKeys(), { vim } = gitKeys;
+  const gitKeys = useGitKeys();
   const rows = [true, false].flatMap((staged) => (state?.changes ?? []).flatMap<Change & { staged: boolean }>((c) =>
     staged ? c.index !== " " && c.index !== "?" ? [{ ...c, staged }] : []
       : c.worktree !== " " || c.index === "?" ? [{ ...c, staged }] : []));
@@ -238,7 +238,7 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
   const bring = async (change: Parameters<typeof sendToWorktree>[0], target: { path: string; label: string }) => {
     if (gate.current) return;
     gate.current = true; setBusy(true); onBusy(true); setError("");
-    try { await sendToWorktree(change, target, transferKeyboard(vim)); }
+    try { await sendToWorktree(change, target, transferKeyboard()); }
     catch (e) { setError(String(e)); }
     finally { gate.current = false; setBusy(false); onBusy(false); }
   };
@@ -274,8 +274,8 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
   };
   return <div className="git-changes gc-complete" ref={root} tabIndex={-1} onKeyDown={(e) => {
     const target = e.target as HTMLElement, inDiff = !!target.closest(".gc-patch");
-    const { key, on } = gitKeys.press(inDiff ? ["diff", "files"] : ["files"], e);
-    // Committing works from every part of the panel, the message included, with and without Vim keys.
+    const key = gitKeys.press(inDiff ? ["diff", "files"] : ["files"], e);
+    // Committing works from every part of the panel, the message included, in every keyboard profile.
     if (key === "Ctrl+Enter") { e.preventDefault(); e.stopPropagation(); commitNow(); return; }
     if (target.closest("input,textarea,select")) {
       if (e.key === "Escape" && target === messageRef.current) { e.preventDefault(); e.stopPropagation(); root.current?.focus(); }
@@ -288,20 +288,20 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
       return;
     }
     e.stopPropagation();
-    if (e.key === "ArrowDown" || (vim && key === "j")) { e.preventDefault(); if (inDiff) moveLine(line + 1); else setSelected((s) => stepVisible(collapsed, s, 1)); }
-    else if (e.key === "ArrowUp" || (vim && key === "k")) { e.preventDefault(); if (inDiff) moveLine(line - 1); else setSelected((s) => stepVisible(collapsed, s, -1)); }
+    if (e.key === "ArrowDown" || key === "j") { e.preventDefault(); if (inDiff) moveLine(line + 1); else setSelected((s) => stepVisible(collapsed, s, 1)); }
+    else if (e.key === "ArrowUp" || key === "k") { e.preventDefault(); if (inDiff) moveLine(line - 1); else setSelected((s) => stepVisible(collapsed, s, -1)); }
     else if (inDiff && key === "]") { e.preventDefault(); jumpHunk(1); }
     else if (inDiff && key === "[") { e.preventDefault(); jumpHunk(-1); }
     else if (inDiff && key === "v" && patch?.selectable) { e.preventDefault(); if (rangeFrom === null) { setRangeFrom(line); setSelectedLines(new Set(changedIn(line, line))); } else setRangeFrom(null); }
     else if (inDiff && key === "x" && patch?.selectable && ["added", "deleted"].includes(patch.lines[line]?.kind)) { e.preventDefault(); toggleLines([line]); }
     else if (inDiff && key === "d" && !current?.staged) { e.preventDefault(); void discardSelection(); }
     else if (inDiff && (key === " " ? patch?.selectable : key === "Enter") && !target.closest("button")) { e.preventDefault(); void applySelection(); }
-    else if (vim && key === "l") { e.preventDefault(); diffRef.current?.focus(); }
-    else if (vim && key === "h") { e.preventDefault(); if (inDiff) root.current?.focus(); else onBack?.(); }
+    else if (key === "l") { e.preventDefault(); diffRef.current?.focus(); }
+    else if (key === "h") { e.preventDefault(); if (inDiff) root.current?.focus(); else onBack?.(); }
     else if (key === " " && !inDiff && !target.closest("button:not(.gc-file)")) { e.preventDefault(); command.current(" "); }
-    else if (on && key === "u") { e.preventDefault(); if (inDiff) { if (current?.staged) void applySelection(); } else command.current("u"); }
-    else if (on && customFiles.some((item) => item.defaults.includes(key))) { e.preventDefault(); command.current(customFiles.find((item) => item.defaults.includes(key))!.action); }
-    else if (on && ["a", "A", "d", "i", "r", "e", "c", "w", "S", "b", "F"].includes(key)) { e.preventDefault(); command.current(key); }
+    else if (key === "u") { e.preventDefault(); if (inDiff) { if (current?.staged) void applySelection(); } else command.current("u"); }
+    else if (customFiles.some((item) => item.defaults.includes(key))) { e.preventDefault(); command.current(customFiles.find((item) => item.defaults.includes(key))!.action); }
+    else if (["a", "A", "d", "i", "r", "e", "c", "w", "S", "b", "F"].includes(key)) { e.preventDefault(); command.current(key); }
   }}>
     {absorb && <GitAbsorb key={JSON.stringify([path, absorb])} path={path} request={absorb} onBusy={onBusy} onDone={() => { setAbsorb(null); void load().catch((e) => setError(String(e))); onChanged(); root.current?.focus(); }} onClose={() => { setAbsorb(null); root.current?.focus(); }} />}
     <div className="gc-tools"><button disabled={busy || !current || current.staged} onClick={() => void act("stage")}>{tt("Stage file")}<GitKeyCap scope="files" k=" " /></button><button disabled={busy || !current?.staged} onClick={() => void act("unstage")}>{tt("Unstage file")}<GitKeyCap scope="files" k="u" /></button><button disabled={busy || !unstagedCount} onClick={() => void act("stageAll")}>{tt("Stage all")}{unstagedCount > 0 && <GitKeyCap scope="files" k="a" />}</button><button disabled={busy || !stagedCount} onClick={() => void act("unstageAll")}>{tt("Unstage all")}{!unstagedCount && <GitKeyCap scope="files" k="a" />}</button><button disabled={busy || !current} onClick={(e) => fileActions(belowAnchor(e.currentTarget))}>{tt("File actions…")}<GitKeyCap scope="files" k="i" /></button><button disabled={busy} onClick={() => load().catch((e) => setError(String(e)))}>{tt("Refresh")}<GitKeyCap scope="files" k="r" /></button></div>
@@ -316,7 +316,7 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
       <span><PatchText text={entry.text || " "} spans={marks?.[entry.index]} /></span>{"\n"}
     </span>) : tt("No textual difference") : tt("Select a file to review its changes")}</pre></>}</div></div>}
     <div className="gc-commit"><div className="gc-message"><textarea ref={messageRef} aria-label={tt("Commit message")} placeholder={tt("Commit message (Enter = new line, Ctrl+Enter commits)")} value={message} onChange={(e) => writeMessage(e.target.value)} disabled={busy} /><label className="gc-amend"><input type="checkbox" checked={amending} disabled={busy || !canAmend} onChange={(e) => toggleAmend(e.target.checked)} />{tt("Amend latest commit")}{amending && state ? ` · ${state.head.slice(0, 8)}` : ""}</label></div><div><button disabled={busy || !canCommit} onClick={commitNow}>{amending ? tt("Amend commit…") : state?.merging ? tt("Commit merge") : tt("Commit staged")}</button><small>{tt("Only staged changes · unsigned · hooks disabled · Ctrl+Enter commits")}</small></div></div>
-    <div className="gc-key-help">{vim ? `${gitKeys.hints("files").map((hint) => `${hint.name === "Space" ? tt("Space") : hint.name} ${tt(hint.label)}`).join(" · ")} · ${tt("j/k files · l diff · ? keys")}` : tt("Arrow keys navigate · Tab selects controls · Space toggles selected changes · Ctrl+Enter commits")}</div>
+    <div className="gc-key-help">{`${gitKeys.hints("files").map((hint) => `${hint.name === "Space" ? tt("Space") : hint.name} ${tt(hint.label)}`).join(" · ")} · ${tt("j/k files · l diff · ? keys")}`}</div>
     {busy && (actionProgress ? <GitProgressBar progress={actionProgress} compact /> : <p role="status">{tt("Updating Git index…")}</p>)}
   </div>;
 }

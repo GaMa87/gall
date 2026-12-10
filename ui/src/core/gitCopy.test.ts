@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { commitUrl, copyChoices, splitMessage } from "./gitCopy";
+import { commitUrl, copyChoices, repositoryWebUrl, splitMessage } from "./gitCopy";
 
 it("splits a commit message into subject and body", () => {
   expect(splitMessage("Only subject\n")).toEqual({ subject: "Only subject", body: "" });
@@ -23,6 +23,18 @@ it("builds commit URLs only for known hosts", () => {
 
 it("never puts credentials into a copied URL", () => {
   expect(commitUrl("https://user:secret@github.com/owner/repo.git", "abc")).not.toContain("secret");
+});
+
+it("finds the web page of a remote repository, also on self-hosted servers", () => {
+  expect(repositoryWebUrl("git@github.com:owner/repo.git")).toBe("https://github.com/owner/repo");
+  expect(repositoryWebUrl("https://user:secret@gitlab.com/group/sub/repo.git/")).toBe("https://gitlab.com/group/sub/repo");
+  expect(repositoryWebUrl("ssh://git@git.example.com:2222/team/repo.git")).toBe("https://git.example.com/team/repo");
+  expect(repositoryWebUrl("http://git.example.com:3000/team/repo")).toBe("http://git.example.com:3000/team/repo");
+  expect(repositoryWebUrl("forgejo@code.example.org:team/repo.git")).toBe("https://code.example.org/team/repo");
+  expect(repositoryWebUrl("git@ssh.dev.azure.com:v3/org/project/repo")).toBe("https://dev.azure.com/org/project/_git/repo");
+  expect(repositoryWebUrl("/home/me/repo")).toBeNull();
+  expect(repositoryWebUrl("C:\\repos\\repo")).toBeNull();
+  expect(repositoryWebUrl("file:///tmp/repo.git")).toBeNull();
 });
 
 it("offers lazygit's attributes and skips empty ones", () => {

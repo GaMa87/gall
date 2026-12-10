@@ -195,4 +195,20 @@ describe("note editor save", () => {
     expect(mocks.updateNote).not.toHaveBeenCalled();
     expect(mocks.openOverlay).not.toHaveBeenCalled();
   });
+
+  it("keys DirCompare by its folder pair so a new launch replaces the comparison", () => {
+    const unwrapOverlay = () => {
+      hooks.cursor = 0;
+      const frag = Overlays() as ReactElement<{ children: ReactElement[] }>;
+      const win = frag.props.children[0] as ReactElement<Record<string, unknown>, (p: Record<string, unknown>) => ReactElement>;
+      return win.type(win.props);
+    };
+    mocks.overlay = { type: "dircmp", left: "/a", right: "/b", wait: false };
+    const first = unwrapOverlay();
+    mocks.overlay = { type: "dircmp", left: "/c", right: "/d", wait: false };
+    const second = unwrapOverlay();
+    expect(first.key).toBeTruthy();
+    expect(second.key).toBeTruthy();
+    expect(first.key).not.toBe(second.key);
+  });
 });

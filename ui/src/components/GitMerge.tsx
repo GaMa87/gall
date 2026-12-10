@@ -35,7 +35,7 @@ function placeholder(name: "base" | "left" | "right", side: CardSide): string | 
   return name === "base" ? tt("(not in the base)") : side.kind === "deleted" ? tt("(deleted on this side)") : tt("(empty)");
 }
 
-export function GitMergeEditor({ conflict, vim, busy, onConfirm, onOpenExternal, onDirty, onFailure, gitOperation }: { gitOperation?: string | null; conflict: Side; vim: boolean; busy: boolean; onConfirm: (content: string) => Promise<void>; onOpenExternal: () => void; onDirty?: (dirty: boolean) => void; onFailure?: (message: string) => void }) {
+export function GitMergeEditor({ conflict, busy, onConfirm, onOpenExternal, onDirty, onFailure, gitOperation }: { gitOperation?: string | null; conflict: Side; busy: boolean; onConfirm: (content: string) => Promise<void>; onOpenExternal: () => void; onDirty?: (dirty: boolean) => void; onFailure?: (message: string) => void }) {
   const sources = useMemo(() => ({ base: splitLines(conflict.base), left: splitLines(conflict.ours), right: splitLines(conflict.theirs) }), [conflict.base, conflict.ours, conflict.theirs]);
   const baseSyntax = useMergeHighlight(conflict.file, sources.base);
   const leftSyntax = useMergeHighlight(conflict.file, sources.left);
@@ -223,7 +223,7 @@ export function GitMergeEditor({ conflict, vim, busy, onConfirm, onOpenExternal,
         <button className="gm-gap" disabled={busy || full} onClick={() => setOpened((current) => { const next = new Set(current); next.delete(index); return next; })}>{tt("Hide these {count} lines", { count })}</button>
         {Math.max(g.lines.base.length, g.lines.left.length, g.lines.right.length) > WINDOW_FROM
           // A long stretch is windowed: only the rows in view exist, aligned in the three columns.
-          ? <MergeWindow columns={[g.lines.base, g.lines.left, g.lines.right]} labels={[titles.base, titles.left, titles.right]} classes={["gm-base", "gm-left", "gm-right"]} syntax={[baseSyntax, leftSyntax, rightSyntax]} offsets={offsets} vim={vim} />
+          ? <MergeWindow columns={[g.lines.base, g.lines.left, g.lines.right]} labels={[titles.base, titles.left, titles.right]} classes={["gm-base", "gm-left", "gm-right"]} syntax={[baseSyntax, leftSyntax, rightSyntax]} offsets={offsets} />
           : <div className="gm-row">
             {(["base", "left", "right"] as const).map((name, columnIndex) => <pre key={name} className={`gm-col gm-${name}`}>{syntax[name] ? g.lines[name].map((line, i) => <Fragment key={i}>{colouredLine(line, syntax[name], offsets[columnIndex] + i)}</Fragment>) : g.lines[name].join("")}</pre>)}
           </div>}
@@ -236,7 +236,7 @@ export function GitMergeEditor({ conflict, vim, busy, onConfirm, onOpenExternal,
   const resultLines = useMemo(() => splitLines(resultText), [resultText]);
   const resultSyntax = useMergeHighlight(conflict.file, resultLines);
   const resultRows = useMemo(() => ((resultText.match(/\n/g)?.length ?? 0) > WINDOW_FROM * 2 ? textRows(resultText) : null), [resultText]);
-  const resultView = () => (resultRows ? <MergeWindow columns={[resultRows]} labels={[tt("Result")]} classes={["gm-result-cell"]} syntax={[resultSyntax]} vim={vim} /> : <pre>{resultSyntax ? resultLines.map((line, i) => <Fragment key={i}>{colouredLine(line, resultSyntax, i)}</Fragment>) : resultText}</pre>);
+  const resultView = () => (resultRows ? <MergeWindow columns={[resultRows]} labels={[tt("Result")]} classes={["gm-result-cell"]} syntax={[resultSyntax]} /> : <pre>{resultSyntax ? resultLines.map((line, i) => <Fragment key={i}>{colouredLine(line, resultSyntax, i)}</Fragment>) : resultText}</pre>);
   const status = manual !== null ? (editing ? tt("Editing result by hand") : tt("Result edited by hand"))
     : !outcome && !problem ? tt("Computing the merge…")
     : cards.length ? tt("{resolved} of {total} conflicts resolved · {remaining} left", { resolved: cards.length - remaining, total: cards.length, remaining })
@@ -246,21 +246,21 @@ export function GitMergeEditor({ conflict, vim, busy, onConfirm, onOpenExternal,
     : problem;
   useEffect(() => { if (cannot) onFailure?.(cannot); }, [cannot, onFailure]);
   return <div className="gm" ref={root} tabIndex={-1} aria-label={tt("Merge editor")} onKeyDown={(event) => {
-    const target = event.target as HTMLElement, { key, on } = gitKeys.press(["merge"], event);
+    const target = event.target as HTMLElement, key = gitKeys.press(["merge"], event);
     if (key === "Ctrl+Enter") { event.preventDefault(); event.stopPropagation(); void confirm(); return; }
     if (target.closest("textarea,input")) {
       // Out of the text first; the editor itself is left with the next Esc.
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setEditing(false); root.current?.focus(); }
       return;
     }
-    if ((event.ctrlKey || event.metaKey || event.altKey) && (!on || key === gitKeyOf(event))) return;
-    if (event.key === "ArrowDown" || (vim && key === "j")) { event.preventDefault(); event.stopPropagation(); step(1); }
-    else if (event.key === "ArrowUp" || (vim && key === "k")) { event.preventDefault(); event.stopPropagation(); step(-1); }
-    else if (on && active >= 0 && choices.some((c) => c.key === key)) { event.preventDefault(); event.stopPropagation(); void choose(active, choices.find((c) => c.key === key)!.id); }
-    else if (on && key === "]") { event.preventDefault(); event.stopPropagation(); step(1); }
-    else if (on && key === "[") { event.preventDefault(); event.stopPropagation(); step(-1); }
-    else if (on && key === "e") { event.preventDefault(); event.stopPropagation(); toggleEdit(); }
-    else if (on && key === "p" && active >= 0 && !editing && !(proposal && !proposal.outcome)) { event.preventDefault(); event.stopPropagation(); void propose(active); }
+    if ((event.ctrlKey || event.metaKey || event.altKey) && key === gitKeyOf(event)) return;
+    if (event.key === "ArrowDown" || key === "j") { event.preventDefault(); event.stopPropagation(); step(1); }
+    else if (event.key === "ArrowUp" || key === "k") { event.preventDefault(); event.stopPropagation(); step(-1); }
+    else if (active >= 0 && choices.some((c) => c.key === key)) { event.preventDefault(); event.stopPropagation(); void choose(active, choices.find((c) => c.key === key)!.id); }
+    else if (key === "]") { event.preventDefault(); event.stopPropagation(); step(1); }
+    else if (key === "[") { event.preventDefault(); event.stopPropagation(); step(-1); }
+    else if (key === "e") { event.preventDefault(); event.stopPropagation(); toggleEdit(); }
+    else if (key === "p" && active >= 0 && !editing && !(proposal && !proposal.outcome)) { event.preventDefault(); event.stopPropagation(); void propose(active); }
     else if (event.key === "Escape" && proposal) { event.preventDefault(); event.stopPropagation(); rejectProposal(); }
   }}>
     <div className="gm-bar">

@@ -8,6 +8,8 @@ export function sepOf(p: string): string {
 
 /** Splits a native path into its ancestor chain (root first), like nav::path::ancestors. */
 export function ancestors(p: string): string[] {
+  // A result set is not below any folder.
+  if (p.startsWith("gall-set://")) return [p];
   const sep = sepOf(p);
   if (sep === "/") {
     const parts = p.split("/").filter(Boolean);

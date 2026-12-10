@@ -355,25 +355,30 @@ async fn download_and_stage_inner(app: &AppHandle) -> Result<StagedDto, String> 
     })
 }
 
+fn restart_args(raw_args: &[OsString], pid: u32) -> Vec<OsString> {
+    let user_args = bootstrap::strip_internal_args(raw_args);
+    let mut args = Vec::with_capacity(user_args.len() + 2);
+    // Internal wait flag must come before user args so a `--` separator never swallows it.
+    args.push(OsString::from(WAIT_PID_FLAG));
+    args.push(OsString::from(pid.to_string()));
+    args.extend(user_args);
+    args
+}
+
 fn spawn_updated_process(
     launch_exe: &std::path::Path,
     cap: &UpdateCapability,
     raw_args: &[OsString],
 ) -> Result<(), String> {
-    let user_args = bootstrap::strip_internal_args(raw_args);
     let mut cmd = Command::new(launch_exe);
-    cmd.args(&user_args)
-        .arg(WAIT_PID_FLAG)
-        .arg(std::process::id().to_string());
+    cmd.args(restart_args(raw_args, std::process::id()));
 
     if cap.strategy == InstallStrategy::Overlay {
         cmd.env(BASE_EXE_ENV, &cap.base_exe_path)
             .env(BASE_VERSION_ENV, &cap.base_version);
     }
     if cap.archive_kind == ArchiveKind::LinuxAppImage {
-        for key in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
-            cmd.env_remove(key);
-        }
+        gall_core::updater::install::strip_appimage_env(&mut cmd, true);
     }
     #[cfg(debug_assertions)]
     cmd.env_remove("GALL_UPDATER_TEST_VERSION");
@@ -458,6 +463,10 @@ async fn apply_staged_inner(app: &AppHandle) -> Result<(), String> {
                         let mut bad_os = target.as_os_str().to_os_string();
                         bad_os.push(".gall-failed");
                         let bad_path = std::path::PathBuf::from(bad_os);
+                        // A leftover of an earlier failed rollback would make the rename of a
+                        // folder (a macOS bundle) fail and leave the broken update in place.
+                        let _ = std::fs::remove_file(&bad_path)
+                            .or_else(|_| std::fs::remove_dir_all(&bad_path));
                         let _ = std::fs::rename(target, &bad_path);
                         if std::fs::rename(&old_path, target).is_ok() {
                             let _ = std::fs::remove_file(&bad_path)
@@ -472,6 +481,10 @@ async fn apply_staged_inner(app: &AppHandle) -> Result<(), String> {
             return Err(err);
         }
 
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        if let Some(phone) = app_handle.try_state::<crate::drop_portal::phone::PhoneSessions>() {
+            phone.shutdown();
+        }
         std::process::exit(0);
     })
     .await
@@ -528,17 +541,12 @@ pub async fn revert_overlay_update(app: AppHandle) -> Result<(), String> {
         }
 
         let raw_args: Vec<OsString> = std::env::args_os().collect();
-        let user_args = bootstrap::strip_internal_args(&raw_args);
         let mut cmd = Command::new(&cap.base_exe_path);
-        cmd.args(&user_args)
-            .arg(WAIT_PID_FLAG)
-            .arg(std::process::id().to_string())
+        cmd.args(restart_args(&raw_args, std::process::id()))
             .env_remove(BASE_EXE_ENV)
             .env_remove(BASE_VERSION_ENV);
         if cap.archive_kind == ArchiveKind::LinuxAppImage {
-            for key in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
-                cmd.env_remove(key);
-            }
+            gall_core::updater::install::strip_appimage_env(&mut cmd, true);
         }
         if let Err(err) = cmd.spawn() {
             if let Some(prev) = prior_active {
@@ -551,8 +559,39 @@ pub async fn revert_overlay_update(app: AppHandle) -> Result<(), String> {
                 cap.base_exe_path.display()
             ));
         }
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        if let Some(phone) = app_handle.try_state::<crate::drop_portal::phone::PhoneSessions>() {
+            phone.shutdown();
+        }
         std::process::exit(0);
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_args_places_wait_pid_before_double_dash() {
+        let raw: Vec<OsString> = ["gall", "--", "-folder", "--wait"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        let mut argv = vec![OsString::from("gall")];
+        argv.extend(restart_args(&raw, 4242));
+        assert_eq!(
+            &argv[1..3],
+            &[OsString::from(WAIT_PID_FLAG), OsString::from("4242")]
+        );
+        assert_eq!(
+            bootstrap::strip_internal_args(&argv),
+            vec![
+                OsString::from("--"),
+                OsString::from("-folder"),
+                OsString::from("--wait")
+            ]
+        );
+    }
 }

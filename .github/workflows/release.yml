@@ -87,7 +87,7 @@ jobs:
             ca-certificates curl git build-essential pkg-config libssl-dev file xz-utils \
             python3 binutils squashfs-tools patch protobuf-compiler libdbus-1-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-            libayatana-appindicator3-dev librsvg2-dev patchelf rpm
+            libayatana-appindicator3-dev librsvg2-dev patchelf rpm cpio
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
           fi
@@ -173,6 +173,25 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         run: npm run tauri build -- --config "${{ steps.updater.outputs.config }}"
+      - name: Normalize Linux package desktop entry
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          shopt -s nullglob
+          VERSION=$(python3 scripts/release_assets.py version)
+          debs=(target/release/bundle/deb/*.deb)
+          rpms=(target/release/bundle/rpm/*.rpm)
+          if [[ ${#debs[@]} -ne 1 || ${#rpms[@]} -ne 1 ]]; then
+            echo "Expected 1 .deb and 1 .rpm, found ${#debs[@]} .deb and ${#rpms[@]} .rpm" >&2
+            exit 1
+          fi
+          python3 scripts/normalize_linux_packages.py "${debs[0]}" "${rpms[0]}"
+          for pkg in "${debs[0]}" "${rpms[0]}"; do
+            rm -f "${pkg}.sig"
+            npm run --silent tauri -- signer sign --app-version "$VERSION" "$pkg"
+          done
       - name: Verify bundled AppImage WebKitGTK identity
         shell: bash
         run: |

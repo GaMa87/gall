@@ -142,7 +142,7 @@
   "workspace.dropPortalTitle": "In {name} ablegen",
   "pair.pairWithOther": "Mit anderem Bereich koppeln",
   "pair.pairActive": "Aktive linke und rechte Tabs koppeln",
-  "pair.pairActiveHint": "Verbindet beide Tabs zu einer Live-Brücke (Verknüpft ⇄, Tandem 🔗 oder Flow →). Klicken zum Koppeln, Rechtsklick für Modus oder Tab hier ablegen.",
+  "pair.pairActiveHint": "Verbindet beide Tabs zu einer Live-Brücke (Verknüpft 🔗, Tandem ⇉ oder Flow →). Klicken zum Koppeln, Rechtsklick für Modus oder Tab hier ablegen.",
   "pair.bridgeMode": "Brückenmodus",
   "pair.bridgeHint": "Klicken zum Wechseln · Mittelklick zum Entkoppeln · Rechtsklick für Optionen",
   "pair.descLinked": "aktiviert beide gekoppelten Tabs gemeinsam in beiden Bereichen",

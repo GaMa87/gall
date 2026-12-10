@@ -172,6 +172,7 @@ export function DocumentCompare({
     const onKey = (e: KeyboardEvent) => {
       if (getState().overlay?.type === "dialog") return;
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+C, Ctrl+N… keep their meaning
       if (e.key === "n" || e.key === "]") stepRef.current(1);
       else if (e.key === "N" || e.key === "[") stepRef.current(-1);
       else if (e.key === "c") setOnlyChanges((v) => !v);
