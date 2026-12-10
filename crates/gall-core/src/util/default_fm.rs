@@ -1942,6 +1942,9 @@ mod tests {
         assert!(after_restore.current_handler.is_none());
     }
 
+    // `Gall.desktop` and `gall.desktop` are two files only on a case-sensitive file system
+    // (Linux); macOS and Windows treat them as one.
+    #[cfg(target_os = "linux")]
     #[test]
     fn linux_reuses_packaged_legacy_gall_desktop_without_creating_duplicate() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1991,6 +1994,9 @@ mod tests {
         assert_eq!(after_restore.current_handler.as_deref(), Some("Files"));
     }
 
+    // `Gall.desktop` and `gall.desktop` are two files only on a case-sensitive file system
+    // (Linux); macOS and Windows treat them as one.
+    #[cfg(target_os = "linux")]
     #[test]
     fn linux_prefers_canonical_lowercase_gall_desktop_and_ignores_dangling_legacy_id() {
         let tmp = tempfile::tempdir().unwrap();
