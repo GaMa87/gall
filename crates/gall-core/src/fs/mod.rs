@@ -49,6 +49,7 @@ pub mod ignorefile;
 pub mod ignorerules;
 pub mod index;
 pub mod iso;
+mod kdeconnect;
 pub mod listing;
 #[cfg(target_os = "macos")]
 pub mod mactrash;

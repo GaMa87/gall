@@ -1,20 +1,23 @@
 # Builds the portable Windows release: a zip with gall.exe. Settings stay in the user
 # profile so a new version finds them; an empty `portable` file next to the exe switches to .\UserData.
-#   ./scripts/portable.ps1                 build, then pack
-#   ./scripts/portable.ps1 -NoBuild        pack an existing target\release\gall.exe
+#   ./scripts/portable.ps1                 build, pack, and install
+#   ./scripts/portable.ps1 -NoBuild        pack and install an existing target\release\gall.exe
 #   ./scripts/portable.ps1 -NoQuickShare   build without the bundled Android Quick Share service
-#   ./scripts/portable.ps1 -Install        also copy it to %LOCALAPPDATA%\Programs\Gall (or
-#                                          -InstallDir) and point the Start menu and taskbar there
+#   ./scripts/portable.ps1 -NoInstall      build and pack without updating the installed copy
+#   ./scripts/portable.ps1 -InstallDir <dir>  install to a different directory
 # Output: dist\Gall-<version>-windows-x64-portable.zip
 # gall.exe embeds the Quick Share service (scripts/build-quickshare.ps1, needs protoc). It is
 # built into target\quickshare-windows and rebuilt when its sources are newer; set
 # GALL_QUICKSHARE_BIN to use another build.
-# -Install closes Gall instances running from the install folder, keeps a `portable` marker and
+# Installation closes Gall instances running from the install folder, keeps a `portable` marker and
 # UserData there, writes a Start menu "Gall" shortcut with the app's AppUserModelID, and retargets
 # taskbar pins of Gall to the installed exe. Windows has no API to add a new taskbar pin, so the
 # first time pin the running Gall once (right-click > Pin to taskbar); the pin then follows updates.
-param([switch]$NoBuild, [switch]$NoQuickShare, [switch]$Install, [string]$InstallDir)
+param([switch]$NoBuild, [switch]$NoQuickShare, [switch]$Install, [switch]$NoInstall, [string]$InstallDir)
 $ErrorActionPreference = "Stop"
+if ($NoInstall -and ($Install -or $InstallDir)) {
+  throw "-NoInstall cannot be combined with -Install or -InstallDir"
+}
 $repo = Split-Path $PSScriptRoot -Parent
 Push-Location $repo
 try {
@@ -74,7 +77,7 @@ https://github.com/GaMa87/gall
   $mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
   "Built $zip ($mb MB)"
 
-  if ($Install) {
+  if (-not $NoInstall) {
     if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Gall" }
     New-Item -ItemType Directory -Force $InstallDir | Out-Null
     $InstallDir = (Resolve-Path $InstallDir).Path

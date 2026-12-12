@@ -3,6 +3,11 @@ export type GitStash = { id: string; selector: string; message: string };
 export type GitSubmodule = { name: string; path: string; url: string; id: string; state: string };
 export type GitRemote = { name: string; fetchUrl: string; pushUrl: string };
 export type Repository = { root: string; head: string; branch: string | null; refs: GitReference[]; stashes: GitStash[]; remotes: GitRemote[]; operation: string | null; operationCommit: { id: string; subject: string; step: [number, number] | null } | null; editStop: boolean; bisectActive: boolean; conflicts: string[]; token: string };
+/** The remote a fetch without a choice uses: the one of the upstream of the current branch, else the first. */
+export function defaultRemote(repository: Pick<Repository, "branch" | "refs" | "remotes">): GitRemote | undefined {
+  const upstream = repository.refs.find((ref) => ref.kind === "branch" && ref.name === repository.branch)?.upstream;
+  return repository.remotes.find((remote) => upstream?.startsWith(remote.name + "/")) ?? repository.remotes[0];
+}
 export type GitRequest = { action: string; [key: string]: string | number | boolean | string[] };
 import type { GitContext } from "./gitCommands";
 export { contextHints, gitCommandForKey, gitCommands, type GitCommand, type GitContext } from "./gitCommands";

@@ -18,7 +18,8 @@ npm run dev
 ```
 
 To run the latest checkout as your everyday Gall on Linux or Omarchy, `./scripts/build-omarchy.sh` builds
-the release binary with the bundled UI and installs it to `~/.local/bin/gall` (`--no-install` only builds,
+the release binary with the bundled UI and installs it to `~/.local/bin/gall`, pointing the launcher entry `~/.local/share/applications/gall.desktop`
+at it so an AppImage's entry no longer opens an older copy (`--no-install` only builds,
 `--dest <file>` installs elsewhere). It first builds the bundled Android Quick Share service with
 `scripts/build-quickshare.sh`, which needs `protoc`, `pkg-config` and the D-Bus headers
 (`sudo apt install protobuf-compiler pkg-config libdbus-1-dev`); pass `--no-quickshare` to skip it.
@@ -28,9 +29,13 @@ On a Mac, `./scripts/build-macos.sh --install` builds Gall.app from the checkout
 service with `scripts/build-quickshare.sh`, which needs `protoc` (`brew install protobuf`); pass
 `--no-quickshare` to skip it. On Windows, `./scripts/portable.ps1` builds the portable zip the same
 way: it builds the service with `scripts/build-quickshare.ps1` (needs `protoc`, `scoop install protobuf`)
-and embeds it; pass `-NoQuickShare` to skip it. `-Install` also copies it to
+and embeds it; pass `-NoQuickShare` to skip it. After a successful build, it also copies the build to
 `%LOCALAPPDATA%\Programs\Gall` (or `-InstallDir`), points a Start menu shortcut there, and retargets a
-Gall taskbar pin to it; pin the running Gall once yourself the first time. For a plain `npx tauri build`, set
+Gall taskbar pin to it; pin the running Gall once yourself the first time. The script closes Gall
+instances running from the installation directory before replacing the executable. Use `-NoInstall`
+to build the portable zip without updating the installed copy. `-NoBuild` packages and installs the
+existing release binary; combine it with `-NoInstall` to package only. The online `install.ps1`
+instead installs the latest published release, not the latest local build. For a plain `npx tauri build`, set
 `GALL_QUICKSHARE_BIN` to the service executable (`gall-quickshare.exe` on Windows, `gall-quickshare`
 on macOS and Linux) first to embed it.
 

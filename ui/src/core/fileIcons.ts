@@ -1,6 +1,7 @@
 // File/folder icons from the Catppuccin icon theme (MIT, https://github.com/catppuccin/zed-icons),
 // vendored under public/icons/catppuccin/{mocha,latte}. Lookup mirrors Zed's icon themes:
 // exact file name, then dotted suffixes from longest to shortest; folders by name.
+import type { EmblemBox } from "./folderGlyph";
 import map from "./catppuccin-icons.json";
 
 const M = map as unknown as {
@@ -71,13 +72,45 @@ export function stripFolderOutline(svg: string): string {
   return root.innerHTML.trim();
 }
 
-const emblems = new Map<string, Promise<string>>();
+/** A folder glyph: its markup and its bounding box in the 16-unit space (strokes not included). */
+export interface FolderEmblem {
+  markup: string;
+  box: EmblemBox;
+}
 
-/** [`stripFolderOutline`] of the icon at `url`, fetched once. */
-export function folderEmblem(url: string): Promise<string> {
+/** Most Catppuccin folder glyphs fill the icon's bottom-right quarter; used where SVG cannot be measured. */
+const QUARTER: EmblemBox = { x: 7.5, y: 7.5, width: 8, height: 8 };
+
+/** The glyph's bounding box, measured in a hidden SVG. */
+function measureEmblem(markup: string): EmblemBox {
+  try {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("style", "position:absolute;width:16px;height:16px;visibility:hidden;pointer-events:none");
+    const g = document.createElementNS(ns, "g");
+    g.innerHTML = markup;
+    svg.appendChild(g);
+    document.body.appendChild(svg);
+    const b = typeof g.getBBox === "function" ? g.getBBox() : null;
+    svg.remove();
+    return b && b.width > 0 && b.height > 0 ? { x: b.x, y: b.y, width: b.width, height: b.height } : QUARTER;
+  } catch {
+    return QUARTER;
+  }
+}
+
+const emblems = new Map<string, Promise<FolderEmblem | null>>();
+
+/** [`stripFolderOutline`] of the icon at `url` and its bounding box, fetched once; null without a glyph. */
+export function folderEmblem(url: string): Promise<FolderEmblem | null> {
   let p = emblems.get(url);
   if (!p) {
-    p = fetch(url).then((r) => (r.ok ? r.text() : "")).then((t) => (t ? stripFolderOutline(t) : "")).catch(() => "");
+    p = fetch(url)
+      .then((r) => (r.ok ? r.text() : ""))
+      .then((t) => (t ? stripFolderOutline(t) : ""))
+      .then((markup) => (markup ? { markup, box: measureEmblem(markup) } : null))
+      .catch(() => null);
     emblems.set(url, p);
   }
   return p;

@@ -212,6 +212,47 @@
 .gg-worktree-actions { position: absolute; top: 6px; right: 8px; display: none; gap: 4px; }
 .gg-worktree-item:hover .gg-worktree-actions, .gg-worktree-item:focus-within .gg-worktree-actions { display: flex; }
 .gg-worktree-actions button { padding: 2px 8px; font-size: 10px; }
+/* Submodules tab: rows like the Worktrees tab. The name has the first line to itself; below it the changes
+   sit in one corner and the branch, tag or commit in the other. */
+.gg-repo-item { position: relative; }
+.gg-repo-item > .gg-side-row.gg-repo-row { gap: 5px; padding-block: 9px; padding-inline-end: 12px; }
+.gg-side-row .gg-repo-name { display: flex; align-items: center; gap: 7px; min-width: 0; padding-inline-end: 52px; }
+.gg-repo-row .gg-repo-dir { font-weight: 400; color: var(--readable-fg-dim, var(--fg-dim)); }
+.gg-side-row.selected .gg-repo-dir { color: var(--readable-sel-dim, var(--readable-fg-dim, var(--fg-dim))); }
+.gg-repo-caret { flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; margin-inline-start: -2px; border-radius: var(--radius-xs); color: var(--readable-fg-dim, var(--fg-dim)); cursor: pointer; }
+.gg-repo-caret:hover { background: var(--accent-soft); }
+.gg-repo-caret svg { transition: transform var(--anim); }
+.gg-repo-caret.open svg { transform: rotate(90deg); }
+.gg-side-row small.gg-repo-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-inline-start: 20px; font-size: 11px; overflow: visible; }
+.gg-repo-meta .wt-badges { gap: 8px; }
+.gg-repo-meta .wt-badges .ok { opacity: .8; }
+.gg-side-row .gg-repo-at { display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-inline-start: auto; font-size: 11px; color: var(--readable-fg-dim, var(--fg-dim)); }
+.gg-repo-at > span { min-width: 0; }
+.gg-repo-at svg { flex: none; }
+.gg-side-row .gg-repo-at.gg-ref-branch svg { color: var(--readable-accent-text, var(--accent-text)); }
+.gg-side-row .gg-repo-at.gg-ref-tag svg { color: var(--readable-graph-e5a255, #e5a255); }
+.gg-side-row.selected .gg-repo-at { color: var(--readable-sel-dim, var(--readable-fg-dim, var(--fg-dim))); }
+.gg-side-row .gg-repo-at.gg-repo-moved { color: var(--readable-warn, var(--warn, #d9a441)); }
+.gg-repo-missing { font-style: italic; }
+.gg-side-list h3.gg-repo-folder { display: flex; align-items: center; gap: 6px; margin: 10px 0 2px; padding-inline-end: 12px; text-transform: none; letter-spacing: .02em; font-size: 10.5px; font-weight: 500; }
+.gg-repo-actions { position: absolute; top: 7px; right: 12px; display: none; gap: 2px; padding: 1px; border-radius: var(--radius-sm); background: var(--bg-2); }
+.gg-repo-item:hover .gg-repo-actions, .gg-repo-actions:focus-within, .gg-repo-actions.running { display: flex; }
+.gg-repo-actions button { display: grid; place-items: center; width: 22px; height: 20px; padding: 0; border: 0; font-size: 15px; line-height: 1; background: transparent; box-shadow: none; color: var(--readable-fg-dim, var(--fg-dim)); }
+.gg-repo-actions button:hover:not(:disabled), .gg-repo-actions button:focus-visible { background: var(--accent-soft); color: var(--readable-fg, var(--fg)); }
+.gg-repo-actions .spinner { margin: 0; }
+/* Remotes: a strip across the bottom of the sidebar, below whichever tab is open. */
+/* In a low window the strip gives way first, down to its head, so the list of the tab keeps 120 px. */
+.gg-remotes { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; max-height: 38%; overflow: hidden; border-top: 1px solid var(--border-soft); background: var(--well-bg); }
+.gg-remotes-head { flex: none; }
+.gg-sidebar:has(.gg-remotes) > .gg-side-list { min-height: 120px; }
+.gg-remotes-head.gg-side-tools { padding: 4px 8px 4px 4px; }
+.gg-remotes-head .gg-remotes-toggle { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; padding: 4px 6px; font-size: 12px; text-align: left; border: 0; border-radius: var(--radius); background: transparent; box-shadow: none; }
+.gg-remotes-head .gg-remotes-toggle:hover { background: var(--accent-soft); }
+.gg-remotes-toggle svg { flex: none; color: var(--readable-fg-dim, var(--fg-dim)); transition: transform var(--anim); }
+.gg-remotes.open .gg-remotes-toggle svg { transform: rotate(90deg); }
+.gg-remotes-count { padding: 0 6px; border-radius: var(--radius-pill); font-size: 10px; font-weight: 600; background: var(--accent-soft); color: var(--readable-accent-text, var(--accent-text)); }
+.gg-remotes-toggle small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--readable-fg-dim, var(--fg-dim)); }
+.gg-remotes-list { min-height: 0; overflow: auto; padding-bottom: 6px; }
 .gg-worktree-error { color: var(--readable-danger, var(--danger, #e16e6e)); white-space: pre-wrap; }
 
 
@@ -238,6 +279,9 @@
 .gg-side-tabs { display: flex; flex-wrap: wrap; }
 .gg-side-tabs button { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .gg-side-tabs .gg-conflicts-tab { flex-basis: 100%; }
+/* Branches, Tags and Stashes share the first line; Worktrees and Submodules, the places on disk, the second. */
+.gg-side-tabs button:not(.gg-tab-place, .gg-conflicts-tab) { flex-basis: 30%; }
+.gg-side-tabs .gg-tab-place { flex-basis: 40%; }
 /* A row's name and its pills wrap instead of being clipped; the right edge stays free for the ⋯ button. */
 .gg-side-row > span:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; white-space: normal; overflow-wrap: anywhere; padding-inline-end: 28px; }
 .gg-side-row > span:first-child :is(.gg-current-pill, .gg-track, .gg-gone, .gg-local-only, .gg-synced, .gg-ref-status) { min-width: 0; max-width: 100%; box-sizing: border-box; overflow: visible; white-space: normal; text-align: center; margin: 0; }

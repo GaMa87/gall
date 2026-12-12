@@ -473,7 +473,7 @@ jobs:
       - name: Portable zip (Windows)
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh
-        run: ./scripts/portable.ps1 -NoBuild
+        run: ./scripts/portable.ps1 -NoBuild -NoInstall
       - name: Build signed Windows self-update archive
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh

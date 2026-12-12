@@ -1,12 +1,31 @@
 /* Gall theme: every colour is a CSS variable so themes are plain CSS files. */
 /* Design tokens. Surfaces layer from --bg (window) to --bg-2 (panels) and
    --bg-3 (raised controls); floating UI (menus, dialogs, Quick Open) is solid --bg-2. */
+/* JetBrains Mono 2.304 (OFL-1.1, ui/public/fonts/jetbrains-mono): variable weight 100–800,
+   so every weight the UI asks for (400…700, 550, 650) is drawn, not synthesised. */
+@font-face {
+  font-family: "Gall JetBrains Mono";
+  src: url("/fonts/jetbrains-mono/JetBrainsMono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Gall JetBrains Mono";
+  src: url("/fonts/jetbrains-mono/JetBrainsMono-Italic.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: italic;
+  font-display: block;
+}
 :root {
   --accent: #3d8bfd;
   --font-size: 13px;
   --row-pad: 3px;
-  --font: "JetBrainsMono Nerd Font Propo", "JetBrainsMono Nerd Font", "JetBrainsMono NF", "JetBrains Mono", ui-monospace, monospace;
-  --mono: "JetBrainsMono Nerd Font Mono", "JetBrainsMono NFM", "JetBrains Mono", ui-monospace, monospace;
+  /* An installed JetBrains Mono (Omarchy ships the Nerd Font) wins; the bundled copy covers
+     Windows and macOS, where the stack used to fall through to Consolas or Menlo. */
+  --font-jetbrains: "JetBrainsMono Nerd Font Propo", "JetBrainsMono Nerd Font", "JetBrainsMono NF", "JetBrains Mono", "Gall JetBrains Mono", ui-monospace, monospace;
+  --font: var(--font-jetbrains);
+  --mono: "JetBrainsMono Nerd Font Mono", "JetBrainsMono NFM", "JetBrains Mono", "Gall JetBrains Mono", ui-monospace, monospace;
   /* Corner rounding: -sm for small marks inside a row, plain for controls and rows,
      -lg for cards, panes and menus, -xl for dialogs and windows, -pill for badges. */
   --radius-xs: 3px;
@@ -63,7 +82,7 @@
   --mark-fg: #1a1400;
   /* Folders: a pastel of the accent (Settings › Appearance), calm next to the text and
      still clear on accent-tinted selected rows. Themes may set their own. */
-  --folder: color-mix(in oklch, var(--accent) 38%, #8a93a8);
+  --folder: color-mix(in oklch, var(--accent) 55%, #9aa6c0);
   --danger: #f2706f;
   --ok: #5fd08f;
   --warn: #eab54e;
@@ -1601,10 +1620,13 @@ kbd.vim { color: var(--readable-accent-text, var(--accent-text)); border-color: 
 /* colour chip in menus (folder colour picker) */
 .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; box-shadow: inset 0 0 0 var(--hair, 1px) rgba(0, 0, 0, 0.25); }
 .swatch.on { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 3px var(--fg); }
-.ficon-folder { display: block; flex-shrink: 0; overflow: visible; }
-/* The emblem of a special folder sits in a thin ring of the pane colour, so its
-   strokes stay readable on the filled folder. */
-.ficon-folder .fe-halo, .ficon-folder .fe-halo * { stroke: var(--bg-2); stroke-width: var(--fe-halo, 2.6px); fill: none; }
+/* Filled folder (FolderGlyph): --fc is the folder colour, the back is darker, the front lightens
+   towards the top, and a special folder's glyph is pressed into the front in a deep shade of it. */
+.ficon-folder { display: block; flex-shrink: 0; overflow: visible; --folder-front-top: color-mix(in oklch, var(--fc) 86%, #fff); }
+.ficon-folder .fb { fill: color-mix(in oklch, var(--fc) 70%, #000); }
+.ficon-folder .fl { stroke: #fff; stroke-opacity: 0.3; stroke-width: 1px; }
+.ficon-folder [data-emblem] [stroke]:not([stroke="none"]) { stroke: color-mix(in oklch, var(--fc) 36%, #0d1018); stroke-width: var(--fe-stroke, 1px); }
+.ficon-folder [data-emblem] [fill]:not([fill="none"]) { fill: color-mix(in oklch, var(--fc) 36%, #0d1018); }
 /* Age badges: one fixed width (the whole column) so 1', 22h54' and 3M line up as equal boxes. */
 .row .age { display: block; width: 100%; min-width: 0; box-sizing: border-box; padding-inline-start: 0; padding-inline-end: 0; text-align: center; }
 

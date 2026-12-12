@@ -664,6 +664,7 @@ export async function runSelfTest() {
     return;
   }
   if (mode === "themed-select") return (await import("./selftestThemedSelect")).runThemedSelectSelfTest(gitSelftest);
+  if (mode === "git-submodules") return (await import("./selftestGitSubmodules")).runGitSubmodulesSelfTest(gitSelftest);
   if (mode === "git-rebase-submodules") return (await import("./selftestGitWorkspace")).runGitRebaseSubmodulesSelfTest(gitSelftest);
   if (mode === "git-compare") return runGitCompareSelfTest();
   if (mode === "structural-diff") return runStructuralDiffSelfTest();

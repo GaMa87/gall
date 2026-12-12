@@ -5,7 +5,7 @@ portable profile with disposable repositories. Unattended-safe: it refuses to st
 machine awake while it runs, writes summary.json next to the PNGs, and exits non-zero on any failure.
 
   npm --prefix ui run build; cargo build -p gall --features tauri/custom-protocol
-  scripts\selftest-git.ps1 [-Binary target\debug\gall.exe] [-Scenario git-workspace,git-compare,diff-permission]
+  scripts\selftest-git.ps1 [-Binary target\debug\gall.exe] [-Scenario git-workspace,git-compare,git-submodules,diff-permission]
                            [-Scales 1,1.25,1.5,2] [-OutputFolder <folder>] [-Wsl [-WslStrict]] [-KeepFixtures]
 
 -Wsl adds a separate git-workspace run with the repository inside WSL (\\wsl.localhost\<distro>\...), which exercises
@@ -151,6 +151,29 @@ function New-GitWorkspaceFixture([string]$root) {
     Write-LfFile (Join-Path $td "new.txt") "untracked`n"
 }
 
+# Keep in step with the git-submodules fixture in selftest.sh.
+function New-GitSubmodulesFixture([string]$root) {
+    $td = Join-Path $root "td"; $leaf = Join-Path $root "leaf"; $middle = Join-Path $root "middle"
+    New-Repo $leaf
+    Write-LfFile (Join-Path $leaf "leaf.txt") "leaf`n"; Add-Commit $leaf "leaf one"
+    Invoke-Git $leaf tag 3.16.0.5 | Out-Null
+    New-Repo $middle
+    foreach ($name in "CommonMessages", "Oven") { Invoke-Git $middle submodule add -q $leaf $name | Out-Null }
+    Invoke-Git $middle commit -q -m "nested submodules" | Out-Null
+    New-Repo $td
+    Invoke-Git $td submodule add -q $middle Application | Out-Null
+    foreach ($name in "CgiStudio", "tools", "unused") { Invoke-Git $td submodule add -q $leaf $name | Out-Null }
+    Invoke-Git $td commit -q -m "submodules" | Out-Null
+    $application = Join-Path $td "Application"
+    Invoke-Git $application submodule update -q --init | Out-Null
+    Invoke-Git (Join-Path $application "CommonMessages") checkout -q main | Out-Null
+    Invoke-Git (Join-Path $application "Oven") -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m "moved" | Out-Null
+    Invoke-Git (Join-Path $td "CgiStudio") checkout -q --detach | Out-Null
+    Write-LfFile (Join-Path $td "tools\new.txt") "new`n"
+    Invoke-Git $td submodule deinit -q unused | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $td "Projects") | Out-Null
+}
+
 function New-GitCompareFixture([string]$root) {
     $td = Join-Path $root "td"
     New-Item -ItemType Directory -Force -Path (Join-Path $td "Projects") | Out-Null
@@ -287,6 +310,7 @@ try {
                 New-Item -ItemType Directory -Force -Path (Join-Path $work "wsl-profile") | Out-Null
             } elseif ($name -eq "git-workspace") { New-GitWorkspaceFixture $root }
             elseif ($name -eq "git-compare") { New-GitCompareFixture $root }
+            elseif ($name -eq "git-submodules") { New-GitSubmodulesFixture $root }
             elseif ($name -eq "diff-permission") { New-DiffPermissionFixture $root }
             elseif ($name -eq "git-baseline") { New-GitBaselineFixture $root }
             elseif ($name -eq "file-groups") { New-FileGroupsFixture $root }

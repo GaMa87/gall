@@ -7779,6 +7779,14 @@ pub async fn git_worktree_state(path: PathBuf) -> R<gall_core::fs::gitworktrees:
         .map_err(e)?
         .map_err(e)
 }
+/// What one repository of the Submodules tab is at: asked for rows on screen.
+#[tauri::command]
+pub async fn git_repository_checkout(path: PathBuf) -> R<gall_core::fs::gitworktrees::Checkout> {
+    tauri::async_runtime::spawn_blocking(move || gall_core::fs::gitworktrees::checkout(&path))
+        .await
+        .map_err(e)?
+        .map_err(e)
+}
 /// Worktrees that look finished. Removes nothing.
 #[tauri::command]
 pub async fn git_worktree_cleanup(path: PathBuf) -> R<Vec<gall_core::fs::gitworktrees::Candidate>> {

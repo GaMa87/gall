@@ -198,6 +198,20 @@ fn tracked(i: usize) -> String {
     format!("src/mod{:03}/sub{}/file{i:06}.rs", i % 200, i % 7)
 }
 
+/// Drops the variables that send Git to the caller's repository. `git bisect run`, a hook or
+/// an alias exports `GIT_DIR` and its relatives, and with them `git init`, `git config` and
+/// `git fast-import` below wrote the fixture into that repository instead of this one.
+fn forget_caller_repository() {
+    let listed = Command::new("git")
+        .args(["rev-parse", "--local-env-vars"])
+        .output()
+        .expect("start git");
+    assert!(listed.status.success(), "git rev-parse --local-env-vars");
+    for name in String::from_utf8_lossy(&listed.stdout).lines() {
+        std::env::remove_var(name.trim());
+    }
+}
+
 /// What one repository of the fixture holds.
 struct Shape<'a> {
     files: usize,
@@ -1148,6 +1162,11 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
             view!(gitworktrees::state(root).is_ok()),
         ),
         (
+            "checkout of a repository in the Submodules tab",
+            1,
+            view!(gitworktrees::checkout(root).is_ok()),
+        ),
+        (
             "worktrees to clean up",
             2,
             view!(gitworktrees::cleanup(root).is_ok()),
@@ -1793,6 +1812,8 @@ fn wsl_place() -> Result<Place, String> {
 #[test]
 #[ignore = "builds a large repository; part of the release checks"]
 fn git_views_answer_within_the_time_and_process_budget() {
+    // Before anything starts Git or a thread; the only test of this binary.
+    forget_caller_repository();
     let reused = std::env::var_os("GALL_SPEED_FIXTURE").map(PathBuf::from);
     let base = std::env::var_os("GALL_SPEED_DIR")
         .map(PathBuf::from)

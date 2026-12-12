@@ -5,7 +5,9 @@
 #   ./scripts/build-omarchy.sh --no-install    build only (target/release/gall)
 #   ./scripts/build-omarchy.sh --dest <file>   install somewhere else
 #   ./scripts/build-omarchy.sh --no-quickshare skip the bundled Android Quick Share service
-# The binary is replaced atomically, so a running Gall keeps working until restarted.
+# The binary is replaced atomically, so a running Gall keeps working until restarted. Installing
+# also points ~/.local/share/applications/gall.desktop at the new binary, replacing an entry
+# that an AppImage or an earlier install left there.
 # Gall embeds the Quick Share service (scripts/build-quickshare.sh, needs protoc, pkg-config and
 # the D-Bus headers). It is built once into target/quickshare-linux and reused; set
 # GALL_QUICKSHARE_BIN to use another build.
@@ -20,7 +22,7 @@ while [ $# -gt 0 ]; do
     --no-install) INSTALL=0 ;;
     --no-quickshare) QUICKSHARE=0 ;;
     --dest) shift; DEST="${1:?--dest needs a file path}" ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
   shift
@@ -60,6 +62,34 @@ if [ "$INSTALL" = 1 ]; then
   install -m755 "$BIN" "$DEST.new"
   mv -f "$DEST.new" "$DEST"
   echo "Installed to $DEST"
+
+  # Point the launcher entry at this build. An AppImage or an earlier install may have written
+  # ~/.local/share/applications/gall.desktop with its own Exec path; that entry shadows the
+  # packaged one, so the launcher and the default file manager would keep opening the old copy.
+  apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  entry="$apps/gall.desktop"
+  if [ -f "$entry" ]; then
+    old_exec="$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' "$entry" | head -n1)"
+    if [ -n "$old_exec" ] && [ "$old_exec" != "$DEST" ]; then
+      echo "Launcher entry $entry pointed at $old_exec; it now starts $DEST."
+    fi
+  fi
+  mkdir -p "$apps"
+  # Absolute Exec paths, because the launcher's PATH may not include ~/.local/bin; TryExec goes
+  # after the main Exec line, inside the [Desktop Entry] group.
+  awk -v dest="$DEST" '
+    /^Exec=gall( |$)/ { sub(/^Exec=gall/, "Exec=" dest); print; if (!done) { print "TryExec=" dest; done = 1 }; next }
+    { print }
+  ' packaging/linux/gall.desktop >"$entry.new"
+  mv -f "$entry.new" "$entry"
+  command -v update-desktop-database >/dev/null && update-desktop-database "$apps" 2>/dev/null || true
+
+  # Warn when another gall earlier in PATH would still win in a terminal.
+  first="$(command -v gall || true)"
+  if [ -n "$first" ] && [ "$(readlink -f "$first")" != "$(readlink -f "$DEST")" ]; then
+    echo "Warning: 'gall' in PATH resolves to $first, not $DEST." >&2
+  fi
+
   if pgrep -x gall >/dev/null; then
     echo "Gall is running: close it and start it again to use the new build."
   fi

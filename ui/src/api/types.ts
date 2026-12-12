@@ -220,6 +220,8 @@ export interface Drive {
   lockable: boolean;
   /** Mount of the row that already shows this one's space ("~" on the root partition → "/"). */
   spaceShownBy?: string;
+  /** Folder a click opens when it is not `mount` (a KDE Connect phone opens at its internal storage). */
+  open?: string;
 }
 
 /** A volume that is not mounted yet: a partition to mount or an encrypted one to unlock. */

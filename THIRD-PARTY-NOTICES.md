@@ -749,3 +749,5 @@ licence; see https://github.com/sharkdp/bat/tree/master/assets/syntaxes.
 | Asset | Version | Licence | Source |
 |---|---|---|---|
 | Catppuccin Icons (file/folder icons, `ui/public/icons/catppuccin`) | 1.24.0 | MIT | https://github.com/catppuccin/zed-icons |
+| JetBrains Mono (bundled UI font, `ui/public/fonts/jetbrains-mono`) | 2.304 | OFL-1.1 | https://github.com/JetBrains/JetBrainsMono |
+| Lucide (interface icons, paths in `ui/src/components/Icon.tsx`, licence in `ui/public/icons/lucide`) | 1.91.0 | ISC | https://github.com/lucide-icons/lucide |

@@ -219,6 +219,22 @@ pub(super) fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> Result<
 /// file system cache (`core.fscache`) and `ls-files` does not, so one `status` that walks
 /// the work tree as well takes about a third of the time `ls-files --others` alone does.
 pub(super) fn status_z(root: &Path) -> Result<String> {
+    status_parts(root).map(|(status, _)| status)
+}
+
+/// A submodule checked out at another commit than the one its parent's index records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedSubmodule {
+    pub path: String,
+    /// The commit the parent's index records for it.
+    pub recorded: String,
+}
+
+/// [`status_z`] and, apart from it, the submodules whose checkout moved away from the
+/// recorded commit. Those are shown to the user, but they are not local changes that
+/// block a checkout or a rebase, and Stage all leaves their pointers alone.
+pub(super) fn status_parts(root: &Path) -> Result<(String, Vec<MovedSubmodule>)> {
     if cfg!(windows) && super::gitexec::place(root).is_none() {
         return status_v1(&git(
             root,
@@ -244,25 +260,27 @@ pub(super) fn status_z(root: &Path) -> Result<String> {
                 "--ignore-submodules=dirty",
             ],
         );
-        let mut status = status_v1(&tracked?)?;
+        let (mut status, moved) = status_v1(&tracked?)?;
         for name in joined(untracked)??.split_terminator('\0') {
             status.push_str("?? ");
             status.push_str(name);
             status.push('\0');
         }
-        Ok(status)
+        Ok((status, moved))
     })
 }
 
 /// Porcelain v2 includes each path's modes, so a worktree-only gitlink change can
 /// be ignored without another Git query or a scan of the module's files. Unlike
 /// `--ignore-submodules=all`, this keeps staged additions, updates and removals.
-fn status_v1(raw: &str) -> Result<String> {
+/// A worktree-only change of the checked-out commit is returned apart.
+fn status_v1(raw: &str) -> Result<(String, Vec<MovedSubmodule>)> {
     let invalid = || CoreError::Other("Invalid Git status record".into());
     let mut out = String::with_capacity(raw.len());
+    let mut moved = Vec::new();
     let mut records = raw.split_terminator('\0');
     while let Some(record) = records.next() {
-        let (code, name, original, gitlink) = match record.as_bytes().first() {
+        let (code, name, original, gitlink, drift) = match record.as_bytes().first() {
             // Optional headers (for example status.showStash) do not describe paths.
             // Ignore unknown headers too, as porcelain v2 permits future extensions.
             Some(b'#') => continue,
@@ -281,14 +299,26 @@ fn status_v1(raw: &str) -> Result<String> {
                 // that file's worktree edits. A removed module has a zero index mode.
                 let gitlink =
                     fields[4] == "160000" || (fields[3] == "160000" && fields[4] == "000000");
-                (fields[1], fields[fields.len() - 1], original, gitlink)
+                // `S` then `C`: the module's checked-out commit differs from the index.
+                let drift = (!renamed
+                    && fields[4] == "160000"
+                    && fields[5] == "160000"
+                    && fields[2].starts_with("SC"))
+                .then_some(fields[7]);
+                (
+                    fields[1],
+                    fields[fields.len() - 1],
+                    original,
+                    gitlink,
+                    drift,
+                )
             }
             Some(b'u') => {
                 let fields: Vec<_> = record.splitn(11, ' ').collect();
                 if fields.len() != 11 {
                     return Err(invalid());
                 }
-                (fields[1], fields[10], None, false)
+                (fields[1], fields[10], None, false, None)
             }
             Some(b'?' | b'!') if record.as_bytes().get(1) == Some(&b' ') && record.len() > 2 => {
                 out.push(record.as_bytes()[0] as char);
@@ -305,6 +335,12 @@ fn status_v1(raw: &str) -> Result<String> {
             return Err(invalid());
         }
         if gitlink && code[0] == b'.' {
+            if let Some(recorded) = drift {
+                moved.push(MovedSubmodule {
+                    path: name.to_owned(),
+                    recorded: recorded.to_owned(),
+                });
+            }
             continue;
         }
         out.push(if code[0] == b'.' {
@@ -325,7 +361,7 @@ fn status_v1(raw: &str) -> Result<String> {
             out.push('\0');
         }
     }
-    Ok(out)
+    Ok((out, moved))
 }
 
 /// One record of `status --porcelain=v1 -z`.
@@ -415,6 +451,9 @@ pub struct Graph {
     pub branches: Vec<String>,
     pub head: String,
     pub changes: String,
+    /// Submodules checked out at another commit than the recorded one (not in `changes`).
+    #[serde(rename = "movedSubmodules")]
+    pub moved_submodules: Vec<MovedSubmodule>,
     #[serde(rename = "readOnlyReason")]
     pub read_only_reason: Option<String>,
 }
@@ -447,20 +486,22 @@ pub fn query_history(
         // These do not depend on the history query: run them while it works. Only the status
         // has to wait for the filter check, because it must not run when there are filters.
         let branches = scope.spawn(|| branches(root));
-        let side = scope.spawn(|| -> Result<(bool, String)> {
+        let side = scope.spawn(|| -> Result<(bool, String, Vec<MovedSubmodule>)> {
             let filters = has_content_filters(root);
-            let changes = if comparison || filters {
-                String::new()
+            let (changes, moved) = if comparison || filters {
+                (String::new(), Vec::new())
             } else {
-                changes_text(&status_z(root)?, quote_non_ascii(root))
+                let (status, moved) = status_parts(root)?;
+                (changes_text(&status, quote_non_ascii(root)), moved)
             };
-            Ok((filters, changes))
+            Ok((filters, changes, moved))
         });
         let mut graph = history_part(root, reflog, limit, reference, None)?;
         graph.branches = joined(branches)??;
-        let (filters, changes) = joined(side)??;
+        let (filters, changes, moved) = joined(side)??;
         graph.read_only_reason = read_only_reason(filters);
         graph.changes = changes;
+        graph.moved_submodules = moved;
         Ok(graph)
     })
 }
@@ -605,6 +646,7 @@ pub(super) fn history_part(
         branches: Vec::new(),
         head,
         changes: String::new(),
+        moved_submodules: Vec::new(),
     })
 }
 /// A live stash entry as a row of the history: the stash commit, its base (the first parent) and what the row shows.
@@ -1100,18 +1142,26 @@ mod tests {
              u UU N... 100644 100644 100644 100644 {oid} {oid} {oid} conflicted file\0\
              ? untracked\nfile\0"
         );
+        let (status, moved) = status_v1(&raw).unwrap();
         assert_eq!(
-            status_v1(&raw).unwrap(),
+            status,
             "A  .worktrees\0M  staged module\0D  removed module\0TM regular now\0\
              R  new é\nname\0old name\0UU conflicted file\0?? untracked\nfile\0"
+        );
+        assert_eq!(
+            moved,
+            [MovedSubmodule {
+                path: "drift only".into(),
+                recorded: oid.clone(),
+            }]
         );
     }
 
     #[test]
     fn porcelain_v2_ignores_optional_headers() {
         let raw = "# stash 1\0# future.extension optional metadata\0? new file\0";
-        assert_eq!(status_v1(raw).unwrap(), "?? new file\0");
-        assert_eq!(status_v1("# stash 1\0").unwrap(), "");
+        assert_eq!(status_v1(raw).unwrap().0, "?? new file\0");
+        assert_eq!(status_v1("# stash 1\0").unwrap().0, "");
     }
 
     #[test]

@@ -5,7 +5,7 @@ import * as A from "../state/actions";
 import { api } from "../api/ipc";
 import { tt } from "../i18n";
 import { forecastText } from "../state/gitForecast";
-import { stashEntryActions, type GitReference, type GitRemote, type GitRequest, type GitStash, type Repository } from "../core/gitRepository";
+import { defaultRemote, stashEntryActions, type GitReference, type GitRemote, type GitRequest, type GitStash, type Repository } from "../core/gitRepository";
 import { createProgressId } from "../core/gitProgress";
 import { useGitProgress, type GitProgressSeed } from "./GitProgressBar";
 
@@ -85,7 +85,7 @@ export function useGitRepositoryActions(path: string, repository: Repository | n
     if (active.current || !repository) return;
     const commit = targetCommit(target);
     const reference = target?.kind === "reference" ? target.ref : null;
-    const remote = target?.kind === "remote" ? target.remote : repository.remotes.find((r) => repository.refs.find((ref) => ref.name === repository.branch && ref.kind === "branch")?.upstream?.startsWith(r.name + "/")) ?? repository.remotes[0];
+    const remote = target?.kind === "remote" ? target.remote : defaultRemote(repository);
     const stash = target?.kind === "stash" ? target.stash : null;
     const name = reference?.name ?? "";
     if (action === "copyHash" || action === "copyRef") { await invoke("clip_set_text", { text: action === "copyRef" ? name : commit ?? repository.head }).catch((e) => setError(String(e))); return; }

@@ -6,7 +6,7 @@ import { altGrChar } from "./keymap";
 
 /** A panel with keys of its own. */
 import { CUSTOM_PREFIX, type GitCommandDef, type GitCustomContext } from "./gitCustom";
-export type GitContext = "history" | "files" | "branches" | "tags" | "stashes" | "remotes" | "worktrees" | "conflicts" | "details" | "tools";
+export type GitContext = "history" | "files" | "branches" | "tags" | "stashes" | "remotes" | "worktrees" | "submodules" | "conflicts" | "details" | "tools";
 /** Parts of a panel that handle their keys themselves. */
 export type GitScope = GitContext | "diff" | "rebase" | "merge" | "search";
 export type GitShortcuts = Readonly<Record<string, string>>;
@@ -166,6 +166,13 @@ const definitions: Record<GitScope, Definition[]> = {
     def("t", "Open worktree in terminal", "panel:t"),
     def("e", "Open worktree in editor", "panel:e"),
   ],
+  submodules: [
+    def([" ", "Enter"], "Show the repository in the Git workspace", "panel: "),
+    def("f", "Fetch the selected repository", "panel:f"),
+    def("u", "Initialize or update the submodule…", "panel:u"),
+    def("t", "Open repository in terminal", "panel:t"),
+    def("e", "Open repository in editor", "panel:e"),
+  ],
   tools: [
     def("v", "Pull requests", "panel:v"),
     def("w", "Worktrees", "panel:w"),
@@ -226,7 +233,7 @@ const definitions: Record<GitScope, Definition[]> = {
 export const GIT_SCOPES = Object.keys(definitions) as GitScope[];
 export const GIT_SCOPE_LABELS: Record<GitScope | "common", string> = {
   common: "All Git panels", history: "Commits", files: "Working Changes", diff: "Working Changes diff", branches: "Branches", tags: "Tags", stashes: "Stashes", remotes: "Remotes",
-  conflicts: "Conflicts", worktrees: "Worktrees", tools: "Repository tools", details: "Commit details", rebase: "Interactive rebase", merge: "Merge editor", search: "Search matches",
+  conflicts: "Conflicts", worktrees: "Worktrees", submodules: "Submodules", tools: "Repository tools", details: "Commit details", rebase: "Interactive rebase", merge: "Merge editor", search: "Search matches",
 };
 /** Panels that do not pass keys on, so the shared commands do not apply there. */
 const closed: GitScope[] = ["diff", "rebase", "merge", "search"];
@@ -366,6 +373,7 @@ export const contextHints: Record<GitContext, [key: string, label: string][]> = 
   stashes: [["/", "search"], [" ", "apply"], ["g", "pop"], ["d", "drop"], ["n", "branch"], ["s", "save"]],
   remotes: [["n", "add"], ["e", "edit"], ["r", "rename"], ["d", "remove"]],
   worktrees: [[" ", "open"], ["n", "new"], ["c", "compare"], ["g", "clean up"], ["r", "move"], ["t", "terminal"], ["d", "remove"]],
+  submodules: [[" ", "show"], ["f", "fetch"], ["u", "update"], ["t", "terminal"], ["e", "edit"]],
   conflicts: [["e", "edit"], ["o", "ours"], ["t", "theirs"], [" ", "mark resolved"]],
   details: [["j", "next file"], ["d", "diff"], ["v", "file"], ["f", "history"], ["b", "blame"], ["y", "copy path"]],
   tools: [["v", "pull requests"], ["w", "worktrees"], ["s", "submodules"], ["b", "bisect"], ["p", "patches"], ["n", "notes"], ["r", "repository"], ["g", "maintenance"]],

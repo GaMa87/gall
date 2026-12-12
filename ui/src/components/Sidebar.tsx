@@ -49,14 +49,14 @@ function DrivesGroup({ current }: { current: string }) {
     const used = space ? 1 - d.available / d.total : 0;
     return (
       <div key={d.mount} className={`drive ${child ? "child" : ""} ${best?.mount === d.mount ? "current" : ""}`} title={`${d.label && d.label !== d.short ? `${d.label} — ` : ""}${d.mount}${d.fs ? ` · ${d.fs}` : ""}${d.spaceShownBy ? ` · same partition as ${d.spaceShownBy}` : ""}`}
-        onClick={() => A.navigate(b, d.mount)}
-        onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); A.sessionCmd({ op: "newTab", b, path: d.mount, activate: false }); } }}
+        onClick={() => A.navigate(b, d.open || d.mount)}
+        onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); A.sessionCmd({ op: "newTab", b, path: d.open || d.mount, activate: false }); } }}
         onDragOver={(e) => onDragOverTarget(e, d.mount)} onDrop={(e) => dropInto(e, d.mount)}
         onContextMenu={(e) => {
           e.preventDefault();
           A.showMenuFor(e, [
-            { label: t("menu.openNewTab"), run: () => A.sessionCmd({ op: "newTab", b, path: d.mount }) },
-            ...(A.hasOtherTarget(b) ? [{ label: t("menu.openOtherBrowser"), run: () => A.openInOther(b, d.mount) }] : []),
+            { label: t("menu.openNewTab"), run: () => A.sessionCmd({ op: "newTab", b, path: d.open || d.mount }) },
+            ...(A.hasOtherTarget(b) ? [{ label: t("menu.openOtherBrowser"), run: () => A.openInOther(b, d.open || d.mount) }] : []),
             { label: t("menu.eject"), icon: "eject", disabled: !d.removable, run: () => A.ejectDrive(d) },
             ...(d.lockable ? [{ label: t("menu.lock"), icon: "lock", run: () => A.lockDrive(d) }] : []),
           ]);

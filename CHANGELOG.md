@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Dependencies: updated lopdf 0.48, rar-rs 0.19 and the minor updates of the Rust (serde, rustls, ctrlc, cc) and npm (DOMPurify, @vitejs/plugin-react, Vite) groups. The app shell stays on windows 0.62 and windows-collections 0.3 while Tauri's webview2-com does.
+
+- Changed: folder icons are redrawn: a filled folder with a darker back and a front that lightens towards the top, in a brighter default colour. A special folder (`src`, `.git`, `docs`…) has its Catppuccin glyph pressed into the front in a darker shade of the folder colour, as in Finder, always the same size and centred, instead of a coloured badge in a dark ring that grew or shrank with the display scale.
+
+- Changed: on Windows the interface uses the system font (Segoe UI) by default; code, paths, permissions and text previews keep JetBrains Mono. **Settings › Font** offers **JetBrains Mono (built in)** for the previous look.
+
+- Changed: the interface icons (toolbar, menus, sidebar, dialogs) are now Lucide icons, drawn by designers on one grid with one stroke width, instead of Gall's own hand-written ones. The pane layout and Live Tab Pair icons, which Lucide does not have, are redrawn in the same style. File and folder icons stay Catppuccin.
+
+- Fixed: on macOS the interface, and on Windows code, paths and text previews, are drawn in JetBrains Mono, as on Omarchy, instead of Menlo or Consolas. Gall now ships the font itself; an installed JetBrains Mono or its Nerd Font still comes first.
+
+- Changed: the Git sidebar puts **Branches** (formerly **Refs**), **Tags** and **Stashes** in the first row of tabs and **Worktrees** and **Submodules**, the places on disk, in the second. **Remotes** is no longer a tab: the remotes are listed in a strip along the bottom of the sidebar, below whichever tab is open, with **+** to add one. The strip folds to one line with their names, and stays as it was left.
+- Added: a **Submodules** tab in the Git sidebar, next to **Worktrees**, shown in repositories with submodules. It lists the submodules of the opened repository at every depth as a tree, each with its branch, tag or commit, its changed files and the commits ahead and behind. A submodule that is not at the commit its repository records is marked with **≠**. Enter or a double-click shows a repository in the Git workspace, **↻** (`f`) fetches it, `u` initializes or updates it, and the **⋯** menu opens its folder, a terminal or an editor. The left and right arrow keys collapse and expand nested submodules. Each row gives the name a line of its own, with the changes in one corner below it and the branch, tag or commit in the other; submodules in a shared folder are listed under a heading with that folder instead of repeating it.
+
+- Fixed: the **Worktrees** tab no longer keeps an old branch or change count when its list is refreshed while the state of a worktree is still being read.
+
+- Fixed: the worktree switcher and **Clean up worktrees** open about twice as fast for repositories inside WSL.
+
+- Fixed: on Linux, a phone that KDE Connect mounts appears under Drives with its paired name (for example **Pixel 7 Pro**) instead of its device ID, and opens at the storage the phone shares (on Android `storage/emulated/0`), as in Dolphin. Gall asks the running KDE Connect daemon for the name and the shared folders; another storage it announces, such as an SD card, gets its own row under the phone. Without the daemon the name comes from KDE Connect's settings, also of the Flatpak. The mount itself stays the drive's folder, so the drive highlight still works.
+
+- Added: Git **Working Changes** lists submodules checked out at another commit than the repository records, under **Submodules**, as `git status` and GitLens do. The graph no longer reports **Clean** for them. Submodules nested in another submodule at another commit are listed too, with **Open** to switch to the submodule that records them. Each one shows both commits, with **Stage pointer** to record the checked-out commit and **Update…** to check out the recorded one. They still do not block switching branches or rebasing, and **Stage all** leaves their pointers alone. The repository picker marks the opened repository with a house icon instead of the word “main”, which could be mistaken for a branch name; submodules get the solid diamond, and each deeper level the next icon.
+
+- Added: in the Git commit graph, a local branch that only lags behind its upstream (for example `master` after **Sync all…** left a submodule at a detached HEAD on `origin/master`) offers **Switch to … and fast-forward to …** in its context menu and in the menu of the commit its upstream is at. Gall moves the branch forward without fetching and switches to it; a branch with commits of its own, or one checked out in a worktree, is left alone.
+
+- Fixed: on Linux, a Gall AppImage and a plain `gall` binary for the same user no longer run each other's downloaded update. Before, a locally built `gall` could start the release the AppImage had downloaded instead of itself, or delete that update before the AppImage installed it.
+
+- Fixed: `scripts/build-omarchy.sh` now points the launcher entry `~/.local/share/applications/gall.desktop` at the binary it installs. An entry an AppImage left there kept the app launcher and the default file manager opening the older AppImage. The script also warns when another `gall` comes first in `PATH`.
+
+- Fixed: the Windows portable build script now updates the installed Gall and taskbar pin by default, so they open the newly built version. Use `-NoInstall` to create only the portable package.
+
 - Fixed: fetch, push, pull and other network actions in Git no longer start an extra `git config` process to look for `core.sshCommand`; the answer comes with the settings Gall already reads and keeps. A configured SSH command is still respected.
 
 - Fixed: dependencies `serde_json` (1.0.157, fixes RUSTSEC-2026-0649 and two related advisories) and `pin-project-lite` (0.2.19, the earlier version was yanked) updated.

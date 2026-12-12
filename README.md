@@ -199,7 +199,7 @@ Or download packages for Linux, Windows, and macOS from **[GitHub Releases](http
 <details>
 <summary><b>Windows portable USB mode, Linux default file manager &amp; video codecs</b></summary>
 
-- **Portable (Windows):** Unzip `Gall-<version>-windows-x64-portable.zip` anywhere and run `gall.exe`; settings stay in `%APPDATA%\gall` and signed updates replace the binary in place inside writable folders. For a USB stick, create an empty file named `portable` next to `gall.exe` to store everything in `./UserData` beside it. Build it yourself with `./scripts/portable.ps1` (Windows) or `./scripts/portable.sh` (Linux with [cargo-xwin](https://github.com/rust-cross/cargo-xwin)).
+- **Portable (Windows):** Unzip `Gall-<version>-windows-x64-portable.zip` anywhere and run `gall.exe`; settings stay in `%APPDATA%\gall` and signed updates replace the binary in place inside writable folders. For a USB stick, create an empty file named `portable` next to `gall.exe` to store everything in `./UserData` beside it. Build it yourself with `./scripts/portable.ps1` (Windows) or `./scripts/portable.sh` (Linux with [cargo-xwin](https://github.com/rust-cross/cargo-xwin)). The Windows script also updates the locally installed copy and taskbar pin by default; use `-NoInstall` to build the zip only.
 - **Default file manager (Linux):** `.deb` and `.rpm` packages register Gall as a file manager (and Gall's Welcome wizard / *Settings › Open with* can set it as default on Linux, Windows, and macOS). On KDE Plasma, choosing Gall in *Default Applications › File manager* also binds `Meta+E`.
 - **Video preview (Linux):** Uses the webview's system GStreamer codecs (Fedora: `gstreamer1-plugins-good`, `gstreamer1-libav`; Debian/Ubuntu: `gstreamer1.0-plugins-good`, `gstreamer1.0-libav`). Large media stays in a poster and metadata standby until you play it, so browsing never copies whole files into a temporary cache; with FFmpeg installed, playback streams directly and also covers codecs the webview lacks. Without FFmpeg, files over 128 MiB ask before playback.
 
@@ -344,7 +344,7 @@ Installed WSL distributions appear under **Drives** in the sidebar (stopped dist
 
 ## Git workspace
 
-Click the Git status in the bottom bar, press <kbd>g</kbd> <kbd>r</kbd> (Vim), or run **Open Git graph** from the command palette to open the current repository in a full-window workspace: commit graph with Working Changes at the top, sidebar for branches/tags/stashes/remotes/conflicts, and commit details with patches, file history, and blame.
+Click the Git status in the bottom bar, press <kbd>g</kbd> <kbd>r</kbd> (Vim), or run **Open Git graph** from the command palette to open the current repository in a full-window workspace: commit graph with Working Changes at the top, sidebar with Branches, Tags and Stashes tabs above Worktrees and Submodules (and Conflicts while there are any) and the remotes in a strip along its bottom, and commit details with patches, file history, and blame.
 
 <div align="center">
   <img src="docs/screenshots/git-workspace.png" alt="Gall Git workspace showing the commit graph, branches, tags, Working Changes, and commit details" width="900">
@@ -408,6 +408,7 @@ Everything works via buttons and context menus; contextual lazygit-style shortcu
 <details>
 <summary><b>Worktrees, line history, blame, reflog, image diff, search, multi-commit &amp; undo</b></summary>
 
+- **Submodules:** the sidebar's **Submodules** tab lists the submodules of the opened repository at every depth, each with its changed files and ahead/behind in one corner and its branch, tag or commit in the other; submodules in a shared folder are listed under that folder. `Enter` shows one in the workspace, `f` fetches it and `u` initializes or updates it to the recorded commit.
 - **Worktrees:** `Ctrl+Alt+W` (Vim: `gw`) jumps across repository worktrees (MRU first, with dirty count and ahead/behind). Press `W` on any branch/tag/commit (or `N` for a new branch) to create a worktree in one keystroke; `X` opens a temporary detached worktree that auto-cleans when closed unmodified. Supports custom location templates (`../{repo}-{branch}`), local `.git/info/exclude`, and `.worktreeinclude` for copying ignored files like `.env`.
 - **Line history &amp; Blame:** Select lines and press `L` for commit history; scrub revisions with `[`/`]`. Click a line or press `B` for full-file blame (`Enter` opens commit, `P` blames parent, `Backspace` goes back; honours `.git-blame-ignore-revs`, up to 1 MiB / 10,000 lines).
 - **Reflog &amp; Undo:** `H` searches reflog + Gall operations (`R` creates branch or resets). `u` undoes the last Gall Git operation (`Ctrl+R` redoes; `U` opens the 100-operation / 4-week timeline with preview). Undo never overwrites dirty local files.

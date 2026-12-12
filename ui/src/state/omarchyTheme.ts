@@ -5,7 +5,7 @@ import { api, fileSrc } from "../api/ipc";
 import { join } from "../core/path";
 import { watchThemeContrast } from "./themeContrast";
 import {
-  fontStack, omarchyControlVars, omarchyCustomCss, omarchyFontStack, omarchyGlassyOn, omarchyMode, omarchyTextVars, omarchyThemeOn, paletteCssVars, radiusVars,
+  defaultFontStack, fontStack, omarchyControlVars, omarchyCustomCss, omarchyFontStack, omarchyGlassyOn, omarchyMode, omarchyTextVars, omarchyThemeOn, paletteCssVars, radiusVars,
 } from "../core/omarchyTheme";
 import { BUILTIN_THEMES } from "../themes";
 import * as A from "./actions";
@@ -73,6 +73,7 @@ export function useTheme() {
   const info = useStore((s) => s.info);
   const nonce = useStore((s) => s.themeNonce);
   const omarchyActive = useStore((s) => s.omarchy?.active);
+  const platform = useStore((s) => s.info?.platform);
   useEffect(() => {
     if (!settings) return;
     const root = document.documentElement;
@@ -91,7 +92,8 @@ export function useTheme() {
     root.style.setProperty("--font-size", `${settings.fontSize}px`);
     root.style.setProperty("--row-pad", `${settings.rowPadding}px`);
     // A family name with spaces must be quoted for CSS ("Segoe UI"); a list stays as written.
-    const stack = fontStack(settings.fontFamily);
+    // No font picked: Windows uses its system font (see defaultFontStack), elsewhere the CSS default.
+    const stack = fontStack(settings.fontFamily) || defaultFontStack(platform);
     if (stack) root.style.setProperty("--font", stack);
     else root.style.removeProperty("--font");
     const st = settings.fontStyle ?? "regular";
@@ -101,7 +103,7 @@ export function useTheme() {
     document.body.classList.toggle("thin-scroll", settings.thinScrollbars);
     document.body.classList.toggle("no-anim", !settings.animations);
     return () => mq.removeEventListener("change", apply);
-  }, [settings, omarchyActive]);
+  }, [settings, omarchyActive, platform]);
 
   // The layout never scrolls as a whole, but overflow:hidden containers can still be scrolled
   // programmatically (e.g. by scrollIntoView). Snap them back so the UI can't get stuck shifted.

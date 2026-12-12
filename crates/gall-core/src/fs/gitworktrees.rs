@@ -95,6 +95,9 @@ fn head(git_dir: &Path, common: &Path, packed: &str) -> (Option<String>, String)
     (branch, id)
 }
 
+/// How many threads read the linked worktrees.
+const PLACE_READERS: usize = 8;
+
 /// Every worktree of the repository, the most recently used first, read from Git's files.
 pub fn places(path: &Path) -> Result<Vec<Place>> {
     let root = root(path)?;
@@ -118,31 +121,43 @@ pub fn places(path: &Path) -> Result<Vec<Place>> {
             main,
         }
     };
-    let mut all = Vec::new();
-    // A bare repository has no main worktree.
-    if worktree_git_dir(&main).is_some() {
-        all.push(place(main, &common, true));
-    }
-    if let Ok(linked) = std::fs::read_dir(common.join("worktrees")) {
-        for entry in linked.flatten() {
-            let git_dir = entry.path();
-            let Ok(text) = std::fs::read_to_string(git_dir.join("gitdir")) else {
-                continue;
-            };
-            // It names the `.git` file of the worktree, possibly relative to this folder.
-            let dot = super::gitadvanced::worktree_metadata_path(&root, &git_dir, text.trim());
-            if let Some(folder) = dot.parent() {
-                all.push(place(folder.to_path_buf(), &git_dir, false));
+    let linked_place = |git_dir: &PathBuf| {
+        let text = std::fs::read_to_string(git_dir.join("gitdir")).ok()?;
+        // It names the `.git` file of the worktree, possibly relative to this folder.
+        let dot = super::gitadvanced::worktree_metadata_path(&root, git_dir, text.trim());
+        Some(place(dot.parent()?.to_path_buf(), git_dir, false))
+    };
+    let linked: Vec<PathBuf> = std::fs::read_dir(common.join("worktrees"))
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    // Every file is a round trip inside WSL, so the worktrees are read side by side.
+    let mut all = std::thread::scope(|scope| {
+        let readers: Vec<_> = linked
+            .chunks(linked.len().div_ceil(PLACE_READERS).max(1))
+            .map(|part| {
+                let linked_place = &linked_place;
+                scope.spawn(move || part.iter().filter_map(linked_place).collect::<Vec<_>>())
+            })
+            .collect();
+        // A bare repository has no main worktree.
+        let mut all: Vec<Place> = worktree_git_dir(&main)
+            .map(|_| place(main.clone(), &common, true))
+            .into_iter()
+            .collect();
+        for reader in readers {
+            match reader.join() {
+                Ok(places) => all.extend(places),
+                Err(panic) => std::panic::resume_unwind(panic),
             }
         }
-    }
+        all
+    });
     all.sort_by(|a, b| b.used.cmp(&a.used).then_with(|| a.path.cmp(&b.path)));
     Ok(all)
 }
 
-/// The state of the worktree at `path`, with one process.
-pub fn state(path: &Path) -> Result<State> {
-    let output = git(
+fn status(path: &Path) -> Result<String> {
+    git(
         path,
         &[
             "status",
@@ -152,8 +167,58 @@ pub fn state(path: &Path) -> Result<State> {
             "--untracked-files=normal",
             "--ignore-submodules=all",
         ],
-    )?;
+    )
+}
+
+/// The state of the worktree at `path`, with one process.
+pub fn state(path: &Path) -> Result<State> {
+    let output = status(path)?;
     Ok(parse_state(&output))
+}
+
+/// What a repository of the Submodules tab is at: a branch, else a tag, else a commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkout {
+    #[serde(flatten)]
+    pub state: State,
+    /// Empty before the first commit.
+    pub head: String,
+    /// The highest tag at a detached HEAD.
+    pub tag: Option<String>,
+}
+
+/// The checkout of the repository at `path`: one process, and one more at a detached HEAD to
+/// name its tag.
+pub fn checkout(path: &Path) -> Result<Checkout> {
+    let output = status(path)?;
+    let state = parse_state(&output);
+    let head = output
+        .split('\0')
+        .find_map(|field| field.strip_prefix("# branch.oid "))
+        .filter(|id| *id != "(initial)")
+        .unwrap_or_default()
+        .to_owned();
+    // The tag is a courtesy: without it the row shows the commit.
+    let tag = (state.branch.is_none() && !head.is_empty())
+        .then(|| {
+            git(
+                path,
+                &[
+                    "for-each-ref",
+                    "--count=1",
+                    "--sort=-version:refname",
+                    "--format=%(refname:lstrip=2)",
+                    &format!("--points-at={head}"),
+                    "refs/tags/",
+                ],
+            )
+            .ok()
+        })
+        .flatten()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    Ok(Checkout { state, head, tag })
 }
 
 fn parse_state(output: &str) -> State {
@@ -192,13 +257,6 @@ fn parse_state(output: &str) -> State {
 /// it is removed.
 pub fn cleanup(path: &Path) -> Result<Vec<Candidate>> {
     let root = root(path)?;
-    let places = places(&root)?;
-    let target = places.iter().find(|place| place.main).and_then(|place| {
-        place
-            .branch
-            .as_ref()
-            .map(|branch| format!("refs/heads/{branch}"))
-    });
     let listed = |extra: &[&str]| -> Result<Vec<(String, String)>> {
         let mut args = vec![
             "for-each-ref",
@@ -212,7 +270,22 @@ pub fn cleanup(path: &Path) -> Result<Vec<Candidate>> {
             .map(|(name, track)| (name.to_owned(), track.to_owned()))
             .collect())
     };
-    let gone = listed(&[])?;
+    // The branches do not depend on the worktrees, so both are read at once.
+    let (places, gone) = std::thread::scope(|scope| {
+        let gone = scope.spawn(|| listed(&[]));
+        let places = places(&root);
+        match gone.join() {
+            Ok(gone) => (places, gone),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    });
+    let (places, gone) = (places?, gone?);
+    let target = places.iter().find(|place| place.main).and_then(|place| {
+        place
+            .branch
+            .as_ref()
+            .map(|branch| format!("refs/heads/{branch}"))
+    });
     let merged = match &target {
         Some(target) => listed(&[&format!("--merged={target}")])?,
         None => Vec::new(),
@@ -348,6 +421,35 @@ mod tests {
         assert_eq!(state(&main).unwrap().dirty, 0);
         git(&one, &["checkout", "-q", "--detach", "-f"]).unwrap();
         assert_eq!(state(&one).unwrap().branch, None);
+    }
+
+    #[test]
+    fn a_checkout_is_named_by_its_branch_then_its_tag_then_its_commit() {
+        let d = repository();
+        let main = d.path().join("main");
+        let head = git(&main, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        for tag in ["v1.9", "v1.10"] {
+            git(&main, &["tag", tag]).unwrap();
+        }
+        let on_branch = checkout(&main).unwrap();
+        assert_eq!(on_branch.state.branch.as_deref(), Some("main"));
+        assert_eq!((on_branch.head.as_str(), on_branch.tag), (&*head, None));
+        git(&main, &["checkout", "-q", "--detach"]).unwrap();
+        let detached = checkout(&main).unwrap();
+        assert_eq!(detached.state.branch, None);
+        // Versions are compared as numbers.
+        assert_eq!(detached.tag.as_deref(), Some("v1.10"));
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "two"]).unwrap();
+        let untagged = checkout(&main).unwrap();
+        assert_eq!(untagged.tag, None);
+        assert!(untagged.head.len() >= 40 && untagged.head != head);
+        let empty = d.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        git(&empty, &["init", "-q", "-b", "main"]).unwrap();
+        assert_eq!(checkout(&empty).unwrap().head, "");
     }
 
     #[test]

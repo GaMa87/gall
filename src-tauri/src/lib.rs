@@ -1165,6 +1165,7 @@ pub fn run() {
             commands::git_worktree_location,
             commands::git_worktree_places,
             commands::git_worktree_state,
+            commands::git_repository_checkout,
             commands::git_worktree_cleanup,
             commands::git_advanced_cancel,
             commands::git_maintenance,

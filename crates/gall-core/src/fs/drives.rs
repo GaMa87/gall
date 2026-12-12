@@ -24,6 +24,10 @@ pub struct Drive {
     /// says so and draws no bar of its own, since its numbers are the whole partition's.
     #[serde(default)]
     pub space_shown_by: String,
+    /// Folder a click opens when it is not the mount itself: a phone mounted by KDE Connect
+    /// opens at its internal storage (`storage/emulated/0`), as Dolphin does.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub open: String,
     /// Backing device (`/dev/nvme0n1p3`), to tell which mounts share one filesystem.
     #[serde(skip)]
     pub device: String,
@@ -172,6 +176,7 @@ pub fn list_drives() -> Vec<Drive> {
             removable: d.is_removable(),
             lockable: false,
             space_shown_by: String::new(),
+            open: String::new(),
             device,
         });
     }
@@ -362,6 +367,7 @@ fn fold_home(mut out: Vec<Drive>, home: &str) -> Vec<Drive> {
             removable: false,
             lockable: false,
             space_shown_by: String::new(),
+            open: String::new(),
             device: host.as_ref().map(|h| h.device.clone()).unwrap_or_default(),
         },
     );
@@ -407,6 +413,7 @@ fn iso_media() -> Vec<Drive> {
                 removable: true,
                 lockable: false,
                 space_shown_by: String::new(),
+                open: String::new(),
                 device,
             }
         })
@@ -457,6 +464,10 @@ fn fuse_vaults() -> Vec<Drive> {
             continue;
         }
         let (total, available) = statvfs(&mount).unwrap_or((0, 0));
+        if let Some(phone) = super::kdeconnect::phone(dev, &mount) {
+            out.extend(phone_drives(phone, &mount, fs, dev, total, available));
+            continue;
+        }
         let name = mount.rsplit('/').next().unwrap_or(&mount).to_string();
         out.push(Drive {
             short: name.clone(),
@@ -472,8 +483,53 @@ fn fuse_vaults() -> Vec<Drive> {
             removable: false,
             lockable: false,
             space_shown_by: String::new(),
+            open: String::new(),
             device: dev.to_string(),
         });
+    }
+    out
+}
+
+/// A KDE Connect phone: one row under its name that opens at the internal storage, and a
+/// row below it for each other storage it announces (an SD card). Those rows share the
+/// phone's device, so they nest under it and carry no space bar or eject of their own.
+#[cfg(target_os = "linux")]
+fn phone_drives(
+    phone: super::kdeconnect::Phone,
+    mount: &str,
+    fs: &str,
+    dev: &str,
+    total: u64,
+    available: u64,
+) -> Vec<Drive> {
+    let row = |short: String, label: String, mount: String, open: String| Drive {
+        short,
+        label,
+        mount,
+        fs: fs.trim_start_matches("fuse.").to_string(),
+        total,
+        available,
+        removable: false,
+        lockable: false,
+        space_shown_by: String::new(),
+        open,
+        device: dev.to_string(),
+    };
+    let mut folders = phone.folders.into_iter();
+    let open = folders.next().map(|(path, _)| path).unwrap_or_default();
+    let mut out = vec![row(
+        phone.name.clone(),
+        "KDE Connect".into(),
+        mount.to_string(),
+        open,
+    )];
+    for (path, name) in folders {
+        let short = if name.is_empty() {
+            path.rsplit('/').next().unwrap_or(&path).to_string()
+        } else {
+            name
+        };
+        out.push(row(short, phone.name.clone(), path, String::new()));
     }
     out
 }
@@ -1485,6 +1541,33 @@ pub fn folder_gone(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_phone_opens_at_its_storage_and_nests_its_sd_card() {
+        let m = "/run/user/1000/abc";
+        let phone = super::super::kdeconnect::Phone {
+            name: "Galaxy S25 Ultra".into(),
+            folders: vec![
+                (
+                    format!("{m}/storage/emulated/0"),
+                    "Internal shared storage".into(),
+                ),
+                (format!("{m}/storage/1234-ABCD"), "SD card".into()),
+            ],
+        };
+        let mut out = phone_drives(phone, m, "fuse.sshfs", "kdeconnect@10.0.0.2:/", 100, 40);
+        share_space(&mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].short, "Galaxy S25 Ultra");
+        assert_eq!(out[0].mount, m);
+        assert_eq!(out[0].open, format!("{m}/storage/emulated/0"));
+        assert_eq!(out[0].space_shown_by, "");
+        assert_eq!(out[1].short, "SD card");
+        assert_eq!(out[1].mount, format!("{m}/storage/1234-ABCD"));
+        assert_eq!(out[1].space_shown_by, "Galaxy S25 Ultra");
+        assert!(!out[1].removable);
+    }
+
     #[test]
     fn remote_mounts_are_not_listed() {
         // An rclone (Google Drive) or sshfs mount waits on the network: `statvfs` on a
@@ -1671,6 +1754,7 @@ mod tests {
             removable: false,
             lockable: false,
             space_shown_by: String::new(),
+            open: String::new(),
             device: format!("/dev/{}", mount.trim_start_matches('/')),
         }
     }

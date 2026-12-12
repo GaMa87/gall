@@ -616,11 +616,15 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     await dialog("Create tag", "A different annotation for the same tag name"); await settle();
     log(!!$(".gg-error")?.textContent?.includes("Tag review-tag was created locally, but could not be pushed to origin.")
       && (await repo()).refs.some((ref) => ref.fullName === "refs/tags/review-tag"), "a rejected tag push reports the failure and keeps the newly created local tag");
-    await press("Refs", $(".gg-side-tabs")!); await sleep(100);
+    await press("Branches", $(".gg-side-tabs")!); await sleep(100);
     log(!$$(".gg-side-row").some((r) => r.textContent?.includes("review-tag")), "tags are not listed among branches");
     const fetchOrigin = async () => {
-      await press("Remotes", $(".gg-side-tabs")!); await sleep(100);
-      click($$(".gg-side-row").find((r) => r.textContent?.includes("origin"))!);
+      // The remotes are a strip below every tab, not a tab of their own.
+      log(!$$(".gg-side-tabs button").some((b) => b.textContent?.trim() === "Remotes"), "the remotes are not a sidebar tab");
+      if (!$(".gg-remotes.open")) { click($(".gg-remotes-toggle")!); await until(() => $(".gg-remotes.open")); }
+      // Focused as a mouse press does: the focus comes back to this row, not to the tag row of the tab above, after a dialog.
+      const origin = $$<HTMLElement>(".gg-remotes .gg-side-row").find((r) => r.textContent?.includes("origin"))!;
+      origin.focus(); click(origin);
       await sleep(80); key("f", {}, $(".gg-sidebar")); await settle();
     };
     // The local review-tag now differs from origin's, so Git refuses to overwrite it; the collapsed
@@ -658,7 +662,7 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     const forcedPush = await repo();
     log(!$(".gg-error") && forcedPush.refs.find((ref) => ref.fullName === "refs/remotes/origin/main")?.id === rewrittenHead, "confirmed force-with-lease publishes the rewritten disposable branch");
     await shot("workspace-refs-remotes");
-    await press("Refs", $(".gg-side-tabs")!); await sleep(100);
+    await press("Branches", $(".gg-side-tabs")!); await sleep(100);
     {
       // Drag and drop: a commit dropped on a branch asks the cherry-pick confirmation, a branch dropped on a branch offers merge or rebase; Esc leaves everything as it was.
       const transfer = new DataTransfer(), fire = (type: string, el: Element) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
@@ -710,7 +714,7 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
       const typed = (tab ? labelOf(tab)?.textContent ?? "" : "");
       for (const letter of typed) { key(letter, {}, document.body); await sleep(40); }
       log(!!await until(() => !$(".hint-layer") && $(".gg-side-tabs [aria-pressed='true']")?.textContent === "Tags", 4000), "typing a label clicks its control");
-      await press("Refs", $(".gg-side-tabs")!); await sleep(100);
+      await press("Branches", $(".gg-side-tabs")!); await sleep(100);
       const field = $(".gg-search") as HTMLInputElement;
       field.focus(); key(";", {}, field); await sleep(150);
       log(!$(".hint-layer"), "a plain ; typed in a field does not start hint mode");
@@ -891,7 +895,7 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     await dialog("Create worktree", "quick/new");
     log(!!await until(() => toast("Worktree created"), 12000) && await exists("quick-new"), "N asks only for a branch name and creates its worktree");
     await settle(); await clearToasts();
-    await press("Refs", $(".gg-side-tabs")!); await sleep(200);
+    await press("Branches", $(".gg-side-tabs")!); await sleep(200);
     const quickRow = () => $$<HTMLButtonElement>(".gg-side-row").find((row) => row.textContent?.includes("quick/new"));
     // A click selects the row also while the window is not the active one, where the browser sends no focus events.
     await until(quickRow); click(quickRow()!); quickRow()!.focus();

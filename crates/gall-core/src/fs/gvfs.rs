@@ -452,6 +452,7 @@ pub fn resolve_gvfs_mounts(
                     removable: true,
                     lockable: false,
                     space_shown_by: String::new(),
+                    open: String::new(),
                     device: String::new(),
                 });
             }
