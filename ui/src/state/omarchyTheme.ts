@@ -92,7 +92,7 @@ export function useTheme() {
     root.style.setProperty("--font-size", `${settings.fontSize}px`);
     root.style.setProperty("--row-pad", `${settings.rowPadding}px`);
     // A family name with spaces must be quoted for CSS ("Segoe UI"); a list stays as written.
-    // No font picked: Windows uses its system font (see defaultFontStack), elsewhere the CSS default.
+    // No font picked: the CSS default (JetBrains Mono) on every platform, see defaultFontStack.
     const stack = fontStack(settings.fontFamily) || defaultFontStack(platform);
     if (stack) root.style.setProperty("--font", stack);
     else root.style.removeProperty("--font");

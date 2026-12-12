@@ -1577,14 +1577,15 @@ kbd.vim { color: var(--readable-accent-text, var(--accent-text)); border-color: 
 :root[data-theme="light"] .browser.active .fp-pill { background: rgba(255, 255, 255, 0.55); }
 .fp-heading { flex: 1; min-width: 0; display: flex; align-items: center; }
 .fp-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.fp-title { flex: 0 1 auto; font-size: 1.22em; font-weight: 700; color: var(--readable-fg-dim, var(--fg-dim)); letter-spacing: -0.01em; transition: color var(--anim); }
+.fp-title { flex: 0 1 auto; font-size: 1.22em; line-height: 1.35; padding-block: 1px; font-weight: 700; color: var(--readable-fg-dim, var(--fg-dim)); letter-spacing: -0.01em; transition: color var(--anim); }
 .browser.active .fp-title { color: var(--readable-fg, var(--fg)); }
 .fp-title:hover { color: var(--readable-accent-text, var(--accent-text)); }
-.pin-btn { flex-shrink: 0; display: grid; place-items: center; width: 22px; height: 22px; border: none; background: transparent; color: var(--readable-fg-faint, var(--fg-faint)); border-radius: var(--radius-sm); cursor: pointer; opacity: 0; transition: opacity var(--anim), color var(--anim), background var(--anim); }
+.pin-btn { flex-shrink: 0; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: none; background: transparent; color: var(--readable-fg-faint, var(--fg-faint)); border-radius: var(--radius-sm); cursor: pointer; opacity: 0; transition: opacity var(--anim), color var(--anim), background var(--anim); }
 .pin-btn { opacity: 1; } /* always visible: outline when not pinned, filled when pinned */
 .pin-btn:hover { color: var(--readable-fg, var(--fg)); background: var(--hover); }
-.pin-btn.on { color: #f9c74f; }
-.pin-btn.on svg { fill: currentColor; }
+/* Gold fill with an outline mixed toward the text colour: readable on every accent-tinted header, light or dark. */
+.pin-btn.on, .pin-btn.on:hover { color: color-mix(in srgb, #f5b700 55%, var(--readable-fg, var(--fg))); }
+.pin-btn.on svg { fill: #f5b700; }
 .fp-pill { display: flex; align-items: center; flex-shrink: 0; background: var(--bg-3); border-radius: var(--radius-lg); padding: var(--sp-2, 2px); }
 .fp-pill button { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; color: var(--readable-fg-dim, var(--fg-dim)); font: inherit; font-size: 0.82em; padding: 3px 9px; border-radius: var(--radius); cursor: pointer; transition: background var(--anim), color var(--anim); }
 .fp-pill button:hover { background: var(--bg-hover); color: var(--readable-fg, var(--fg)); }

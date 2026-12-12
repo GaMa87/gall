@@ -4,6 +4,10 @@
 
 ## 0.3.6 — 2026-12-12
 
+- Changed: on Windows the interface uses JetBrains Mono by default again, as before 0.3.5. With Segoe UI as the default, some titles were cut off. Segoe UI can still be chosen in **Settings › Font**.
+
+- Fixed: the star that pins a folder to the sidebar sits in the middle of its hover highlight again, and a pinned star keeps a darker outline so it stays visible on every accent colour. The folder name in the pane header no longer cuts off letters that reach below the line (`g`, `p`, `y`).
+
 - Fixed: on Linux with the proprietary NVIDIA driver, scrolling is smooth again. 0.3.5 started WebKit without its DMA-BUF renderer on every NVIDIA computer to avoid a driver crash, which made every frame go through the CPU. Gall no longer does that. If your NVIDIA driver still crashes in `glClearColor`, update the driver, or start Gall with `WEBKIT_DISABLE_DMABUF_RENDERER=1` (see *Linux with the proprietary NVIDIA driver* in the README).
 
 - Fixed: the Fedora COPR package builds again. Since 0.3.4 the RPM holds the Quick Share notices under `/usr/lib/Gall` and Tauri's GStreamer plugin, which the recipe failed on, so COPR stayed at 0.3.3.

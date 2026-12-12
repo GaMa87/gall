@@ -108,8 +108,8 @@ describe("fonts", () => {
     expect(fontStack("")).toBe("");
     expect(fontStack("Fira Code")).toBe('"Fira Code", system-ui, sans-serif');
   });
-  it("uses the system font by default only on Windows, and the bundled stack for JetBrains Mono", () => {
-    expect(defaultFontStack("windows")).toContain("Segoe UI");
+  it("uses JetBrains Mono by default on every platform, through the bundled stack", () => {
+    expect(defaultFontStack("windows")).toBe("");
     expect(defaultFontStack("linux")).toBe("");
     expect(defaultFontStack("macos")).toBe("");
     expect(defaultFontStack(undefined)).toBe("");
