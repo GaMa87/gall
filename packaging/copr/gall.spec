@@ -61,13 +61,20 @@ fi
 install -Dpm644 %{SOURCE1} %{buildroot}%{_licensedir}/%{name}/LICENSE
 
 : > packaged.files
-# Tauri resources in the RPM builds include the Quick Share service's notices.
+# Tauri resources in the RPM builds: the Quick Share service's notices and
+# the GStreamer plugin that lets WebKitGTK play media from Gall's own URL schemes.
+# Not printf: its format would read the %%dir that rpm leaves here as %d.
 for share_dir in %{_prefix}/lib/gall %{_prefix}/lib/Gall; do
+  [ -d "%{buildroot}$share_dir" ] || continue
+  echo "%%dir $share_dir" >> packaged.files
   for notices in quickshare-licenses.txt kuickshare-licenses.txt; do
     if [ -f "%{buildroot}$share_dir/$notices" ]; then
-      printf '%%dir %s\n%%license %s/%s\n' "$share_dir" "$share_dir" "$notices" >> packaged.files
+      echo "%%license $share_dir/$notices" >> packaged.files
     fi
   done
+  if [ -d "%{buildroot}$share_dir/gstreamer-1.0" ]; then
+    echo "$share_dir/gstreamer-1.0" >> packaged.files
+  fi
 done
 if [ -f "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/gall.svg" ]; then
   echo '%{_datadir}/icons/hicolor/scalable/apps/gall.svg' >> packaged.files
