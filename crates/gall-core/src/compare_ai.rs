@@ -620,9 +620,9 @@ fn run_program(
                 .into(),
         });
     };
-    let stderr = err_rx
-        .recv_timeout(Duration::from_millis(500))
-        .unwrap_or_default();
+    // As long as for the answer: on a busy system the reader may need more than a moment, and
+    // without it a failed program's message is lost.
+    let stderr = err_rx.recv_timeout(PIPE_GRACE).unwrap_or_default();
     if exceeded.load(Ordering::SeqCst) {
         return stop(Outcome::Malformed {
             reason: format!("the answer is longer than {MAX_ANSWER_BYTES} bytes"),

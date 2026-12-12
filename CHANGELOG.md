@@ -4,6 +4,8 @@
 
 ## 0.3.5 — 2026-12-12
 
+- Fixed: when the local model that explains a comparison fails, its message is shown also on a busy computer, instead of only its exit status.
+
 - Dependencies: updated lopdf 0.48, rar-rs 0.19 and the minor updates of the Rust (serde, rustls, ctrlc, cc) and npm (DOMPurify, @vitejs/plugin-react, Vite) groups. The app shell stays on windows 0.62 and windows-collections 0.3 while Tauri's webview2-com does.
 
 - Changed: folder icons are redrawn: a filled folder with a darker back and a front that lightens towards the top, in a brighter default colour. A special folder (`src`, `.git`, `docs`…) has its Catppuccin glyph pressed into the front in a darker shade of the folder colour, as in Finder, always the same size and centred, instead of a coloured badge in a dark ring that grew or shrank with the display scale.

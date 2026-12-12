@@ -5711,6 +5711,10 @@ mod tests {
             label: Some(label.into()),
         };
         let quick_result = quick(&root, source("filtered quick checkout"), "").unwrap();
+        // The new worktrees refresh their index in the background, which takes `index.lock`
+        // for a moment: the `git add` below must not run into it.
+        settle_index(&destination);
+        settle_index(Path::new(&quick_result.path));
         for checkout in [&destination, Path::new(&quick_result.path)] {
             assert_eq!(
                 fs::read_to_string(checkout.join("file.txt"))
