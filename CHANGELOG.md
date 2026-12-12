@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: the Fedora COPR package builds again. Since 0.3.4 the RPM holds the Quick Share notices under `/usr/lib/Gall` and Tauri's GStreamer plugin, which the recipe failed on, so COPR stayed at 0.3.3.
+
 ## 0.3.5 — 2026-12-12
 
 - Fixed: when the local model that explains a comparison fails, its message is shown also on a busy computer, instead of only its exit status.
