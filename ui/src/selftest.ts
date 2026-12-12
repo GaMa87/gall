@@ -1047,6 +1047,9 @@ export async function runSelfTest() {
     navigate(0, root + "/Sizes");
     await until(() => row(0, "big") && row(0, "small"), 4000);
     await focusPane(0);
+    // The first row is selected on entry, and Ctrl+Alt+S counts the selected folders: select both.
+    key("a", { ctrlKey: true });
+    await sleep(100);
     key("s", { ctrlKey: true, altKey: true });
     const size = (name: string) => row(0, name)?.querySelector(".fp-size-col")?.textContent?.trim() ?? "";
     const ok = await until(() => size("big") === "1.46 KB" && size("small") === "300 B", 5000);
@@ -1704,7 +1707,10 @@ export async function runSelfTest() {
     setFolderColor([alpha], blue);
     const tinted = await until(() => $<SVGElement>(".ficon-folder[data-tint]", row(0, "Alpha")!));
     log(!!tinted && tinted.dataset.tint === blue, "folder icon takes the colour", tinted?.dataset.tint ?? "none");
-    log(!!tinted && tinted.querySelector(".ff")?.getAttribute("fill") === blue, "the whole folder is filled with it");
+    // The front is a gradient that ends in the folder colour (`--fc`); the back is a darker shade of it.
+    const front = tinted?.querySelector(".ff")?.getAttribute("fill") ?? "";
+    const stops = tinted ? $$<SVGStopElement>("linearGradient stop", tinted).map((x) => x.getAttribute("stop-color")) : [];
+    log(!!tinted && tinted.style.getPropertyValue("--fc") === blue && front.startsWith("url(#") && stops.at(-1) === "var(--fc)", "the whole folder is filled with it", `--fc ${tinted?.style.getPropertyValue("--fc")}, front ${front}, stops ${stops.join(" ")}`);
     log($$<SVGElement>(".mcol-item .ficon-folder").some((t) => t.dataset.tint === blue), "folder columns use the colour too");
     await shot("23-folder-colour");
     setFolderColor([alpha], null);

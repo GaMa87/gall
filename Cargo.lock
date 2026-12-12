@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "gall"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "arboard",
  "block2",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "gall-compare"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "imara-diff",
  "serde",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "gall-core"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "base64 0.23.1",
  "bzip2-rs",
@@ -1813,7 +1813,7 @@ dependencies = [
 
 [[package]]
 name = "gall-portal"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "blocking",
  "serde_json",
