@@ -6,7 +6,7 @@
 
 - Changed: on Windows the interface uses JetBrains Mono by default again, as before 0.3.5. With Segoe UI as the default, some titles were cut off. Segoe UI can still be chosen in **Settings › Font**.
 
-- Fixed: the star that pins a folder to the sidebar sits in the middle of its hover highlight again, and a pinned star keeps a darker outline so it stays visible on every accent colour. The folder name in the pane header no longer cuts off letters that reach below the line (`g`, `p`, `y`).
+- Fixed: the star that pins a folder to the sidebar, the pane header's Undo and More buttons, the copy arrows in a folder comparison, the merge arrows in a diff and the window buttons sit in the middle of their hover highlight again, and a pinned star keeps a darker outline so it stays visible on every accent colour. With the Omarchy controls, a disabled icon button is dimmed instead of getting a dashed frame. The folder name in the pane header no longer cuts off letters that reach below the line (`g`, `p`, `y`).
 
 - Fixed: on Linux with the proprietary NVIDIA driver, scrolling is smooth again. 0.3.5 started WebKit without its DMA-BUF renderer on every NVIDIA computer to avoid a driver crash, which made every frame go through the CPU. Gall no longer does that. If your NVIDIA driver still crashes in `glClearColor`, update the driver, or start Gall with `WEBKIT_DISABLE_DMABUF_RENDERER=1` (see *Linux with the proprietary NVIDIA driver* in the README).
 
