@@ -1,4 +1,6 @@
 // Application actions: everything that changes state or touches the backend.
+import { followMoves } from "./resultSets";
+import { isSetPath } from "../core/resultSet";
 import { isAppBundle } from "../core/appBundle";
 import { archiveOf, createFormatFor, isArchiveUrl, opensAsFolder, type ArchiveFormat } from "../core/archive";
 import { api, events, setMediaBase, type FavCmd, type MarkCmd, type SessionCmd, type WorkspaceCmd } from "../api/ipc";
@@ -328,10 +330,19 @@ export async function bootstrap() {
 /** Registers the backend listeners, all at once. */
 function listen(): Promise<unknown> {
   return Promise.all([
+    // Collections follow their files when they are moved or renamed.
+    Promise.resolve(followMoves(events.pathMoved)),
     events.fsChanged(({ path, storm }) => {
       if (storm) setStormNotice(path);
       invalidateFolderSizes(path);
       emitFolderChanged(path, storm);
+    }),
+    // Another window saved settings: this one takes them over (its own saves are not echoed back).
+    events.settingsChanged(async ({ origin, settings }) => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      if (origin === getCurrentWindow().label) return;
+      if (JSON.stringify(getState().settings) === JSON.stringify(settings)) return;
+      setState({ settings: keyboardSettings(settings), keySeq: [], settingsRev: getState().settingsRev + 1 });
     }),
     events.task((ev) => {
       if (ev.state === "progress") {
@@ -1880,6 +1891,11 @@ export async function extract(paths: string[], dest: string, mode: "smart" | "fo
 /** Archives are browsed read-only: says so (once per attempt) and returns true for a
  *  destination folder or items inside one. */
 export function refuseInArchive(dirOrItems: string | string[], what = "change"): boolean {
+  // A collection is a list of files from many folders, not a place to put things in.
+  if (typeof dirOrItems === "string" && isSetPath(dirOrItems)) {
+    notify(tt("Can't {what} in a collection: it is a list of files from many folders, not a folder", { what }), "warn");
+    return true;
+  }
   const inside = typeof dirOrItems === "string" ? archiveOf(dirOrItems) : dirOrItems.map((p) => archiveOf(parent(p) ?? "")).find(Boolean);
   if (!inside) return false;
   notify(platformLabel(tt("Can't {what} inside “{value}”: archives open read-only. Copy items out (y y / Ctrl+C) or extract it.", { what, value: basename(inside) })), "warn");
@@ -2373,6 +2389,7 @@ export async function pasteAsLinks(b: number) {
 }
 
 export async function copyPaths(entries: FileEntry[], fallbackFolder: string) {
+  if (!entries.length && isSetPath(fallbackFolder)) return;
   const paths = entries.length ? entries.map((e) => e.path) : [fallbackFolder];
   try {
     const formatted = await Promise.all(paths.map((p) => api.pathFormat(p)));
@@ -2425,7 +2442,9 @@ function putFolderSize(path: string, v: FolderSize | null) {
   });
 }
 
-let sizeTicket = 0;
+// The backend keeps cancelled tickets of every window together, so each window counts from its own
+// start time: two windows never use the same ticket (a cancel in one would stop the other's job).
+let sizeTicket = Date.now() * 1000;
 /** Running calculation of each browser (or other owner, like the Properties window). */
 const sizeOwners = new Map<number | string, number>();
 const sizePending = new Map<number | string, string[]>();

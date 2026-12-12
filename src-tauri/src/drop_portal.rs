@@ -180,21 +180,44 @@ pub async fn drop_portal_offer(
                 "Offer requires absolute paths",
             ));
         }
-        let mut slot = active.lock().unwrap();
-        if slot.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "A Drop Portal offer is already active",
-            ));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        {
+            let mut slot = active.lock().unwrap();
+            if slot.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "A Drop Portal offer is already active",
+                ));
+            }
+            // Reserve the slot before releasing the lock so `drop_portal_cancel` on the UI
+            // thread never blocks on recursive filesystem scanning in `Offer::from_selection`.
+            *slot = Some(ActiveOffer {
+                recipient,
+                cancelled: cancelled.clone(),
+            });
         }
+        struct SlotGuard(Option<Arc<Mutex<Option<ActiveOffer>>>>);
+        impl Drop for SlotGuard {
+            fn drop(&mut self) {
+                if let Some(active) = self.0.take() {
+                    *active.lock().unwrap() = None;
+                }
+            }
+        }
+        let mut guard = SlotGuard(Some(active.clone()));
 
         let identity = identity(root)?;
         let offer = Offer::from_selection(&paths)?;
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Drop Portal offer cancelled",
+            ));
+        }
         let offer_id = offer.id();
         let deadline = Instant::now() + LIFETIME;
         let session = OfferSession::bind_nearby(recipient, deadline, offer)?;
         let port = session.local_addr()?.port();
-        let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancelled.clone();
         let worker_active = active.clone();
         std::thread::Builder::new()
@@ -219,10 +242,7 @@ pub async fn drop_portal_offer(
                 drop(session);
                 *worker_active.lock().unwrap() = None;
             })?;
-        *slot = Some(ActiveOffer {
-            recipient,
-            cancelled,
-        });
+        guard.0 = None;
         Ok(StartedOffer {
             port,
             expires_in_ms: deadline

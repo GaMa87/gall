@@ -148,7 +148,7 @@
   "workspace.dropPortalTitle": "Spusti v {name}",
   "pair.pairWithOther": "Poveži z drugim panelom",
   "pair.pairActive": "Poveži aktivni levi in desni zavihek",
-  "pair.pairActiveHint": "Poveže oba zavihka v živ most (Povezana ⇄, Tandem hoja 🔗 ali Tok →). Klik za povezavo, desni klik za izbiro načina ali spusti zavihek sem.",
+  "pair.pairActiveHint": "Poveže oba zavihka v živ most (Povezana 🔗, Tandem hoja ⇉ ali Tok →). Klik za povezavo, desni klik za izbiro načina ali spusti zavihek sem.",
   "pair.bridgeMode": "Način mostu para",
   "pair.bridgeHint": "Klik za preklop načina · srednji klik za razdružitev · desni klik za možnosti",
   "pair.descLinked": "skupaj aktivira oba povezana zavihka v obeh panelih",

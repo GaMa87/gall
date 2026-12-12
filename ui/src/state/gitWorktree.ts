@@ -4,6 +4,7 @@ import { api } from "../api/ipc";
 import { tt } from "../i18n";
 import { tildify } from "../core/path";
 import { insideWorktree, type CleanupCandidate, type WorktreePlace, type WorktreeSource, type WorktreeState } from "../core/gitWorktree";
+import type { RepositoryCheckout } from "../core/gitSubmodules";
 import type { LineRange } from "../core/gitFileHistory";
 import * as A from "./actions";
 import { refreshAll } from "./controllers";
@@ -81,25 +82,34 @@ export function worktreeMenu(path: string): MenuItem[] {
 
 /** The states of the worktrees on screen, asked one after the other and kept while they stay there. */
 export function useWorktreeStates(paths: string[], reloadKey?: unknown): Map<string, WorktreeState | null> {
-  const [states, setStates] = useState<Map<string, WorktreeState | null>>(new Map());
+  return useStates<WorktreeState>("git_worktree_state", paths, reloadKey);
+}
+/** The same for the repositories of the Submodules tab, with the commit and the tag they are at. */
+export function useCheckouts(paths: string[], reloadKey?: unknown): Map<string, RepositoryCheckout | null> {
+  return useStates<RepositoryCheckout>("git_repository_checkout", paths, reloadKey);
+}
+function useStates<T>(command: string, paths: string[], reloadKey: unknown): Map<string, T | null> {
+  const [states, setStates] = useState<Map<string, T | null>>(new Map());
   const known = useRef<{ key: unknown; asked: Set<string> }>({ key: undefined, asked: new Set() });
   useEffect(() => {
     let alive = true;
     if (known.current.key !== reloadKey) known.current = { key: reloadKey, asked: new Set() };
     const { asked } = known.current;
+    let pending: string | null = null;
     void (async () => {
       for (const path of paths) {
         if (!alive) return;
         if (asked.has(path)) continue;
-        asked.add(path);
-        const value = await invoke<WorktreeState>("git_worktree_state", { path }).catch(() => null);
-        // Asked for nothing: the next list asks again.
-        if (!alive) { asked.delete(path); return; }
+        asked.add(path); pending = path;
+        const value = await invoke<T>(command, { path }).catch(() => null);
+        if (!alive) return;
+        pending = null;
         setStates((old) => new Map(old).set(path, value));
       }
     })();
-    return () => { alive = false; };
-  }, [paths, reloadKey]);
+    // The answer on the way is dropped, so the next list, which starts right after this, asks again.
+    return () => { alive = false; if (pending !== null) asked.delete(pending); };
+  }, [command, paths, reloadKey]);
   return states;
 }
 
@@ -211,9 +221,9 @@ export function startChangeDrag(event: { dataTransfer: DataTransfer }, value: Ch
   event.dataTransfer.effectAllowed = "copyMove";
 }
 /** The sentence of the confirmation that names the key doing the same as a drop. */
-export function transferKeyboard(vim: boolean): string {
+export function transferKeyboard(): string {
   const command = gitCommands("files", getState().settings?.shortcuts ?? {}).find((item) => item.action === "file:w");
-  return tt("Keyboard equivalent: {command} ({key})", { command: command ? tt(command.label) : "file:w", key: (command && platformLabel(gitShownKey(command, vim))) || tt("Find a Git command…") });
+  return tt("Keyboard equivalent: {command} ({key})", { command: command ? tt(command.label) : "file:w", key: (command && platformLabel(gitShownKey(command))) || tt("Find a Git command…") });
 }
 const folderLabel = (value: string) => value.split(/[\\/]/).filter(Boolean).pop() ?? value;
 /**

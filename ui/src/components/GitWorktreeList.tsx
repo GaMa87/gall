@@ -12,13 +12,13 @@ import type { MenuItem } from "../state/store";
 
 type Worktree = { path: string; head: string; branch: string | null; bare: boolean; locked: boolean; prunable: boolean };
 type State = { repository: string | null; token: string; worktrees: Worktree[] };
-type Props = { path: string; reloadKey: unknown; busy: boolean; vim: boolean; onBusy: (busy: boolean) => void; onChanged: () => void; onCreate: () => void };
+type Props = { path: string; reloadKey: unknown; busy: boolean; onBusy: (busy: boolean) => void; onChanged: () => void; onCreate: () => void };
 
 const IGNORED = "Untracked or ignored files are present";
 const folderName = (value: string) => value.split(/[\\/]/).filter(Boolean).pop() ?? value;
 
 /** The Worktrees tab of the Git sidebar: every worktree of the repository, with open and remove. Create, lock and unlock stay in Repository tools. */
-export function GitWorktreeList({ path, reloadKey, busy, vim, onBusy, onChanged, onCreate }: Props) {
+export function GitWorktreeList({ path, reloadKey, busy, onBusy, onChanged, onCreate }: Props) {
   const [loaded, setLoaded] = useState<{ path: string; value: State } | null>(null);
   const [failure, setFailure] = useState<{ path: string; message: string } | null>(null);
   const request = useRef(0), currentPath = useRef(path);
@@ -92,7 +92,7 @@ export function GitWorktreeList({ path, reloadKey, busy, vim, onBusy, onChanged,
   const bring = async (change: ChangeDrag, tree: Worktree) => {
     if (busy) return;
     onBusy(true); setError("");
-    try { if (await sendToWorktree(change, { path: tree.path, label: tree.branch ?? folderName(tree.path) }, transferKeyboard(vim))) onChanged(); }
+    try { if (await sendToWorktree(change, { path: tree.path, label: tree.branch ?? folderName(tree.path) }, transferKeyboard())) onChanged(); }
     catch (e) { setError(String(e)); }
     finally { onBusy(false); await load(); }
   };
@@ -108,11 +108,11 @@ export function GitWorktreeList({ path, reloadKey, busy, vim, onBusy, onChanged,
   ];
   const keys = (e: React.KeyboardEvent, tree: Worktree) => {
     if (busy) return;
-    const { key, on } = gitPanelKey(["worktrees"], e, getState().settings?.shortcuts ?? {}, vim);
+    const key = gitPanelKey(["worktrees"], e, getState().settings?.shortcuts ?? {});
     if (key === " " || key === "Enter") { e.preventDefault(); e.stopPropagation(); open(tree); }
-    else if (on && key === "d") { e.preventDefault(); e.stopPropagation(); void remove(tree); }
-    else if (on && key === "n") { e.preventDefault(); e.stopPropagation(); onCreate(); }
-    else if (on && ["c", "g", "r", "t", "e"].includes(key)) {
+    else if (key === "d") { e.preventDefault(); e.stopPropagation(); void remove(tree); }
+    else if (key === "n") { e.preventDefault(); e.stopPropagation(); onCreate(); }
+    else if (["c", "g", "r", "t", "e"].includes(key)) {
       e.preventDefault(); e.stopPropagation();
       if (key === "c") compare(tree);
       else if (key === "g") cleanUp();

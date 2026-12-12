@@ -293,6 +293,12 @@ pub fn prepare_handoff(
         return HandoffDecision::ContinueBase;
     };
 
+    // An AppImage and a plain binary (such as a local build) share this data directory. Each
+    // runs and retires only an overlay of its own kind, so neither starts the other's update.
+    if active.is_appimage != appimage.is_some() {
+        return HandoffDecision::ContinueBase;
+    }
+
     if validate_version_dir_name(&active.version).is_err() {
         let _ = fs::remove_file(&active_path);
         return HandoffDecision::ContinueBase;
@@ -422,9 +428,7 @@ pub fn maybe_handoff_to_overlay(
         .env(BASE_EXE_ENV, &base_exe)
         .env(BASE_VERSION_ENV, &base_version);
     if is_appimage {
-        for key in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
-            cmd.env_remove(key);
-        }
+        crate::updater::install::strip_appimage_env(&mut cmd, true);
     }
     #[cfg(debug_assertions)]
     cmd.env_remove("GALL_UPDATER_TEST_VERSION");
@@ -559,6 +563,50 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
         assert_eq!(decision, HandoffDecision::ContinueBase);
         assert!(!active_overlay_path(&updates).exists());
         assert!(!ver_dir.exists());
+    }
+
+    #[test]
+    fn handoff_ignores_an_overlay_of_the_other_install_kind() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(t.path());
+        let updates = dirs.updates();
+        let ver_dir = updates.join("versions/0.9.0");
+        fs::create_dir_all(&ver_dir).unwrap();
+        fs::write(ver_dir.join("Gall.AppImage"), b"test").unwrap();
+        fs::write(ver_dir.join("Gall.AppImage.sig"), SIG_TEST).unwrap();
+        let overlay = ActiveOverlay {
+            version: "0.9.0".into(),
+            binary_rel: "versions/0.9.0/Gall.AppImage".into(),
+            sig_rel: "versions/0.9.0/Gall.AppImage.sig".into(),
+            is_appimage: true,
+            verified: true,
+            boot_attempts: 0,
+            previous_verified: None,
+        };
+        atomic_write_json(&active_overlay_path(&updates), &overlay).unwrap();
+
+        // A local build, older or newer than the AppImage's update, neither launches nor retires it.
+        let local = t.path().join("home/.local/bin/gall");
+        for version in ["0.3.0", "1.0.0"] {
+            let decision = prepare_handoff(PUBKEY, version, &dirs, Some(&local), None, false);
+            assert_eq!(decision, HandoffDecision::ContinueBase);
+            assert!(active_overlay_path(&updates).exists());
+            assert!(ver_dir.exists());
+        }
+
+        // A plain-binary overlay is not handed to an AppImage either.
+        let plain = ActiveOverlay {
+            is_appimage: false,
+            binary_rel: "versions/0.9.0/gall".into(),
+            sig_rel: "versions/0.9.0/gall.sig".into(),
+            ..overlay
+        };
+        atomic_write_json(&active_overlay_path(&updates), &plain).unwrap();
+        let appimage = t.path().join("Applications/Gall.AppImage");
+        let decision =
+            prepare_handoff(PUBKEY, "0.3.0", &dirs, Some(&local), Some(&appimage), false);
+        assert_eq!(decision, HandoffDecision::ContinueBase);
+        assert!(active_overlay_path(&updates).exists());
     }
 
     #[test]

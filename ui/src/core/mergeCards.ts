@@ -135,7 +135,8 @@ export const eolOf = (model: MergeModel): string =>
 /** Appends lines, ending the previous one with the file's terminator when it has none (a file without a final newline). */
 export function append(out: string[], part: string[], eol: string): void {
   if (part.length && out.length && !out[out.length - 1].endsWith("\n")) out[out.length - 1] += eol;
-  out.push(...part);
+  // A loop: spreading a very long stretch exceeds the engine's argument limit.
+  for (const line of part) out.push(line);
 }
 
 /** The lines of a chunk for a choice; null for a conflict with no choice yet. Mirrors `gall-core::merge`. */

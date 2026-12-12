@@ -19,6 +19,23 @@ pub struct Volume {
     pub removable: bool,
 }
 
+/// A size that older `lsblk` versions print as a string (`"500107862016"`) and newer ones as a number.
+fn number_or_string<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Size {
+        Number(u64),
+        Text(String),
+    }
+    Ok(match Option::<Size>::deserialize(d)? {
+        Some(Size::Number(n)) => Some(n),
+        Some(Size::Text(t)) => t.trim().parse().ok(),
+        None => None,
+    })
+}
+
 /// One row of `lsblk -J -b -l` (flat list; `pkname` links a node to its parent).
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
@@ -31,6 +48,7 @@ pub struct BlockDev {
     pub fstype: Option<String>,
     pub label: Option<String>,
     pub parttype: Option<String>,
+    #[serde(deserialize_with = "number_or_string")]
     pub size: Option<u64>,
     pub mountpoint: Option<String>,
     pub rm: Option<serde_json::Value>,
@@ -957,6 +975,18 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lsblk_sizes_are_read_as_numbers_or_strings() {
+        let json = r#"{"blockdevices":[
+            {"path":"/dev/sda","kname":"sda","type":"disk","size":500107862016,"rm":false},
+            {"path":"/dev/sdb","kname":"sdb","type":"disk","size":"1000204886016","rm":"0"},
+            {"path":"/dev/sr0","kname":"sr0","type":"rom","size":null}]}"#;
+        let devices = serde_json::from_str::<Lsblk>(json).unwrap().blockdevices;
+        assert_eq!(devices[0].size, Some(500_107_862_016));
+        assert_eq!(devices[1].size, Some(1_000_204_886_016));
+        assert_eq!(devices[2].size, None);
+    }
 
     fn parse(json: &str) -> Vec<BlockDev> {
         serde_json::from_str::<Lsblk>(json).unwrap().blockdevices

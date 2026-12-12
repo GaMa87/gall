@@ -12,6 +12,8 @@
 //   none  → default action (Settings › Behaviour › Default drop action)
 //   Ctrl  → copy · Shift → move · Alt → symbolic link
 //   ("ask" — show a menu — is available as a default action only)
+import { isSetPath, setIdOf } from "../core/resultSet";
+import { addToSet } from "./resultSets";
 import type React from "react";
 import { getState } from "./store";
 import { fail, named, notify, refreshUndo, showMenuAt, transfer } from "./actions";
@@ -46,6 +48,7 @@ interface Mods {
 let current: Internal | null = null;
 let mods: Mods = { known: false, ctrl: false, shift: false, alt: false };
 let poll: number | null = null;
+let pollGen = 0;
 
 // Last described drop target; lets the hint update when only a key changes.
 type EvMods = { ctrlKey: boolean; metaKey?: boolean; shiftKey: boolean; altKey: boolean };
@@ -83,11 +86,17 @@ function mountOf(p: string): string {
 }
 
 /** The action a drop performs right now, from held keys and the default setting. */
-export function currentAction(sources: string[], dest: string, ev?: { ctrlKey: boolean; metaKey?: boolean; shiftKey: boolean; altKey: boolean }): HintKind {
+export function currentAction(
+  sources: string[],
+  dest: string,
+  ev?: { ctrlKey: boolean; metaKey?: boolean; shiftKey: boolean; altKey: boolean },
+  overrideMods?: Mods,
+): HintKind {
   // Use GDK state when available; otherwise fall back to the event flags.
   // The self-test sets __gallEventMods to drive modifiers through events.
-  const useEvent = !mods.known || (globalThis as { __gallEventMods?: boolean }).__gallEventMods;
-  const m = useEvent ? { ctrl: !!(ev?.ctrlKey || ev?.metaKey), shift: !!ev?.shiftKey, alt: !!ev?.altKey } : mods;
+  const activeMods = overrideMods ?? mods;
+  const useEvent = !activeMods.known || (globalThis as { __gallEventMods?: boolean }).__gallEventMods;
+  const m = useEvent ? { ctrl: !!(ev?.ctrlKey || ev?.metaKey), shift: !!ev?.shiftKey, alt: !!ev?.altKey } : activeMods;
   if (m.alt) return "link";
   if (m.ctrl) return "copy";
   if (m.shift) return "move";
@@ -138,10 +147,12 @@ function refreshHint() {
 
 function startPolling() {
   if (poll !== null) return;
+  const gen = ++pollGen;
   const tick = () =>
     api
       .modifiers()
       .then((m) => {
+        if (gen !== pollGen) return;
         const changed = m.known !== mods.known || m.ctrl !== mods.ctrl || m.shift !== mods.shift || m.alt !== mods.alt;
         mods = m;
         if (changed) refreshHint();
@@ -152,6 +163,7 @@ function startPolling() {
 }
 
 function stopPolling() {
+  pollGen++;
   if (poll !== null) clearInterval(poll);
   poll = null;
   mods = { known: false, ctrl: false, shift: false, alt: false };
@@ -296,11 +308,21 @@ export function draggedPaths(dt: DataTransfer): string[] {
   if (current) return [];
   const uris = dt.getData("text/uri-list");
   if (uris) {
-    return uris
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.startsWith("file://"))
-      .map((l) => decodeURIComponent(l.slice(7).replace(/^localhost/, "")));
+    const out: string[] = [];
+    for (const raw of uris.split(/\r?\n/)) {
+      const l = raw.trim();
+      if (!l.startsWith("file://")) continue;
+      const body = l.slice(7).replace(/^localhost/i, "");
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(body);
+      } catch {
+        continue;
+      }
+      // Windows file URIs look like `file:///C:/dir/file` -> `C:/dir/file`.
+      out.push(decoded.replace(/^\/([A-Za-z]:[\\/])/, "$1"));
+    }
+    return out;
   }
   return [];
 }
@@ -364,6 +386,12 @@ export function dropInto(e: React.DragEvent, dest: string) {
   e.stopPropagation();
   // DataTransfer is only readable during the event: capture everything now.
   const paths = draggedPaths(e.dataTransfer).filter((p) => p !== dest);
+  // Dropping files on a collection adds them to it; nothing is copied or moved.
+  if (isSetPath(dest)) {
+    const id = setIdOf(dest);
+    if (id && paths.length) addToSet(id, paths);
+    return;
+  }
   const ev = { ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey };
   const at = { x: e.clientX, y: e.clientY };
   if (!paths.length) {
@@ -432,13 +460,14 @@ function performDrop(paths: string[], dest: string, ev: EvMods, at: { x: number;
     notify("Cannot move or copy a folder into itself", "warn");
     return;
   }
-  // Read the real modifier state once more at release time.
+  // Read the real modifier state once more at release time without overwriting global
+  // `mods`, which `endDrag()` resets synchronously right after the drop event.
+  const fallbackMods = mods;
   api
     .modifiers()
-    .catch(() => mods)
+    .catch(() => fallbackMods)
     .then((m) => {
-      mods = m;
-      const kind = currentAction(paths, dest, ev);
+      const kind = currentAction(paths, dest, ev, m);
       if (kind === "link") {
         linkInto(paths, dest);
       } else if (kind === "menu") {

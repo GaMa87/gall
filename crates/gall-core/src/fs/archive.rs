@@ -8,7 +8,7 @@
 
 use crate::error::{CoreError, IoContext, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -805,10 +805,14 @@ fn read_tar<R: Read>(r: R, stage: &Path, mode: ExtractMode, cancel: &AtomicBool)
                     let _ = w.set_permissions(fs::Permissions::from_mode(mode & 0o777));
                 }
                 if let Ok(mtime) = e.header().mtime() {
-                    if mtime > 0 {
-                        let _ = w.set_modified(
-                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime),
-                        );
+                    // The field is untrusted: a huge value must not overflow the time (a panic).
+                    if let Some(at) = (mtime > 0)
+                        .then(|| {
+                            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(mtime))
+                        })
+                        .flatten()
+                    {
+                        let _ = w.set_modified(at);
                     }
                 }
                 file_seq.insert(rel, seq);
@@ -880,6 +884,7 @@ fn read_zip<R: Read + Seek>(
         // parallel) while this thread goes on decompressing.
         let mut writers =
             (writer_count > 1).then(|| FileWriters::start(scope, writer_count, cancel));
+        let mut queued_paths: HashSet<PathBuf> = HashSet::new();
         // Write files and create real directories before installing archive links.
         let mut links = Vec::new();
         // Entries of a folder come one after another: create it once, not once per file.
@@ -911,6 +916,7 @@ fn read_zip<R: Read + Seek>(
                 let limit = SMALL_ENTRY as u64 + 1;
                 check((&mut f).take(limit).read_to_end(&mut start), cancel, "zip")?;
                 if start.len() <= SMALL_ENTRY {
+                    queued_paths.insert(out.clone());
                     let file = SmallFile {
                         out,
                         data: start,
@@ -926,6 +932,14 @@ fn read_zip<R: Read + Seek>(
                     continue;
                 }
                 // Larger than its header said: write it here, starting with what was read.
+            }
+            // If an earlier small entry for this exact path was queued to a writer thread,
+            // finish queued writes first so the later large entry wins without racing.
+            if queued_paths.contains(&out) {
+                if let Some(w) = writers.take() {
+                    w.finish()?;
+                }
+                queued_paths.clear();
             }
             let mut w = fs::File::create(&out).ctx("create", &out)?;
             io::Write::write_all(&mut w, &start).ctx("write", &out)?;
@@ -1839,6 +1853,32 @@ mod tests {
             fs::read_link(placed[0].join("shortcut")).unwrap(),
             Path::new("notes.txt")
         );
+    }
+
+    #[test]
+    fn a_tar_entry_with_an_enormous_mtime_extracts_without_panicking() {
+        let t = tempfile::tempdir().unwrap();
+        let archive = t.path().join("late.tar");
+        {
+            let mut b = tar::Builder::new(fs::File::create(&archive).unwrap());
+            let mut h = tar::Header::new_gnu();
+            h.set_size(2);
+            h.set_mode(0o644);
+            h.set_mtime(u64::MAX);
+            b.append_data(&mut h, "late.txt", &b"hi"[..]).unwrap();
+            b.finish().unwrap();
+        }
+        let out = t.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let placed = extract(
+            &archive,
+            &out,
+            ExtractMode::Folder,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(fs::read(placed[0].join("late.txt")).unwrap(), b"hi");
     }
 
     #[test]

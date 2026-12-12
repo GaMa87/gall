@@ -11,13 +11,34 @@ export function splitMessage(message: string): { subject: string; body: string }
   return { subject: text.slice(0, at), body: text.slice(at + 1).replace(/^\n+/, "") };
 }
 
+/** Host and `owner/repo` path of a network remote URL, without credentials or `.git`; null for local paths. */
+function parseRemote(remoteUrl: string): { host: string; repository: string; web: string } | null {
+  const match = /^(?:(https?):\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|git:\/\/|[\w.-]+@)([^/:]+)(:\d+)?[/:](.+?)(?:\.git)?\/?$/.exec(remoteUrl.trim());
+  if (!match) return null;
+  const scheme = match[1]?.toLowerCase(), host = match[2].toLowerCase(), repository = match[4].replace(/^\/+/, "");
+  if (!/^[\w.-]+\/[\w./-]+$/.test(repository)) return null;
+  // Only an HTTP(S) port belongs to the web server; an SSH port does not.
+  const web = `${scheme ?? "https"}://${host}${scheme ? match[3] ?? "" : ""}`;
+  return { host, repository, web };
+}
+
+/**
+ * Web page of the repository a remote points to. An SSH or git:// remote is assumed to be served over HTTPS on the same
+ * host, which holds for GitHub, GitLab, Bitbucket, Gitea/Forgejo and most self-hosted servers; null for local paths.
+ */
+export function repositoryWebUrl(remoteUrl: string): string | null {
+  const remote = parseRemote(remoteUrl);
+  if (!remote) return null;
+  const azure = remote.host === "ssh.dev.azure.com" && /^v3\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(remote.repository);
+  if (azure) return `https://dev.azure.com/${azure[1]}/${azure[2]}/_git/${azure[3]}`;
+  return `${remote.web}/${remote.repository}`;
+}
+
 /** Web URL of a commit for the well-known hosts; null for anything else (self-hosted, local paths). */
 export function commitUrl(remoteUrl: string, id: string): string | null {
-  const url = remoteUrl.trim();
-  const match = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|git:\/\/|git@)([^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?\/?$/.exec(url);
-  if (!match) return null;
-  const host = match[1].toLowerCase(), repository = match[2].replace(/^\/+/, "");
-  if (!/^[\w.-]+\/[\w./-]+$/.test(repository)) return null;
+  const remote = parseRemote(remoteUrl);
+  if (!remote) return null;
+  const { host, repository } = remote;
   if (host === "github.com" || host === "codeberg.org") return `https://${host}/${repository}/commit/${id}`;
   if (host === "gitlab.com") return `https://${host}/${repository}/-/commit/${id}`;
   if (host === "bitbucket.org") return `https://${host}/${repository}/commits/${id}`;

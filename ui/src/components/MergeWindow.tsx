@@ -36,7 +36,7 @@ const SCROLL_CHUNK = 12 * ROW_HEIGHT;
  * around them) exist in the document, whatever the number of lines. A column shorter than the others is blank at the
  * bottom; every column scrolls together because they are the cells of the same rows.
  */
-export function MergeWindow({ columns, labels, classes, syntax, offsets, vim }: { columns: string[][]; labels: string[]; classes: string[]; syntax?: (SyntaxHighlight | null)[]; offsets?: number[]; vim: boolean }) {
+export function MergeWindow({ columns, labels, classes, syntax, offsets }: { columns: string[][]; labels: string[]; classes: string[]; syntax?: (SyntaxHighlight | null)[]; offsets?: number[] }) {
   const count = rowCount(columns);
   // Keep the scroll width stable while most rows are off screen. The grid can
   // also grow to fit the actual glyphs if a font needs more room for a visible row.
@@ -79,7 +79,7 @@ export function MergeWindow({ columns, labels, classes, syntax, offsets, vim }: 
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           // Keep native scrolling in this pane rather than stepping conflicts.
           event.stopPropagation();
-        } else if (vim && (event.key === "j" || event.key === "k")) {
+        } else if (event.key === "j" || event.key === "k") {
           event.preventDefault();
           event.stopPropagation();
           event.currentTarget.scrollTop += event.key === "j" ? ROW_HEIGHT : -ROW_HEIGHT;

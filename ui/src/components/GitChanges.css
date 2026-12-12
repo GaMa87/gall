@@ -33,3 +33,10 @@
 .gc-diff-line mark.patch-token { color: inherit; border-radius: var(--radius-xs); background: color-mix(in srgb, currentColor 26%, transparent); }
 .gc-diff-line.fmt:not(.chosen) { color: var(--readable-fg-dim, var(--fg-dim)); background: color-mix(in srgb, var(--fg-dim) 7%, transparent); }
 .gc-generated { padding: 4px 10px; font-size: 11px; color: var(--readable-fg-dim, var(--fg-dim)); display: flex; gap: 6px; align-items: baseline; }
+/* Submodules checked out away from their recorded commit, under the changed files. */
+.gc-moved-item { display: flex; align-items: center; gap: 10px; padding: 7px 9px; flex-wrap: wrap; }
+.gc-moved-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.gc-moved-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gc-moved-text small { font-size: 10px; color: var(--readable-fg-dim, var(--fg-dim)); font-family: var(--mono, monospace); }
+.gc-moved-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.gc-moved-actions button { font-size: 11px; padding: 3px 7px; }

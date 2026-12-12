@@ -168,6 +168,7 @@ windows	an image of a commit	0.60
 windows	blame	2.15
 windows	branches that remember changes	0.83
 windows	checkout another branch	10.68
+windows	checkout of a repository in the Submodules tab	2.08
 windows	cherry-pick 3 commits	7.66
 windows	cherry-pick a commit	5.29
 windows	commit as a patch	0.70
@@ -246,12 +247,13 @@ windows-wsl	an image of a commit	1.50
 windows-wsl	blame	4.49
 windows-wsl	branches that remember changes	0.22
 windows-wsl	checkout another branch	3.48
+windows-wsl	checkout of a repository in the Submodules tab	1.00
 windows-wsl	cherry-pick 3 commits	4.88
-windows-wsl	cherry-pick a commit	2.91
+windows-wsl	cherry-pick a commit	4.00
 windows-wsl	commit as a patch	1.95
 windows-wsl	commit details	0.03
 windows-wsl	commit diff	1.66
-windows-wsl	commit the staged files	2.92
+windows-wsl	commit the staged files	4.00
 windows-wsl	commits for the diff picker	0.30
 windows-wsl	commits of the staged changes	4.17
 windows-wsl	conflict forecast of a branch	1.56
@@ -291,7 +293,7 @@ windows-wsl	repository snapshot	2.69
 windows-wsl	search: abbreviated hash	1.56
 windows-wsl	search: author in the whole history	1.14
 windows-wsl	search: file in the whole history	28.84
-windows-wsl	search: message in the whole history	1.07
+windows-wsl	search: message in the whole history	1.60
 windows-wsl	selectable patch of a changed file	2.53
 windows-wsl	stage a file	2.08
 windows-wsl	stage selected lines	4.42

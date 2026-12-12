@@ -110,37 +110,32 @@ export async function runRenderingSelfTest(t: typeof gitSelftest) {
           const ring = tab && /([\d.]+)px\s+inset/.exec(getComputedStyle(tab).boxShadow);
           log(!!ring && Math.floor(parseFloat(ring[1]) * dpr() + 1e-6) === 1 && parseFloat(ring[1]) * dpr() < 1.1, `${tag}: the active tab ring is one device pixel`, ring ? `${(parseFloat(ring[1]) * dpr()).toFixed(3)} device px` : "no ring");
         }
-        // Folder emblems stay inside the icon's box and do not reach past the folder on the right, and the
-        // gap between icon and name is the same on every row.
+        // Folder glyphs are pressed into the front of the folder: inside it, centred, the same share of the icon.
         const withEmblem = $$(".ficon-folder").filter((svg) => svg.querySelector("g[data-emblem]") && svg.getBoundingClientRect().width > 0); // hidden panes have none
+        const strokeOf = (svg: Element) => parseFloat(getComputedStyle(svg as HTMLElement).getPropertyValue("--fe-stroke")) || 1;
         const protruding = withEmblem.filter((svg) => {
-          const box = svg.getBoundingClientRect();
-          const mark = svg.querySelector("g[data-emblem] > g:not(.fe-halo)")!.getBoundingClientRect();
-          const body = svg.querySelector(".ff")!.getBoundingClientRect();
-          const k = Number(/scale\((\d+)\)/.exec(svg.querySelector("g[data-emblem]")!.getAttribute("transform") ?? "")?.[1] ?? 1);
-          const half = (0.5 * k) / dpr(); // the strokes are centred on the outline of the glyph
-          return mark.right + half > body.right + 0.01 || mark.bottom + half > box.bottom + 0.01 || mark.left < box.left - 0.01 || mark.top < box.top - 0.01;
+          const mark = svg.querySelector("g[data-emblem]")!.getBoundingClientRect();
+          const front = svg.querySelector(".ff")!.getBoundingClientRect();
+          const k = Number(/scale\(([\d.]+)\)/.exec(svg.querySelector("g[data-emblem]")!.getAttribute("transform") ?? "")?.[1] ?? 1);
+          const half = (strokeOf(svg) * k) / 2 / dpr(); // the strokes are centred on the outline of the glyph
+          return mark.right + half > front.right + 0.01 || mark.bottom + half > front.bottom + 0.01 || mark.left - half < front.left - 0.01 || mark.top - half < front.top - 0.01;
         });
-        const why = (svg: Element) => { const box = svg.getBoundingClientRect(); const mark = svg.querySelector("g[data-emblem] > g:not(.fe-halo)")!.getBoundingClientRect(); const body = svg.querySelector(".ff")!.getBoundingClientRect(); const d = dpr(); return `${svg.parentElement?.parentElement?.className.toString().split(" ")[0]} box ${(box.width * d).toFixed(1)}px emblem ${svg.querySelector("g[data-emblem]")!.getAttribute("transform")} dRight ${((mark.right - body.right) * d).toFixed(2)} dBottom ${((mark.bottom - box.bottom) * d).toFixed(2)} dLeft ${((mark.left - box.left) * d).toFixed(2)} dTop ${((mark.top - box.top) * d).toFixed(2)}`; };
-        log(withEmblem.length > 0 && protruding.length === 0, `${tag}: folder emblems stay inside the icon and the folder's right edge`, `${protruding.length}/${withEmblem.length} protrude: ${protruding.slice(0, 3).map(why).join(" | ")}`);
+        const why = (svg: Element) => { const mark = svg.querySelector("g[data-emblem]")!.getBoundingClientRect(); const front = svg.querySelector(".ff")!.getBoundingClientRect(); const d = dpr(); return `${svg.parentElement?.parentElement?.className.toString().split(" ")[0]} front ${(front.width * d).toFixed(1)}px emblem ${svg.querySelector("g[data-emblem]")!.getAttribute("transform")} dRight ${((mark.right - front.right) * d).toFixed(2)} dBottom ${((mark.bottom - front.bottom) * d).toFixed(2)} dLeft ${((mark.left - front.left) * d).toFixed(2)} dTop ${((mark.top - front.top) * d).toFixed(2)}`; };
+        log(withEmblem.length > 0 && protruding.length === 0, `${tag}: folder glyphs stay inside the front of the folder`, `${protruding.length}/${withEmblem.length} protrude: ${protruding.slice(0, 3).map(why).join(" | ")}`);
         const gaps = $$(".fp-list [data-path]", firstBrowser ?? document).map((row) => {
           const ic = row.querySelector(".ficon");
           const name = row.querySelector(".txt");
           return ic && name ? Math.round((name.getBoundingClientRect().left - ic.getBoundingClientRect().right) * dpr() * 100) / 100 : NaN;
         }).filter(Number.isFinite);
         log(gaps.length > 4 && new Set(gaps).size === 1, `${tag}: the gap between icon and name is the same on every row`, `${[...new Set(gaps)].join(", ")} device px over ${gaps.length} rows`);
-        // A list row's emblem is drawn at a whole number of device pixels per unit, so it is never smaller than
-        // the Catppuccin art at 100 %: at least one device pixel per unit of its own glyph. The first emblem is not
-        // always git (6.5 units): in a linked worktree `.git` is a file, so the first folder with an emblem is another
-        // one (6.0 units), which a fixed 6.4 device px threshold wrongly failed at 100 % and 125 %.
-        const emblem = withEmblem.find((svg) => firstBrowser?.contains(svg))?.querySelector("g[data-emblem] > g:not(.fe-halo)");
-        const emblemDev = emblem ? emblem.getBoundingClientRect().width * dpr() : 0;
-        const emblemUnits = emblem instanceof SVGGraphicsElement ? emblem.getBBox().width : 0;
-        log(!!emblem && emblemUnits > 0 && emblemDev >= emblemUnits - 0.05, `${tag}: a list folder emblem is at least as large as the 16 px Catppuccin art`, `${emblemDev.toFixed(1)} device px for ${emblemUnits.toFixed(1)} units`);
+        // A list row's glyph is at least a third of the icon wide at every scale, so it stays legible.
+        const listFolder = withEmblem.find((svg) => firstBrowser?.contains(svg));
+        const share = listFolder ? listFolder.querySelector("g[data-emblem]")!.getBoundingClientRect().width / listFolder.getBoundingClientRect().width : 0;
+        log(!!listFolder && share >= 0.3, `${tag}: a list folder glyph is at least a third of the icon wide`, `${(share * 100).toFixed(0)} %`);
         log(true, `${tag}: first pane bars`, [".fp-head", ".fp-nav", ".fp-hrow", ".fp-list"].map((q) => { const el = firstBrowser?.querySelector(q); return `${q}:${el ? rectInfo(el) : "none"}`; }).join(" "));
         log(true, `${tag}: off-grid icon parents`, icons.map((el) => `${el.parentElement?.parentElement?.className}`).join(" | "));
         await shot(`rendering-${tag}`);
-        t.note(`SCREENSHOT rendering-${tag}.png: expected crisp hairlines, folder icons with legible emblems, and a continuous pane frame.`);
+        t.note(`SCREENSHOT rendering-${tag}.png: expected crisp hairlines, filled folders with glyphs pressed into the front, and a continuous pane frame.`);
         await gitFocusFrame(tag);
       }
       await getCurrentWebview().setZoom(1).catch(() => {});

@@ -126,12 +126,13 @@ export function resolveRel(baseDir: string, href: string): string | null {
  */
 export async function renderMarkdown(text: string, path: string, fileUrl: (p: string) => string): Promise<DocumentFragment> {
   const [md, { default: DOMPurify }] = await Promise.all([markdownIt(), import("dompurify")]);
+  // DOMPurify returns null when it refuses the whole input: render nothing then.
   const frag = DOMPurify.sanitize(md.render(text), {
     ...MARKDOWN_SANITIZE_OPTIONS,
     FORBID_TAGS: [...MARKDOWN_SANITIZE_OPTIONS.FORBID_TAGS],
     FORBID_ATTR: [...MARKDOWN_SANITIZE_OPTIONS.FORBID_ATTR],
     RETURN_DOM_FRAGMENT: true,
-  });
+  }) ?? document.createDocumentFragment();
   const baseDir = parent(path) ?? path;
 
   const seen = new Map<string, number>();

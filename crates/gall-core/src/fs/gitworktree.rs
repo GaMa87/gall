@@ -23,10 +23,22 @@ pub struct Workspace {
     pub edit_stop: bool,
     pub merging: bool,
     pub changes: Vec<Change>,
+    /// Submodules checked out at another commit than the recorded one. They are not in
+    /// `changes`: Stage all leaves their pointers alone, and they block no checkout.
+    pub moved_submodules: Vec<MovedSubmodule>,
     pub token: String,
     pub head: String,
     pub subject: String,
     pub message: String,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedSubmodule {
+    pub path: String,
+    /// The commit the index records.
+    pub recorded: String,
+    /// The commit checked out in the submodule; empty when it cannot be read.
+    pub checked_out: String,
 }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +52,8 @@ pub enum IndexAction {
     Discard,
     Ignore,
     Exclude,
+    /// Records the commit a moved submodule is checked out at (`git add <module>`).
+    StagePointer,
 }
 
 fn protect_filtered_path(root: &Path, file: &str) -> Result<()> {
@@ -108,6 +122,7 @@ struct Seen {
     head: String,
     index: String,
     changes: Vec<Change>,
+    moved: Vec<MovedSubmodule>,
     /// Size and modification time of the index file before it was read.
     index_file: Stamp,
     /// Content digests of the paths changed at the last look, read while the changes were
@@ -146,10 +161,12 @@ fn see(path: &Path) -> Result<Seen> {
             })
         });
         let changes = changes(path);
+        let (changes, moved) = changes?;
         Ok(Seen {
             head: super::gitgraph::joined(head)?,
             index: super::gitgraph::joined(index)??,
-            changes: changes?,
+            changes,
+            moved,
             index_file,
             early: early.and_then(|early| early.join().ok()),
             early_stat: early_stat.and_then(|early| early.join().ok().flatten()),
@@ -169,6 +186,11 @@ fn token_of(path: &Path, seen: &Seen, merge_heads: Option<&[u8]>) -> Result<Stri
         change.path.hash(&mut hash);
         change.index.hash(&mut hash);
         change.worktree.hash(&mut hash);
+    }
+    for module in &seen.moved {
+        module.path.hash(&mut hash);
+        module.recorded.hash(&mut hash);
+        module.checked_out.hash(&mut hash);
     }
     // In WSL one `stat` in the distribution covers every path. Reading each one over 9P
     // is slow, and symlinks there are reparse points that Windows cannot classify.
@@ -280,8 +302,8 @@ fn verified(path: &Path, expected: &str, merge_heads: Option<&[u8]>) -> Result<S
     }
     Ok(seen)
 }
-fn changes(path: &Path) -> Result<Vec<Change>> {
-    let raw = super::gitgraph::status_z(path)?;
+fn changes(path: &Path) -> Result<(Vec<Change>, Vec<MovedSubmodule>)> {
+    let (raw, moved) = super::gitgraph::status_parts(path)?;
     if raw.contains('\u{fffd}') {
         return Err(CoreError::Other(
             "Git paths with invalid UTF-8 are not supported".into(),
@@ -307,7 +329,25 @@ fn changes(path: &Path) -> Result<Vec<Change>> {
             worktree,
         });
     }
-    Ok(out)
+    let moved = moved
+        .into_iter()
+        .map(|module| {
+            let folder = path.join(&module.path);
+            let checked_out = super::gitfacts::head_id(&folder)
+                .or_else(|| {
+                    git(&folder, &["rev-parse", "--verify", "-q", "HEAD"])
+                        .ok()
+                        .map(|id| id.trim().to_owned())
+                })
+                .unwrap_or_default();
+            MovedSubmodule {
+                path: module.path,
+                recorded: module.recorded,
+                checked_out,
+            }
+        })
+        .collect();
+    Ok((out, moved))
 }
 pub fn workspace(path: &Path) -> Result<Workspace> {
     let (root, merge_heads) = index_root(path, true)?;
@@ -326,6 +366,7 @@ pub fn workspace(path: &Path) -> Result<Workspace> {
             token: token_of(&root, &seen, merge_heads.as_deref())?,
             head: seen.head,
             changes: seen.changes,
+            moved_submodules: seen.moved,
             subject: subject.trim_end().to_owned(),
             message: message.trim_end().to_owned(),
         })
@@ -347,6 +388,7 @@ pub fn index_action(
     let allow_merge = matches!(
         action,
         IndexAction::Stage
+            | IndexAction::StagePointer
             | IndexAction::Unstage
             | IndexAction::StageAll
             | IndexAction::UnstageAll
@@ -463,6 +505,17 @@ fn index_action_now(
             }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             git(root, &args)?;
+        }
+        IndexAction::StagePointer => {
+            let module = seen
+                .moved
+                .iter()
+                .find(|module| Some(module.path.as_str()) == file)
+                .ok_or_else(|| {
+                    CoreError::Other("This submodule is no longer at another commit".into())
+                })?;
+            super::gitprogress::report_phase("Staging changes", Some(module.path.clone()));
+            git(root, &["add", "--", &format!(":(literal){}", module.path)])?;
         }
         IndexAction::UnstageAll => {
             super::gitprogress::report_phase("Unstaging changes", None);
@@ -640,7 +693,7 @@ fn append_rule(target: &Path, rule: &str, same: &[String]) -> Result<()> {
 }
 pub fn patch(path: &Path, file: &str, staged: bool) -> Result<String> {
     let (root, _) = index_root(path, true)?;
-    patch_of(&root, &changes(&root)?, file, staged)
+    patch_of(&root, &changes(&root)?.0, file, staged)
 }
 /// The patch of `file`, one entry of the change `list` of the work tree `root`.
 fn patch_of(root: &Path, list: &[Change], file: &str, staged: bool) -> Result<String> {
@@ -2546,5 +2599,34 @@ mod tests {
         );
         assert_eq!(git(root, &["show", ":a.txt"]).unwrap(), "changed\n");
         assert_eq!(git(root, &["show", ":new.txt"]).unwrap(), "new\n");
+        // The moved module is listed apart from the changes, and its pointer can be staged.
+        let moved_to = git(&module, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        let state = workspace(root).unwrap();
+        assert!(state.changes.iter().all(|c| c.path != "module [x]"));
+        assert_eq!(state.moved_submodules.len(), 1);
+        assert_eq!(state.moved_submodules[0].path, "module [x]");
+        assert_eq!(state.moved_submodules[0].checked_out, moved_to);
+        assert!(pointer.contains(&state.moved_submodules[0].recorded));
+        // The graph view (its own status read) reports the same module.
+        let view = crate::fs::gitrepository::graph_view(root, false, false, 10, None).unwrap();
+        assert_eq!(view.graph.moved_submodules.len(), 1);
+        assert_eq!(view.graph.moved_submodules[0].path, "module [x]");
+        index_action(
+            root,
+            IndexAction::StagePointer,
+            Some("module [x]"),
+            "",
+            &state.token,
+        )
+        .unwrap();
+        let state = workspace(root).unwrap();
+        assert!(state.moved_submodules.is_empty());
+        assert!(state
+            .changes
+            .iter()
+            .any(|c| c.path == "module [x]" && c.index == 'M'));
     }
 }

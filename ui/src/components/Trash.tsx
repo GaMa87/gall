@@ -97,6 +97,10 @@ export function TrashWindow() {
     });
   }, [items, filter, sort]);
 
+  // The anchor is a row index: when the filter, the sort or the list itself changes, it would
+  // point at another row and a shift-click would select the wrong range.
+  useEffect(() => setAnchor(null), [rows]);
+
   const picked = rows.filter((e) => sel.has(e.id));
   const total = (items ?? []).reduce((n, e) => n + e.size, 0);
   const what = (list: TrashEntry[]) => (list.length === 1 ? `“${list[0].name}”` : A.items(list.length));

@@ -142,7 +142,7 @@
   "workspace.dropPortalTitle": "Soltar en {name}",
   "pair.pairWithOther": "Vincular con el otro panel",
   "pair.pairActive": "Vincular pestañas activas izquierda y derecha",
-  "pair.pairActiveHint": "Une ambas pestañas en un puente vivo (Vinculadas ⇄, Tándem 🔗 o Flujo →). Clic para vincular, clic derecho para elegir modo o suelta una pestaña aquí.",
+  "pair.pairActiveHint": "Une ambas pestañas en un puente vivo (Vinculadas 🔗, Tándem ⇉ o Flujo →). Clic para vincular, clic derecho para elegir modo o suelta una pestaña aquí.",
   "pair.bridgeMode": "Modo de puente",
   "pair.bridgeHint": "Clic para cambiar modo · clic central para desvincular · clic derecho para opciones",
   "pair.descLinked": "activa ambas pestañas vinculadas juntas en los dos paneles",

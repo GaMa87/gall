@@ -141,9 +141,19 @@ function MenuList({ items, anchor, onClose, depth = 0, active = true, onBack, st
       if (k === "Escape" || (k === "ArrowLeft" && (depth > 0 || vim))) {
         if (depth > 0 && onBack) onBack();
         else onClose();
-      } else if (k === "ArrowDown") setKb((k) => usable[(usable.indexOf(k) + 1) % usable.length]);
-      else if (k === "ArrowUp") setKb((k) => usable[(usable.indexOf(k) - 1 + usable.length) % usable.length]);
-      else if ((k === "ArrowRight" || k === "Enter") && cur?.submenu) openSub(kb, true);
+      } else if (k === "ArrowDown") {
+        if (!usable.length) return;
+        setKb((prev) => {
+          const at = usable.indexOf(prev);
+          return usable[at < 0 ? 0 : (at + 1) % usable.length];
+        });
+      } else if (k === "ArrowUp") {
+        if (!usable.length) return;
+        setKb((prev) => {
+          const at = usable.indexOf(prev);
+          return usable[at <= 0 ? usable.length - 1 : at - 1];
+        });
+      } else if ((k === "ArrowRight" || k === "Enter") && cur?.submenu) openSub(kb, true);
       else if ((k === "Enter" || (vim && k === "ArrowRight")) && cur) {
         (primaryMod(e) && cur.ctrl ? cur.ctrl.run : cur.run)?.();
         onClose();
@@ -824,7 +834,7 @@ function OverlayWindow({ o }: { o: Overlay }) {
     case "favoritesImport": return <FavoritesImportDialog />;
     // Keyed by its sources: DiffView keeps them in state, so a new pair needs a fresh instance.
     case "diff": return <DiffView key={JSON.stringify([o.a, o.b, o.wait])} a={o.a} b={o.b} back={o.back} wait={o.wait} />;
-    case "dircmp": return <DirCompare left={o.left} right={o.right} wait={o.wait} />;
+    case "dircmp": return <DirCompare key={JSON.stringify([o.left, o.right, o.wait])} left={o.left} right={o.right} wait={o.wait} />;
     case "applyPatch": return <PatchImport root={o.root} text={o.text} file={o.file} back={o.back} />;
     case "standaloneMerge": return <StandaloneMerge key={JSON.stringify([o.base, o.left, o.right, o.waitOutput])} base={o.base} left={o.left} right={o.right} waitOutput={o.waitOutput} />;
     case "matrix": return <SimilarityMatrix paths={o.paths} />;

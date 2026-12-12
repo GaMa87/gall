@@ -80,7 +80,7 @@ const TIP_GROUPS: { title: string; icon: string; tips: Tip[] }[] = [
   },
   {
     title: "Git", icon: "history", tips: [
-      { title: "Git workspace", body: (k) => <>{k("gitGraph")} (or a click on the Git status at the bottom) opens the repository: history graph, single-line staging, commits, branches, stashes, rebase and a conflict editor. With Vim keys on, <kbd>?</kbd> there lists the keys of the focused panel; otherwise use its ? button.</> },
+      { title: "Git workspace", body: (k) => <>{k("gitGraph")} (or a click on the Git status at the bottom) opens the repository: history graph, single-line staging, commits, branches, stashes, rebase and a conflict editor. Its lazygit-style keys work in every keyboard profile; <kbd>?</kbd> there lists the keys of the focused panel.</> },
       { title: "Browse history safely", body: () => <>Selecting commits never changes your files. Checkout is an explicit action that offers to stash, commit or discard local changes, and rewritten history keeps a recovery reference.</> },
     ],
   },

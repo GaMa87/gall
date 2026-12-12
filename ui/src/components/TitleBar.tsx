@@ -13,6 +13,8 @@ import { useStore } from "../state/store";
 import { copyPaths, openOverlay, setLayout } from "../state/actions";
 import { useKeyLabels } from "../state/keyLabels";
 import { tildify } from "../core/path";
+import { isSetPath, setIdOf } from "../core/resultSet";
+import { getSet } from "../state/resultSets";
 import { IS_MAC } from "../core/keymap";
 import { Icon } from "./Icon";
 import { PanelMap } from "./PanelMap";
@@ -87,7 +89,7 @@ export function TitleBar() {
 
   const br = session?.browsers[session.activeBrowser];
   const path = br?.tabs[br.active]?.path ?? "";
-  const shown = tildify(path, home);
+  const shown = isSetPath(path) ? `▦ ${getSet(setIdOf(path) ?? "")?.name ?? ""}` : tildify(path, home);
 
   const floatingWorkspace = useStore((s) => s.omarchy?.floatingWorkspace ?? false);
   // macOS hides the traffic lights in full screen, so their room goes too.
@@ -172,7 +174,7 @@ export function TitleBar() {
         </div>
         <WorkspaceSwitcher />
         <div className="tb-path-wrap">
-          {path && <button className="tb-path" title={`${path}\nClick to copy`} onClick={() => copyPaths([], path)}>{shown}</button>}
+          {path && <button className="tb-path" title={`${path}\nClick to copy`} onClick={() => !isSetPath(path) && copyPaths([], path)}>{shown}</button>}
         </div>
       </div>
       <PanelMap />

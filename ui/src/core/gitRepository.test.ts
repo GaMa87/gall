@@ -73,7 +73,7 @@ it("footer key hints only advertise keys that really exist in that panel", () =>
   for (const context of Object.keys(contextHints) as GitContext[]) {
     expect(contextHints[context].length).toBeGreaterThan(0);
     // Details keys j/d/v are handled locally by the details panel and are not Git commands.
-    if (context === "details" || context === "tools" || context === "worktrees") continue;
+    if (context === "details" || context === "tools" || context === "worktrees" || context === "submodules") continue;
     for (const [key] of contextHints[context]) expect(gitCommandForKey(context, key), `${context} ${key}`).toBeDefined();
   }
   expect(gitHints("history")).toContainEqual({ key: "r", label: "reword" });
@@ -91,7 +91,7 @@ it("maps every key context to exactly one visible panel", () => {
   expect(gitPanelOf("files")).toBe("changes");
   expect(gitPanelOf("details")).toBe("details");
   expect(gitPanelOf("tools")).toBe("tools");
-  for (const context of ["branches", "tags", "stashes", "remotes", "worktrees", "conflicts"] as GitContext[]) expect(gitPanelOf(context)).toBe("sidebar");
+  for (const context of ["branches", "tags", "stashes", "remotes", "worktrees", "submodules", "conflicts"] as GitContext[]) expect(gitPanelOf(context)).toBe("sidebar");
 });
 
 it("groups rarely used Git actions into context menu submenus", () => {

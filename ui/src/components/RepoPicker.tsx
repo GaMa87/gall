@@ -4,16 +4,31 @@ import { HoverGuard } from "../core/hover";
 import { tt } from "../i18n";
 import "./RepoPicker.css";
 
-export type RepoPickerEntry = { label: string; path: string; state: string; depth: number; name: string };
+import type { SubmoduleEntry } from "../core/gitSubmodules";
 
-type MarkKind = "main" | "submodule" | "nested";
+type MarkKind = "main" | "submodule" | "nested" | "deep";
 const DIAMOND = "M8 1.8 14.2 8 8 14.2 1.8 8Z";
-/** Icon in front of a repository: solid for the opened one, outlined for a submodule, outlined with a core for a submodule of a submodule. */
+const HOUSE = "M2.2 7.6 8 2.6l5.8 5M3.8 6.4v7.1h3.1V9.8h2.2v3.7h3.1V6.4";
+/**
+ * Icon in front of a repository: a house for the opened (root) one, whatever its branch is called; then a
+ * solid diamond for a submodule, an outlined one for a submodule of a submodule, and one with a core below that.
+ */
+export function RepoMark({ depth }: { /** 0 is the opened repository, 1 its submodules. */ depth: number }) {
+  return <Mark kind={depth === 0 ? "main" : depth === 1 ? "submodule" : depth === 2 ? "nested" : "deep"} depth={depth} />;
+}
 function Mark({ kind, depth }: { kind: MarkKind; depth: number }) {
+  if (kind === "main") {
+    return (
+      <svg className="rp-mark rp-root" viewBox="0 0 16 16" width="13" height="13" role="img" aria-label={tt("Main repository")}>
+        <title>{tt("Main repository")}</title>
+        <path d={HOUSE} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
+      </svg>
+    );
+  }
   return (
     <svg className={`rp-mark depth-${Math.min(depth, 2)}`} viewBox="0 0 16 16" width="13" height="13" aria-hidden>
-      <path d={DIAMOND} fill={kind === "main" ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-      {kind === "nested" && <path d="M8 5.4 10.6 8 8 10.6 5.4 8Z" fill="currentColor" />}
+      <path d={DIAMOND} fill={kind === "submodule" ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+      {kind === "deep" && <path d="M8 5.4 10.6 8 8 10.6 5.4 8Z" fill="currentColor" />}
     </svg>
   );
 }
@@ -22,18 +37,18 @@ type Item = { path: string; name: string; depth: number; mark: MarkKind; hint: s
 
 /**
  * Repository selector styled like the app's menus: a tree with guide lines per level,
- * a "main" badge on the opened repository and a muted note on submodules that cannot be opened.
+ * a house on the opened repository and a muted note on submodules that cannot be opened.
  */
-export function RepoPicker({ value, mainPath, mainName, entries, disabled, vim, onSelect }: {
-  value: string; mainPath: string; mainName: string; entries: RepoPickerEntry[]; disabled?: boolean; vim: boolean; onSelect: (path: string) => void;
+export function RepoPicker({ value, mainPath, mainName, entries, disabled, onSelect }: {
+  value: string; mainPath: string; mainName: string; entries: SubmoduleEntry[]; disabled?: boolean; onSelect: (path: string) => void;
 }) {
   const [open, setOpen] = useState(false), [active, setActive] = useState(0), [box, setBox] = useState<DropdownBox | null>(null);
   const button = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null);
   const hover = useRef(new HoverGuard(false));
   const items: Item[] = [
-    { path: mainPath, name: mainName, depth: 0, mark: "main", hint: tt("main"), title: mainName, disabled: false },
+    { path: mainPath, name: mainName, depth: 0, mark: "main", hint: "", title: mainName, disabled: false },
     ...entries.map((entry): Item => ({
-      path: entry.path, name: entry.name, depth: entry.depth + 1, mark: entry.depth ? "nested" : "submodule", title: entry.label,
+      path: entry.path, name: entry.name, depth: entry.depth + 1, mark: entry.depth === 0 ? "submodule" : entry.depth === 1 ? "nested" : "deep", title: entry.label,
       hint: entry.state === "notInitialized" ? tt("not initialized") : entry.state === "unsupportedPath" ? tt("unsupported path") : "",
       disabled: entry.state === "notInitialized" || entry.state === "unsupportedPath",
     })),
@@ -57,7 +72,7 @@ export function RepoPicker({ value, mainPath, mainName, entries, disabled, vim, 
   useEffect(() => { if (open) list.current?.querySelector(".rp-item.kb")?.scrollIntoView({ block: "nearest" }); }, [open, active]);
   useEffect(() => { if (disabled) close(); }, [disabled]);
   const onKeyDown = (e: React.KeyboardEvent) => {
-    const down = e.key === "ArrowDown" || (vim && open && e.key === "j"), up = e.key === "ArrowUp" || (vim && open && e.key === "k");
+    const down = e.key === "ArrowDown" || (open && e.key === "j"), up = e.key === "ArrowUp" || (open && e.key === "k");
     if (!open) { if (down || up || e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); show(); } return; }
     e.stopPropagation();
     if (e.key === "Escape" || e.key === "Tab") { if (e.key === "Escape") e.preventDefault(); close(); return; }
@@ -72,7 +87,7 @@ export function RepoPicker({ value, mainPath, mainName, entries, disabled, vim, 
     <>
       <button ref={button} type="button" className={`rp-button${open ? " open" : ""}`} aria-label={tt("Repository")} aria-haspopup="listbox" aria-expanded={open} title={tt("Main repository or submodule")}
         disabled={disabled} onClick={() => (open ? close() : show())} onKeyDown={onKeyDown}>
-        <Mark kind={current.mark} depth={0} /><span className="rp-name">{current.name}</span>{current.depth === 0 && <span className="rp-badge">{tt("main")}</span>}<span className="rp-caret" aria-hidden>▾</span>
+        <Mark kind={current.mark} depth={0} /><span className="rp-name">{current.name}</span><span className="rp-caret" aria-hidden>▾</span>
       </button>
       {open && box && (
         <div ref={list} className="rp-menu" role="listbox" aria-label={tt("Repository")} style={{ ...box, width: undefined, minWidth: box.width, maxWidth: window.innerWidth - box.left - 8 }}>

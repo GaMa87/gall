@@ -347,14 +347,29 @@ fn store_gate() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[tauri::command]
-pub async fn set_settings(app: AppHandle, settings: Settings) -> R<()> {
+pub async fn set_settings(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    settings: Settings,
+) -> R<()> {
+    let origin = window.label().to_string();
+    let notify = app.clone();
     off_main(app, move |state| {
         let _gate = store_gate();
         state.settings_store.save(&settings).map_err(e)?;
-        *state.settings.write().unwrap() = settings;
+        *state.settings.write().unwrap() = settings.clone();
+        // The other windows hold their own copy: each adopts this one, so that a later change
+        // from them does not write the old values back.
+        let _ = notify.emit("settings-changed", SettingsChanged { origin, settings });
         Ok(())
     })
     .await
+}
+
+#[derive(Serialize, Clone)]
+struct SettingsChanged {
+    origin: String,
+    settings: Settings,
 }
 
 // ───────────────────────── listing / drives / prefs ─────────────────────────
@@ -378,6 +393,32 @@ pub async fn list_dir(
     })
     .await
     .map_err(e)?
+}
+
+/// The entries of exactly these paths (a result set spans many folders).
+#[tauri::command]
+pub async fn list_paths(paths: Vec<PathBuf>) -> R<Vec<FileEntry>> {
+    tauri::async_runtime::spawn_blocking(move || listing::list_paths(&paths))
+        .await
+        .map_err(e)
+}
+
+/// Groups of files with identical content among `paths` (for result sets).
+#[tauri::command]
+pub async fn identical_groups(paths: Vec<PathBuf>) -> R<Vec<Vec<String>>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        gall_core::fs::dupes::identical_groups(&paths)
+            .into_iter()
+            .map(|g| g.into_iter().map(lossy).collect())
+            .collect()
+    })
+    .await
+    .map_err(e)
+}
+
+#[tauri::command]
+pub fn identical_cancel() {
+    gall_core::fs::dupes::cancel();
 }
 
 #[tauri::command]
@@ -1514,13 +1555,22 @@ pub async fn drive_lock(mount: String) -> R<()> {
 /// Every setting back to its default and the folder views forgotten; favourites,
 /// colour tags, history and the open tabs stay. Returns the new settings.
 #[tauri::command]
-pub async fn reset_settings(app: AppHandle) -> R<Settings> {
+pub async fn reset_settings(app: AppHandle, window: tauri::WebviewWindow) -> R<Settings> {
+    let origin = window.label().to_string();
+    let notify = app.clone();
     off_main(app, move |state| {
         let _gate = store_gate();
         let settings = Settings::default();
         state.settings_store.save(&settings).map_err(e)?;
         *state.settings.write().unwrap() = settings.clone();
         state.db.clear_prefs().map_err(e)?;
+        let _ = notify.emit(
+            "settings-changed",
+            SettingsChanged {
+                origin,
+                settings: settings.clone(),
+            },
+        );
         Ok(settings)
     })
     .await
@@ -3341,7 +3391,7 @@ struct SearchHidden {
 
 #[tauri::command]
 pub fn search_start(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     id: u64,
     root: String,
@@ -3350,8 +3400,14 @@ pub fn search_start(
     everything: Option<bool>,
 ) {
     let everything = everything.unwrap_or(false);
+    let app = window.app_handle().clone();
     let cancel = Arc::new(AtomicBool::new(false));
-    if let Some(prev) = state.search_cancel.lock().unwrap().replace(cancel.clone()) {
+    if let Some(prev) = state
+        .search_cancel
+        .lock()
+        .unwrap()
+        .insert(window.label().to_string(), cancel.clone())
+    {
         prev.store(true, Ordering::Relaxed);
     }
     std::thread::spawn(move || {
@@ -3437,8 +3493,8 @@ pub fn search_start(
 }
 
 #[tauri::command]
-pub fn search_cancel(state: State<'_, AppState>) {
-    if let Some(c) = state.search_cancel.lock().unwrap().take() {
+pub fn search_cancel(window: tauri::WebviewWindow, state: State<'_, AppState>) {
+    if let Some(c) = state.search_cancel.lock().unwrap().remove(window.label()) {
         c.store(true, Ordering::Relaxed);
     }
 }
@@ -3823,6 +3879,7 @@ fn priority_dirs(priority: Option<String>) -> Vec<PathBuf> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn index_query(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -3831,9 +3888,12 @@ pub async fn index_query(
     limit: usize,
     include_ignored: Option<bool>,
     priority: Option<String>,
+    all: Option<bool>,
 ) -> R<gall_core::fs::index::IndexResult> {
     let include_ignored = include_ignored.unwrap_or(false);
-    let clamped_limit = limit.clamp(1, 500);
+    // Quick Open shows a page of the best matches; collecting them into a result set asks for all.
+    let cap = if all.unwrap_or(false) { 20_000 } else { 500 };
+    let clamped_limit = limit.clamp(1, cap);
     if gall_core::fs::index::is_path_prefix_query(&query) {
         let include_hidden = include_ignored || state.settings.read().unwrap().index_hidden;
         return tauri::async_runtime::spawn_blocking(move || {
@@ -3879,7 +3939,7 @@ pub async fn index_query(
                         .wait_timeout(guard, std::time::Duration::from_millis(150));
                 }
             }
-            let mut r = idx.query(&query, scope.as_deref(), limit.clamp(1, 500));
+            let mut r = idx.query(&query, scope.as_deref(), limit.clamp(1, cap));
             r.scanning = idx.is_building() || idx.age().is_none();
             r
         })
@@ -3896,7 +3956,7 @@ pub async fn index_query(
         .map(|s| folder_scan(&app, &state, s));
     let idx = live.clone().unwrap_or_else(|| state.index.clone());
     tauri::async_runtime::spawn_blocking(move || {
-        let mut r = idx.query(&query, scope.as_deref(), limit.clamp(1, 500));
+        let mut r = idx.query(&query, scope.as_deref(), limit.clamp(1, cap));
         r.scanning = live.is_some() && (idx.is_building() || idx.age().is_none());
         r
     })
@@ -3996,6 +4056,7 @@ struct GrepHidden {
 #[tauri::command]
 pub fn grep_start(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     id: u64,
     root: String,
@@ -4003,7 +4064,12 @@ pub fn grep_start(
     mut opts: grep::GrepOptions,
 ) {
     let cancel = Arc::new(AtomicBool::new(false));
-    if let Some(prev) = state.grep_cancel.lock().unwrap().replace(cancel.clone()) {
+    if let Some(prev) = state
+        .grep_cancel
+        .lock()
+        .unwrap()
+        .insert(window.label().to_string(), cancel.clone())
+    {
         prev.store(true, Ordering::Relaxed);
     }
     {
@@ -4089,8 +4155,8 @@ pub fn grep_start(
 }
 
 #[tauri::command]
-pub fn grep_cancel(state: State<'_, AppState>) {
-    if let Some(c) = state.grep_cancel.lock().unwrap().take() {
+pub fn grep_cancel(window: tauri::WebviewWindow, state: State<'_, AppState>) {
+    if let Some(c) = state.grep_cancel.lock().unwrap().remove(window.label()) {
         c.store(true, Ordering::Relaxed);
     }
 }
@@ -4463,15 +4529,24 @@ fn paste_as_file(app: &AppHandle, state: &AppState, dir: &str, as_kind: &str) ->
     let created = match as_kind {
         "image" => {
             let png = read_clipboard_image_png(app)?;
-            let target = unique("png");
-            std::fs::write(&target, &png).map_err(e)?;
-            journal.push(ops::UndoRecord::Created {
-                paths: vec![target.clone()],
-            });
-            target
+            let name = unique("png");
+            ops::create_file(
+                dirp,
+                &name.file_name().unwrap().to_string_lossy(),
+                None,
+                Some(&png),
+                journal,
+            )
+            .map_err(e)?
         }
         "url" => {
-            let url = read_clipboard_text(app)?.trim().to_string();
+            // The clipboard is read again here and may have changed since the UI chose this
+            // kind: only a single-line web address may be written into a shortcut file, as a
+            // line break would add keys to it.
+            let text = read_clipboard_text(app)?;
+            let clipname::ClipText::Url(url) = clipname::classify_text(&text) else {
+                return Err("the clipboard no longer holds a web address".into());
+            };
             let (ext, body) = clipname::url_shortcut(&url);
             let name = unique(&ext);
             ops::create_file(
@@ -6362,6 +6437,7 @@ fn advanced_action_meta(
         Request::InitSubmodule { .. } | Request::UpdateSubmodule { .. } => {
             ("submodule", "Updating submodule", Pipeline::Fetch)
         }
+        Request::SyncSubmodules { .. } => ("submodule", "Syncing submodules", Pipeline::Fetch),
         Request::DeinitSubmodule { .. } => {
             ("submodule", "Deinitializing submodule", Pipeline::Single)
         }
@@ -6376,6 +6452,24 @@ fn advanced_action_meta(
         }
         Request::ApplyPatch { .. } | Request::ApplyPatchText { .. } => {
             ("patch", "Applying patch", Pipeline::Single)
+        }
+        Request::CompressDatabase { .. } => {
+            ("maintenance", "Compressing Git database", Pipeline::Single)
+        }
+        Request::RecoverLostObjects => {
+            ("maintenance", "Looking for lost objects", Pipeline::Single)
+        }
+        Request::VerifyRepository => ("maintenance", "Verifying repository", Pipeline::Single),
+        Request::WriteCommitGraph => ("maintenance", "Writing commit graph", Pipeline::Single),
+        Request::SetConfig { .. } => ("maintenance", "Changing Git settings", Pipeline::Single),
+        Request::DeleteGoneBranches { .. } => {
+            ("maintenance", "Deleting branches", Pipeline::Single)
+        }
+        Request::RecoverCommit { .. }
+        | Request::DeleteLocks { .. }
+        | Request::ClearGcLog
+        | Request::SetBackgroundMaintenance { .. } => {
+            ("maintenance", "Running Git maintenance", Pipeline::Single)
         }
         _ => ("advanced", "Running Git operation", Pipeline::Single),
     }
@@ -7685,6 +7779,14 @@ pub async fn git_worktree_state(path: PathBuf) -> R<gall_core::fs::gitworktrees:
         .map_err(e)?
         .map_err(e)
 }
+/// What one repository of the Submodules tab is at: asked for rows on screen.
+#[tauri::command]
+pub async fn git_repository_checkout(path: PathBuf) -> R<gall_core::fs::gitworktrees::Checkout> {
+    tauri::async_runtime::spawn_blocking(move || gall_core::fs::gitworktrees::checkout(&path))
+        .await
+        .map_err(e)?
+        .map_err(e)
+}
 /// Worktrees that look finished. Removes nothing.
 #[tauri::command]
 pub async fn git_worktree_cleanup(path: PathBuf) -> R<Vec<gall_core::fs::gitworktrees::Candidate>> {
@@ -7721,30 +7823,81 @@ pub async fn git_custom_run(
 pub fn git_custom_cancel(id: String) -> bool {
     gall_core::fs::gitcustom::cancel(&id)
 }
-/// What a pull request of the current branch would be (WN-50). Starts only Git.
+/// What a pull request of `branch` (the current branch when None) would be (WN-50). Starts only Git.
 #[tauri::command]
-pub async fn git_pr_draft(path: PathBuf) -> R<gall_core::fs::gitpr::Draft> {
-    tauri::async_runtime::spawn_blocking(move || gall_core::fs::gitpr::draft(&path))
+pub async fn git_pr_draft(path: PathBuf, branch: Option<String>) -> R<gall_core::fs::gitpr::Draft> {
+    tauri::async_runtime::spawn_blocking(move || {
+        gall_core::fs::gitpr::draft_for(&path, branch.as_deref())
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
+}
+/// The pull requests of the repository that match `filter`, through `gh` or `glab`.
+#[tauri::command]
+pub async fn git_pr_requests(
+    path: PathBuf,
+    filter: gall_core::fs::gitpr::Filter,
+    fresh: bool,
+) -> R<Vec<gall_core::fs::gitpr::Summary>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        gall_core::fs::gitpr::requests(&path, filter, fresh)
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
+}
+/// One pull request with its description, checks and conversation.
+#[tauri::command]
+pub async fn git_pr_detail(path: PathBuf, number: u64) -> R<gall_core::fs::gitpr::Detail> {
+    tauri::async_runtime::spawn_blocking(move || gall_core::fs::gitpr::detail(&path, number))
         .await
         .map_err(e)?
         .map_err(e)
 }
-/// The pull requests of the current branch, through `gh` or `glab`.
+/// Merges, closes, reviews or comments on a pull request; `git_custom_cancel` with `id` stops it.
 #[tauri::command]
-pub async fn git_pr_list(path: PathBuf) -> R<Vec<gall_core::fs::gitpr::PullRequest>> {
-    tauri::async_runtime::spawn_blocking(move || gall_core::fs::gitpr::list(&path))
+pub async fn git_pr_action(
+    app: AppHandle,
+    path: PathBuf,
+    id: String,
+    number: u64,
+    action: gall_core::fs::gitpr::Action,
+) -> R<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_with_git_progress(
+            &app,
+            Some(id.clone()),
+            "custom",
+            "Updating pull request",
+            gall_core::fs::gitprogress::Pipeline::Single,
+            true,
+            || gall_core::fs::gitpr::act(&path, &id, number, &action),
+        )
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
+}
+/// Fetches a pull request's head into a hidden reference, for reading its changes in Gall.
+#[tauri::command]
+pub async fn git_pr_fetch(
+    path: PathBuf,
+    number: u64,
+    base: String,
+) -> R<gall_core::fs::gitpr::Fetched> {
+    tauri::async_runtime::spawn_blocking(move || gall_core::fs::gitpr::fetch(&path, number, &base))
         .await
         .map_err(e)?
         .map_err(e)
 }
-/// Creates a pull request of the current branch and returns its web address; `git_custom_cancel` with `id` stops it.
+/// Creates a pull request and returns its web address; `git_custom_cancel` with `id` stops it.
 #[tauri::command]
 pub async fn git_pr_create(
     app: AppHandle,
     path: PathBuf,
     id: String,
-    title: String,
-    body: String,
+    request: gall_core::fs::gitpr::NewRequest,
 ) -> R<String> {
     tauri::async_runtime::spawn_blocking(move || {
         run_with_git_progress(
@@ -7754,7 +7907,7 @@ pub async fn git_pr_create(
             "Creating pull request",
             gall_core::fs::gitprogress::Pipeline::Single,
             true,
-            || gall_core::fs::gitpr::create(&path, &id, &title, &body),
+            || gall_core::fs::gitpr::create(&path, &id, &request),
         )
     })
     .await
@@ -7815,6 +7968,48 @@ pub async fn git_advanced_action(
 #[tauri::command]
 pub fn git_advanced_cancel(id: String) {
     git_network_cancel(id);
+}
+/// The maintenance state of a repository: Git version, objects, locks, logs. `refresh` looks
+/// for the Git program again, so an update installed in a new folder is used without a restart.
+#[tauri::command]
+pub async fn git_maintenance(
+    path: PathBuf,
+    refresh: Option<bool>,
+) -> R<gall_core::fs::gitmaintenance::Overview> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if refresh == Some(true) {
+            gall_core::fs::gitmaintenance::forget_git_program();
+        }
+        gall_core::fs::gitmaintenance::overview(&path)
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
+}
+/// The newest released Git; asks the network at most every few hours unless `force`.
+#[tauri::command]
+pub async fn git_latest_version(
+    path: PathBuf,
+    force: bool,
+) -> R<gall_core::fs::gitmaintenance::Latest> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        gall_core::fs::gitmaintenance::latest(&path, force, &cancel)
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
+}
+/// Opens a terminal that updates the installed Git; returns the command it runs.
+#[tauri::command]
+pub async fn git_update(state: State<'_, AppState>, path: PathBuf) -> R<String> {
+    let terminal = state.settings.read().unwrap().terminal.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        gall_core::fs::gitmaintenance::run_update(&path, &terminal)
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
 }
 #[tauri::command]
 pub async fn git_rebase_plan(

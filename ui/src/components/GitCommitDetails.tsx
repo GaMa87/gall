@@ -84,7 +84,7 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
   const root = useRef<HTMLElement>(null);
   const fileList = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLDivElement>(null);
-  const gitKeys = useGitKeys(), { vim } = gitKeys;
+  const gitKeys = useGitKeys();
   const effectiveBase = base ?? (parent?.commit === commit ? parent.id : undefined);
   const current = details?.files[selected];
   // Generated files (lockfiles, build output) are drawn collapsed by default; they stay in the list and act as any other.
@@ -377,34 +377,33 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
   return <section className="git-commit-details" ref={root} aria-label={base ? tt("Commit comparison") : tt("Commit details")} tabIndex={-1} onKeyDown={(e) => {
     if ((e.target as HTMLElement).closest("input,textarea,select")) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); return; }
-    const { key, on } = gitKeys.press(["details"], e);
+    const key = gitKeys.press(["details"], e);
     // A chord that is no command here belongs to the system (copy, zoom).
-    if ((e.ctrlKey || e.metaKey || e.altKey) && !on) return;
     if ((e.ctrlKey || e.metaKey || e.altKey) && key === gitKeyOf(e)) return;
     e.stopPropagation();
     const inPreview = preview.current?.contains(e.target as Node);
-    if (vim && key === "h") { e.preventDefault(); if (inPreview) fileList.current?.focus(); else onBack?.(); }
-    else if (vim && key === "l") { e.preventDefault(); preview.current?.focus(); }
-    else if (on && key === "b") { e.preventDefault(); setView("blame"); }
-    else if (on && key === "L") { e.preventDefault(); void showLines(); }
-    else if (on && key === "B") { e.preventDefault(); toggleBlame(); }
-    else if (on && key === "P") { e.preventDefault(); peel(); }
+    if (key === "h") { e.preventDefault(); if (inPreview) fileList.current?.focus(); else onBack?.(); }
+    else if (key === "l") { e.preventDefault(); preview.current?.focus(); }
+    else if (key === "b") { e.preventDefault(); setView("blame"); }
+    else if (key === "L") { e.preventDefault(); void showLines(); }
+    else if (key === "B") { e.preventDefault(); toggleBlame(); }
+    else if (key === "P") { e.preventDefault(); peel(); }
     else if (key === "Backspace" && view === "blame" && peeled.length) { e.preventDefault(); setPeeled((list) => list.slice(0, -1)); }
     else if (key === "Enter" && inPreview && blamedLine && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); openBlamed(); }
     else if (view === "file" && (key === "[" || key === "]")) { e.preventDefault(); goTo(at + (key === "[" ? 1 : -1)); }
-    else if (on && key === "D" && view === "file" && revisions.length) { e.preventDefault(); toggleScrub(); }
-    else if (on && key === "f") { e.preventDefault(); setView("history"); }
-    else if (on && key === "d") { e.preventDefault(); setView("diff"); }
-    else if (on && key === "v") { e.preventDefault(); setView("file"); }
-    else if (on && key === "y") { e.preventDefault(); void copyPath(); }
-    else if (on && key === "e") { e.preventDefault(); void edit(); }
-    else if (on && key === "c") { e.preventDefault(); void checkoutFile(); }
+    else if (key === "D" && view === "file" && revisions.length) { e.preventDefault(); toggleScrub(); }
+    else if (key === "f") { e.preventDefault(); setView("history"); }
+    else if (key === "d") { e.preventDefault(); setView("diff"); }
+    else if (key === "v") { e.preventDefault(); setView("file"); }
+    else if (key === "y") { e.preventDefault(); void copyPath(); }
+    else if (key === "e") { e.preventDefault(); void edit(); }
+    else if (key === "c") { e.preventDefault(); void checkoutFile(); }
     else if (key === "Enter" && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); preview.current?.focus(); }
-    else if (e.key === "ArrowDown" || (vim && key === "j")) {
+    else if (e.key === "ArrowDown" || key === "j") {
       if (!inPreview) { e.preventDefault(); move(1); }
       else if (view === "blame") { e.preventDefault(); moveBlame(1); }
       else if (key === "j") { e.preventDefault(); preview.current?.scrollBy(0, 24); }
-    } else if (e.key === "ArrowUp" || (vim && key === "k")) {
+    } else if (e.key === "ArrowUp" || key === "k") {
       if (!inPreview) { e.preventDefault(); move(-1); }
       else if (view === "blame") { e.preventDefault(); moveBlame(-1); }
       else if (key === "k") { e.preventDefault(); preview.current?.scrollBy(0, -24); }
@@ -421,7 +420,7 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
           {scrub.result.none ? <span className="gcd-dim">{tt("This revision does not change the file against this parent.")}{"\n"}</span> : scrub.result.text.replace(/\n$/, "").split("\n", 20001).slice(0, 20000).map((line, index) => <span key={index} className={line.startsWith("+") && !line.startsWith("+++") ? "gcd-added" : line.startsWith("-") && !line.startsWith("---") ? "gcd-removed" : line.startsWith("@@") ? "gcd-hunk" : ""}>{line}{"\n"}</span>)}{scrub.result.text.split("\n", 20002).length > 20001 && <span className="gcd-dim">{tt("[Diff preview limited to 20,000 lines]")}</span>}</>) : patch ? view === "diff" ? <>{patchLines.slice(0, 20000).map((line, index) => <span key={index} title={formattingOnly(marks, index) ? tt("Only the formatting of this line differs") : undefined} className={`${line.startsWith("+") && !line.startsWith("+++") ? "gcd-added" : line.startsWith("-") && !line.startsWith("---") ? "gcd-removed" : line.startsWith("@@") ? "gcd-hunk" : ""} ${formattingOnly(marks, index) ? "gcd-fmt" : ""}`}>{gutter(numbers?.[index] ?? null)}<PatchText text={line} spans={marks?.[index]} />{"\n"}</span>)}{patchLines.length > 20000 && <span className="gcd-dim">{tt("[Diff preview limited to 20,000 lines]")}</span>}</> : beside ? patch.replace(/\n$/, "").split("\n", MAX_BLAME).map((line, index) => <span key={index}>{gutter(index)}{line}{"\n"}</span>) : patch : view === "file" ? tt("Empty file") : tt("No textual difference")}</pre></>}
       </div></div>}
       {(view === "diff" || view === "file") && caretLine && <div className="gcd-caret"><button title={blameTitle(caretLine, now)} disabled={uncommitted(caretLine.commit)} onClick={() => openBlamed(caretLine)}><code>{caretLine.commit.id.slice(0, 8)}</code> {blameShort(caretLine, now)} · {caretLine.commit.subject}</button><button onClick={peel} disabled={!caretLine.commit.previous}>{tt("Before this commit")}</button></div>}
-      <div className="gcd-foot">{vim ? `${gitKeys.hints("details").map((hint) => `${hint.name} ${tt(hint.label)}`).join(" · ")} · ${tt("h/l focus · Esc close details")}` : tt("Arrow keys select files · Tab selects controls · Esc closes details")}</div>
+      <div className="gcd-foot">{`${gitKeys.hints("details").map((hint) => `${hint.name} ${tt(hint.label)}`).join(" · ")} · ${tt("h/l focus · Esc close details")}`}</div>
     </>}
   </section>;
 }

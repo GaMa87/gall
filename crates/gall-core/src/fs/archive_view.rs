@@ -692,12 +692,18 @@ pub fn looks_like_bomb(unpacked: u64, packed: u64) -> bool {
     unpacked > 1 << 30 && unpacked / packed.max(1) > 100
 }
 
+/// The sizes an archive claims for its entries, added up without wrapping: a crafted archive can
+/// claim sizes whose plain sum overflows (to a small number, which would hide a zip bomb).
+pub fn unpacked_total(items: &[Item]) -> u64 {
+    items.iter().fold(0u64, |sum, i| sum.saturating_add(i.size))
+}
+
 /// What extracting `archive` would write: (files, bytes unpacked, archive size,
 /// suspicious). Lets the UI warn before extracting a likely zip bomb.
 pub fn summary(archive: &Path) -> Result<(usize, u64, u64, bool)> {
     let items = index(archive)?;
     let files = items.iter().filter(|i| !i.is_dir).count();
-    let unpacked: u64 = items.iter().map(|i| i.size).sum();
+    let unpacked = unpacked_total(&items);
     let packed = packed_size(archive);
     Ok((files, unpacked, packed, looks_like_bomb(unpacked, packed)))
 }
@@ -707,13 +713,13 @@ pub fn folder_totals(archive: &Path, inner: &str) -> Result<(usize, u64)> {
     let items = index(archive)?;
     let pre = format!("{inner}/");
     let mut n = 0;
-    let mut bytes = 0;
+    let mut bytes = 0u64;
     for i in items.iter() {
         if inner.is_empty() || i.name.starts_with(&pre) {
             if parent_of(&i.name) == inner {
                 n += 1;
             }
-            bytes += i.size;
+            bytes = u64::saturating_add(bytes, i.size);
         }
     }
     Ok((n, bytes))
@@ -2032,6 +2038,20 @@ fn extract_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claimed_sizes_are_added_without_wrapping() {
+        let item = |size| Item {
+            name: "f".into(),
+            is_dir: false,
+            size,
+            modified: None,
+        };
+        let items = [item(u64::MAX), item(2), item(u64::MAX)];
+        assert_eq!(unpacked_total(&items), u64::MAX);
+        assert!(looks_like_bomb(unpacked_total(&items), 1000));
+        assert_eq!(unpacked_total(&[]), 0);
+    }
     use std::io::Write;
 
     fn zip_with_entries(dir: &Path, entries: &[(&str, &[u8])]) -> PathBuf {

@@ -193,7 +193,7 @@ fn cell_text(v: &calamine::Data) -> String {
         calamine::Data::DateTime(dt) if dt.is_duration() => {
             let secs = (dt.as_f64() * 86_400.0).round() as i64;
             let sign = if secs < 0 { "-" } else { "" };
-            let s = secs.abs();
+            let s = secs.unsigned_abs();
             format!("{sign}{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
         }
         calamine::Data::DateTime(dt) => {
@@ -369,15 +369,16 @@ fn num(v: &str) -> Option<f64> {
     if t.is_empty() {
         return None;
     }
-    t.parse::<f64>().ok().or_else(|| {
+    t.parse::<f64>().ok().filter(|n| n.is_finite()).or_else(|| {
         // "1 234,5" / "1234,5" (European decimal comma) when there is no dot
         if t.contains('.') {
             return None;
         }
         t.replace([' ', '\u{a0}'], "")
             .replace(',', ".")
-            .parse()
+            .parse::<f64>()
             .ok()
+            .filter(|n| n.is_finite())
     })
 }
 
@@ -545,7 +546,10 @@ fn diff_sheet(name: &str, l: Option<&Sheet>, r: Option<&Sheet>, o: &TableDiffOpt
         });
     };
     if let Some(kname) = &key {
-        let kc = columns.iter().find(|c| &c.name == kname).unwrap();
+        let kc = columns
+            .iter()
+            .find(|c| &c.name == kname && c.left.is_some() && c.right.is_some())
+            .unwrap();
         let (kl, kr) = (kc.left.unwrap(), kc.right.unwrap());
         let kv = |rows: &[Vec<String>], i: usize, c: usize| {
             norm(rows[i].get(c).map(|s| s.trim()).unwrap_or(""), o)
@@ -1099,5 +1103,34 @@ mod tests {
             1,
             "the surplus row at the end is the added one"
         );
+    }
+
+    #[test]
+    fn unnamed_leading_column_colliding_with_key_column_a_does_not_panic() {
+        let t = tempfile::tempdir().unwrap();
+        // Left has an unnamed first column (fallback label "A") and a column literally named "A".
+        let a = write(t.path(), "a.csv", ",A\nx,1\ny,2\n");
+        let b = write(t.path(), "b.csv", "B,A\nx,1\ny,2\n");
+        let r = compare_tables(&a, &b, &TableDiffOptions::default()).unwrap();
+        assert_eq!(r.sheets[0].key.as_deref(), Some("A"));
+        assert_eq!(counts(&r), (2, 0, 0, 0));
+    }
+
+    #[test]
+    fn non_finite_float_strings_compare_textually_and_extreme_durations_do_not_panic() {
+        let o = TableDiffOptions::default();
+        assert!(cells_equal("NaN", "NaN", &o));
+        assert!(cells_equal("inf", "inf", &o));
+        assert!(cells_equal("-inf", "-inf", &o));
+        assert!(!cells_equal("inf", "0", &o));
+        assert!(!cells_equal("-inf", "0", &o));
+        assert!(!cells_equal("NaN", "0", &o));
+
+        let extreme = calamine::Data::DateTime(calamine::ExcelDateTime::new(
+            -1e20,
+            calamine::ExcelDateTimeType::TimeDelta,
+            false,
+        ));
+        assert!(cell_text(&extreme).starts_with('-'));
     }
 }

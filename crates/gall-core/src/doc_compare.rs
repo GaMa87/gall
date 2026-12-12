@@ -548,7 +548,7 @@ fn apply_mat(m: [f32; 6], x: f32, y: f32) -> (f32, f32) {
 fn as_f32(obj: &lopdf::Object) -> Option<f32> {
     match obj {
         lopdf::Object::Integer(i) => Some(*i as f32),
-        lopdf::Object::Real(f) => Some(*f),
+        lopdf::Object::Real(f) => Some(*f as f32),
         _ => None,
     }
 }

@@ -845,7 +845,7 @@ fn merge_context_sides(
         if len == 0 {
             true
         } else {
-            end + 1 >= start && end + 1 - start == len
+            end.checked_add(1).and_then(|e| e.checked_sub(start)) == Some(len)
         }
     };
     if !expected(os, oe, ol) || !expected(ns, ne, nl) {
@@ -1014,11 +1014,13 @@ pub fn apply_hunks(source: &str, hunks: &[Hunk]) -> Result<(String, Vec<isize>)>
             stated
         } else {
             let fits = |pos: usize| {
-                pos + expected.len() <= src.len()
-                    && src[pos..pos + expected.len()]
-                        .iter()
-                        .zip(&expected)
-                        .all(|(a, b)| *a == b.as_str())
+                pos.checked_add(expected.len()).is_some_and(|end| {
+                    end <= src.len()
+                        && src[pos..end]
+                            .iter()
+                            .zip(&expected)
+                            .all(|(a, b)| *a == b.as_str())
+                })
             };
             if fits(stated) {
                 stated
@@ -1034,7 +1036,14 @@ pub fn apply_hunks(source: &str, hunks: &[Hunk]) -> Result<(String, Vec<isize>)>
         if at < cursor {
             return Err(PatchError::Overlap { hunk: number });
         }
-        offsets.push(at as isize - stated as isize);
+        let offset = if at >= stated {
+            isize::try_from(at - stated).unwrap_or(isize::MAX)
+        } else {
+            isize::try_from(stated - at)
+                .map(|d| -d)
+                .unwrap_or(isize::MIN)
+        };
+        offsets.push(offset);
         for line in &src[cursor..at] {
             out.push_str(line);
         }
@@ -1079,7 +1088,12 @@ pub fn resolve_target(root: &Path, name: &str, strip: Option<usize>) -> Result<P
         .get(strip..)
         .filter(|p| !p.is_empty())
         .ok_or_else(|| bad("nothing is left of the name after removing the leading folders"))?;
-    if parts.iter().any(|p| *p == ".." || p.contains(':')) {
+    // A colon is a plain character of a file name everywhere but Windows (`12:30.log`), where
+    // it names a drive or a stream. A drive-looking start (`C:`) is refused on every system.
+    if parts
+        .iter()
+        .any(|p| *p == ".." || (cfg!(windows) && p.contains(':')))
+    {
         return Err(bad("a name with .. or a drive leaves the folder"));
     }
     let target = parts
@@ -1576,6 +1590,15 @@ mod tests {
         let (d, root) = tree();
         std::fs::write(root.join("a.txt"), "x\n").unwrap();
         std::fs::write(root.join("sub dir/čas.txt"), "x\n").unwrap();
+        #[cfg(unix)]
+        {
+            // A colon is a character of a name here, not a drive.
+            std::fs::write(root.join("sub dir/12:30.log"), "x\n").unwrap();
+            assert_eq!(
+                resolve_target(&root, "b/sub dir/12:30.log", None).unwrap(),
+                root.join("sub dir/12:30.log")
+            );
+        }
         std::fs::write(d.path().join("outside.txt"), "secret\n").unwrap();
         // Git's a/ and b/ are stripped on their own; spaces and Unicode are fine.
         assert_eq!(
@@ -1883,5 +1906,20 @@ mod tests {
                 "{problems:?}"
             );
         }
+    }
+
+    #[test]
+    fn extreme_hunk_line_numbers_do_not_overflow_or_panic() {
+        let max = usize::MAX;
+        let unified = format!("--- a/f.txt\n+++ b/f.txt\n@@ -{max},2 +1,2 @@\n a\n-b\n+B\n");
+        let parsed = parse(Format::Unified, &unified).unwrap();
+        let (out, offsets) = apply_hunks("a\nb\n", &parsed[0].hunks).unwrap();
+        assert_eq!(out, "a\nB\n");
+        assert_eq!(offsets, vec![isize::MIN]);
+
+        let context = format!(
+            "*** a/f.txt\n--- b/f.txt\n***************\n*** 1,{max} ****\n  a\n--- 1,1 ----\n  a\n"
+        );
+        assert!(parse(Format::Context, &context).is_err());
     }
 }

@@ -9,12 +9,15 @@ import { formatSize } from "../core/format";
 import { emptyHiddenText, footerHiddenText } from "../core/hiddenHint";
 import { ancestors, basename, parent } from "../core/path";
 import * as A from "../state/actions";
+import { sendToSet } from "../state/resultSetActions";
+import { addToSet } from "../state/resultSets";
 import { controller } from "../state/controllers";
 import { FileIcon, Icon, TAG_COLORS } from "./Icon";
 import { primaryMod } from "../core/keymap";
 import { platformLabel } from "../core/keymap";
 
-let searchSeq = 1;
+// Events reach every window: ids count from the window's start time so two windows never share one.
+let searchSeq = Date.now() * 1000;
 
 /** Shows the folder of `p` in the active browser, with `p` selected. */
 function locate(p: string) {
@@ -61,7 +64,11 @@ export function SearchWindow({ root, initialPattern, initialEverything }: { root
 
   useEffect(() => {
     inputRef.current?.focus();
-    const un1 = events.searchBatch((b) => b.id === id.current && setResults((r) => [...r, ...b.entries]));
+    const un1 = events.searchBatch((b) => {
+      if (b.id !== id.current) return;
+      setResults((r) => [...r, ...b.entries]);
+      if (followingSet.current) addToSet(followingSet.current, b.entries.map((x) => x.path));
+    });
     const un2 = events.searchDone((d) => {
       if (d.id !== id.current) return;
       setRunning(false);
@@ -86,6 +93,7 @@ export function SearchWindow({ root, initialPattern, initialEverything }: { root
   const start = (nextEverything = everything, nextHidden = hidden) => {
     if (!pattern.trim()) return;
     id.current = searchSeq++;
+    followingSet.current = null;
     setResults([]);
     setSel(new Set());
     setHiddenCount(null);
@@ -115,6 +123,15 @@ export function SearchWindow({ root, initialPattern, initialEverything }: { root
     });
   }, []);
 
+  // Collects every hit, also those that arrive later: while the search runs the set follows it.
+  const collect = () => {
+    if (!results.length && !running) return;
+    const name = pattern.trim() || tt("Search");
+    const live = { kind: "name" as const, pattern, root: scope, hidden, everything };
+    const setId = sendToSet(name, results.map((r) => r.path), { live });
+    if (setId && running) followingSet.current = setId;
+  };
+  const followingSet = useRef<string | null>(null);
   const openSelected = () => {
     const list = sel.size ? [...sel].map((i) => results[i]) : results.slice(0, 1);
     A.openEntries(A.activeBrowser(), list.filter(Boolean));
@@ -128,6 +145,10 @@ export function SearchWindow({ root, initialPattern, initialEverything }: { root
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "Escape") A.openOverlay(null);
+          if (tab === "files" && e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "a") {
+            e.preventDefault();
+            collect();
+          }
           if (tab === "files" && e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "i") {
             e.preventDefault();
             toggleEverything();
@@ -147,6 +168,7 @@ export function SearchWindow({ root, initialPattern, initialEverything }: { root
               </ThemedSelect>
               <label style={{ display: "flex", gap: 4, alignItems: "center" }}><input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> hidden</label>
               <label style={{ display: "flex", gap: 4, alignItems: "center" }} title={tt("Also search what is normally skipped: Settings › Search › Never index or search, .gitignore, .gallignore and cache folders (Alt+I)")}><input type="checkbox" checked={everything} onChange={(e) => { const next = e.target.checked; setEverything(next); if (pattern.trim() && (done || running)) start(next, hidden); }} /> ignored</label>
+              <button className="btn" disabled={!results.length} title={tt("Put every hit into a collection you can sort, filter, rename, move and delete (Alt+A)")} onClick={collect}>{tt("Collect")}</button>
               {running ? <button className="btn" onClick={() => api.searchCancel()}>{tt("Stop")}</button> : <button className="btn primary" onClick={() => start()}>{tt("Search")}</button>}
             </>
           ) : (

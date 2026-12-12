@@ -22,7 +22,11 @@ impl Http {
                     .client
                     .get_or_init(|| {
                         if rustls::crypto::CryptoProvider::get_default().is_none() {
-                            let _ = rustls::crypto::ring::default_provider().install_default();
+                            // Deprecated in rustls 0.23.48 for lacking post-quantum key
+                            // exchange; the updater's reqwest uses the same provider.
+                            #[allow(deprecated)]
+                            let provider = rustls::crypto::ring::default_provider();
+                            let _ = provider.install_default();
                         }
                         reqwest::blocking::Client::builder()
                             .user_agent(concat!("Gall/", env!("CARGO_PKG_VERSION")))

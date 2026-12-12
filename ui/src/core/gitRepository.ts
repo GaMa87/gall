@@ -3,6 +3,11 @@ export type GitStash = { id: string; selector: string; message: string };
 export type GitSubmodule = { name: string; path: string; url: string; id: string; state: string };
 export type GitRemote = { name: string; fetchUrl: string; pushUrl: string };
 export type Repository = { root: string; head: string; branch: string | null; refs: GitReference[]; stashes: GitStash[]; remotes: GitRemote[]; operation: string | null; operationCommit: { id: string; subject: string; step: [number, number] | null } | null; editStop: boolean; bisectActive: boolean; conflicts: string[]; token: string };
+/** The remote a fetch without a choice uses: the one of the upstream of the current branch, else the first. */
+export function defaultRemote(repository: Pick<Repository, "branch" | "refs" | "remotes">): GitRemote | undefined {
+  const upstream = repository.refs.find((ref) => ref.kind === "branch" && ref.name === repository.branch)?.upstream;
+  return repository.remotes.find((remote) => upstream?.startsWith(remote.name + "/")) ?? repository.remotes[0];
+}
 export type GitRequest = { action: string; [key: string]: string | number | boolean | string[] };
 import type { GitContext } from "./gitCommands";
 export { contextHints, gitCommandForKey, gitCommands, type GitCommand, type GitContext } from "./gitCommands";
@@ -50,10 +55,11 @@ export function gitActionEnabled(action: string, state: GitActionState): boolean
   if (action === "setUpstream") return (state.referenceKind === "branch" || state.branch) && state.remotes > 0;
   if (stashEntryActions.includes(action)) return state.stash;
   if (action === "stashSave") return state.head && !state.operation;
-  if (["renameRemote", "setRemoteUrl", "removeRemote"].includes(action)) return state.remote;
-  if (action === "fetch") return state.remotes > 0;
+  if (["renameRemote", "setRemoteUrl", "removeRemote", "openRemote"].includes(action)) return state.remote;
+  if (action === "fetch" || action === "openRepository") return state.remotes > 0;
   if (["pull", "push", "forcePush"].includes(action)) return state.remotes > 0 && state.branch && !state.operation;
-  if (action === "createPullRequest" || action === "pullRequests") return state.remotes > 0 && state.branch;
+  if (action === "pullRequests") return state.remotes > 0;
+  if (action === "createPullRequest") return state.remotes > 0 && state.branch;
   if (action.startsWith("resolve") || action === "editConflict") return state.conflict;
   if (action === "continue") return !!state.operation && state.conflicts === 0;
   if (action === "skip") return !!state.operation && state.operation !== "merge";
@@ -66,7 +72,7 @@ export const gitMenuGroups = ["Rewrite history", "Integrate", "Remote", "More"];
 export function gitMenuGroup(action: string): string | null {
   if (action.startsWith("quick:") || ["reword", "amendSelected", "rebase", "interactiveRebase", "interactiveRebaseOnto"].includes(action)) return "Rewrite history";
   if (["cherryPick", "cherryPickTo", "revert", "reset", "merge"].includes(action)) return "Integrate";
-  if (["fetch", "pull", "push", "forcePush", "setUpstream", "createPullRequest", "pullRequests"].includes(action)) return "Remote";
+  if (["fetch", "pull", "push", "forcePush", "setUpstream", "createPullRequest", "pullRequests", "openRepository"].includes(action)) return "Remote";
   if (["search", "refresh"].includes(action) || action === "tools" || action.startsWith("tools:")) return "More";
   return null;
 }

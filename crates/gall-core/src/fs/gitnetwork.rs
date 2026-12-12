@@ -64,6 +64,18 @@ pub fn remote_tags(path: &Path, remote: &str, cancel: &AtomicBool) -> Result<Vec
     )?)
 }
 
+/// Makes Git's SSH non-interactive and bounded, unless the user chose their own SSH program:
+/// `GIT_SSH_COMMAND` and `GIT_SSH` in the environment, or `core.sshCommand` in a Git configuration
+/// (the variable would override all of them, with plain `ssh` and no `-i` or `plink`).
+pub(super) fn default_ssh(command: &mut std::process::Command, root: &Path) {
+    let configured = std::env::var_os("GIT_SSH_COMMAND").is_some()
+        || std::env::var_os("GIT_SSH").is_some()
+        || super::gitfacts::sets_ssh_command(root);
+    if !configured {
+        command.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes -oConnectTimeout=15");
+    }
+}
+
 /// Runs `git ls-remote` with `args` without ever asking for credentials, bounded to 30
 /// seconds and cancellable, and returns its output (at most 8 MiB).
 pub(super) fn ls_remote(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>> {
@@ -101,9 +113,7 @@ pub(super) fn ls_remote(root: &Path, args: &[&str], cancel: &AtomicBool) -> Resu
                 "/bin/false"
             },
         );
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        command.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes -oConnectTimeout=15");
-    }
+    super::gitnetwork::default_ssh(&mut command, root);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -164,6 +174,11 @@ pub(super) fn ls_remote(root: &Path, args: &[&str], cancel: &AtomicBool) -> Resu
         };
         if let Some(status) = status {
             if !status.success() {
+                // Past the limit the reader closes the pipe and Git ends with SIGPIPE: that is the limit, not a failure.
+                if matches!(rx.recv_timeout(Duration::from_millis(200)), Ok(Ok(bytes)) if bytes.len() as u64 > MAX_BYTES)
+                {
+                    return Err(failure("Remote list exceeds the size limit."));
+                }
                 return Err(failure("Remote lookup failed."));
             }
             let bytes = rx
@@ -702,9 +717,7 @@ pub(super) fn transfer(
                 "/bin/false"
             },
         );
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        command.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes -oConnectTimeout=15");
-    }
+    super::gitnetwork::default_ssh(&mut command, root);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -843,6 +856,32 @@ fn reason_first(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_configured_ssh_program_is_left_alone() {
+        let ssh = |command: &std::process::Command| {
+            command
+                .get_envs()
+                .any(|(name, value)| name == "GIT_SSH_COMMAND" && value.is_some())
+        };
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]).unwrap();
+        git(
+            dir.path(),
+            &["config", "core.sshCommand", "ssh -i /keys/work"],
+        )
+        .unwrap();
+        let mut command = std::process::Command::new("git");
+        default_ssh(&mut command, dir.path());
+        assert!(!ssh(&command), "core.sshCommand was overridden");
+        if std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none() {
+            let other = tempfile::tempdir().unwrap();
+            git(other.path(), &["init", "-q"]).unwrap();
+            let mut command = std::process::Command::new("git");
+            default_ssh(&mut command, other.path());
+            assert!(ssh(&command), "the default was not applied");
+        }
+    }
 
     #[test]
     fn parse_remote_tags_preserves_names_and_peeled_targets() {

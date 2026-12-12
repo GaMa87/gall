@@ -167,7 +167,7 @@ export function HexDiff({ left, right, leftLabel, rightLabel }: { left: string; 
   }, []);
 
   useEffect(() => {
-    pairGen.current += 1;
+    const gen = ++pairGen.current;
     setD(null);
     setErr(null);
     setCur(-1);
@@ -176,7 +176,9 @@ export function HexDiff({ left, right, leftLabel, rightLabel }: { left: string; 
     inFlight.current.clear();
     visibleKeys.current.clear();
     stats.current = { started: 0, applied: 0, dropped: 0 };
-    api.hexDiff(left, right).then((r) => r && setD(r)).catch((e) => setErr(String(e)));
+    api.hexDiff(left, right)
+      .then((r) => { if (gen === pairGen.current && r) setD(r); })
+      .catch((e) => { if (gen === pairGen.current) setErr(String(e)); });
     return () => { api.hexDiffCancel().catch(() => {}); };
   }, [left, right]);
 

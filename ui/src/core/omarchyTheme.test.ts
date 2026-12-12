@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contrastingText, contrastRatio, cssFontFamily, fontStack, omarchyControlVars, omarchyFontStack, omarchyGlassyOn, omarchyMode, omarchyTextVars, omarchyThemeOn, paletteCssVars, radiusVars } from "./omarchyTheme";
+import { contrastingText, contrastRatio, cssFontFamily, defaultFontStack, fontStack, omarchyControlVars, omarchyFontStack, omarchyGlassyOn, omarchyMode, omarchyTextVars, omarchyThemeOn, paletteCssVars, radiusVars } from "./omarchyTheme";
 
 describe("radiusVars", () => {
   it("is crisp at 0", () => {
@@ -107,6 +107,13 @@ describe("fonts", () => {
     expect(cssFontFamily('"A", B')).toBe('"A", B');
     expect(fontStack("")).toBe("");
     expect(fontStack("Fira Code")).toBe('"Fira Code", system-ui, sans-serif');
+  });
+  it("uses the system font by default only on Windows, and the bundled stack for JetBrains Mono", () => {
+    expect(defaultFontStack("windows")).toContain("Segoe UI");
+    expect(defaultFontStack("linux")).toBe("");
+    expect(defaultFontStack("macos")).toBe("");
+    expect(defaultFontStack(undefined)).toBe("");
+    expect(fontStack("JetBrains Mono")).toBe("var(--font-jetbrains)");
   });
   it("follows Omarchy's monospace font only when allowed and unset by the user", () => {
     expect(omarchyFontStack({ follow: true, userFont: "", monospace: "JetBrainsMono Nerd Font" })).toBe('"JetBrainsMono Nerd Font", monospace');

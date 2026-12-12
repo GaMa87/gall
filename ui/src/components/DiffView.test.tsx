@@ -207,4 +207,35 @@ describe("diff edit permission", () => {
     expect(mocks.openOverlay).not.toHaveBeenCalled();
     expect(mocks.save).not.toHaveBeenCalled();
   });
+
+  it("jumps backward on Shift+F8 and forward on F8", async () => {
+    mocks.small.mockResolvedValue({
+      leftLines: ["a1", "same", "a2", "same", "a3"],
+      rightLines: ["b1", "same", "b2", "same", "b3"],
+      ops: [
+        { tag: "replace", a: 0, aLen: 1, b: 0, bLen: 1 },
+        { tag: "equal", a: 1, aLen: 1, b: 1, bLen: 1 },
+        { tag: "replace", a: 2, aLen: 1, b: 2, bLen: 1 },
+        { tag: "equal", a: 3, aLen: 1, b: 3, bLen: 1 },
+        { tag: "replace", a: 4, aLen: 1, b: 4, bLen: 1 },
+      ],
+      pairs: [], added: 3, removed: 3, ratio: 0, moves: [], leftMarks: {}, rightMarks: {},
+    });
+    render(); await flush();
+    const changeLabel = () => {
+      const tree = render();
+      const span = tree.find((el) => el.props.className === "dv-count");
+      const ch = span?.props.children;
+      return Array.isArray(ch) ? ch.join("") : String(ch ?? "");
+    };
+    expect(changeLabel()).toBe("– / 3");
+    key(controls().root, "F8", {});
+    expect(changeLabel()).toBe("2 / 3");
+    key(controls().root, "F8", {});
+    expect(changeLabel()).toBe("3 / 3");
+    key(controls().root, "F8", { shiftKey: true });
+    expect(changeLabel()).toBe("2 / 3");
+    key(controls().root, "F8", { shiftKey: true });
+    expect(changeLabel()).toBe("1 / 3");
+  });
 });

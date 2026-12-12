@@ -247,6 +247,11 @@ pub enum Request {
         branch: String,
         upstream: String,
     },
+    /// Moves a branch that no worktree has checked out to the commit its upstream is at,
+    /// only as a fast-forward and without fetching.
+    FastForwardBranch {
+        name: String,
+    },
     StashSave {
         message: String,
         /// Staged changes stay in the index and the working files.
@@ -1151,17 +1156,38 @@ type Early = Option<(Vec<String>, Vec<u8>)>;
 
 /// `current_status` for a caller that already knows whether the repository has filters.
 fn status_unless(path: &Path, filtered: bool) -> Result<(Option<String>, Early)> {
+    status_read_unless(path, filtered, |p| status(p).map(|s| (s, Vec::new())))
+        .map(|(status, early, _)| (status, early))
+}
+
+/// `status_unless` for the graph, which also lists submodules checked out at another commit.
+fn status_and_moved_unless(
+    path: &Path,
+    filtered: bool,
+) -> Result<(Option<String>, Early, Vec<super::gitgraph::MovedSubmodule>)> {
+    status_read_unless(path, filtered, |p| {
+        let (status, moved) = super::gitgraph::status_parts(p)?;
+        Ok((checked_text(status)?, moved))
+    })
+}
+
+fn status_read_unless(
+    path: &Path,
+    filtered: bool,
+    read: impl FnOnce(&Path) -> Result<(String, Vec<super::gitgraph::MovedSubmodule>)>,
+) -> Result<(Option<String>, Early, Vec<super::gitgraph::MovedSubmodule>)> {
     if filtered {
-        return Ok((None, None));
+        return Ok((None, None, Vec::new()));
     }
     let hint = super::gitexec::place(path).and(super::gitexec::last_changed(path));
     std::thread::scope(|scope| {
         let early = hint.map(|names| {
             scope.spawn(move || super::gitexec::fingerprint(path, &names).map(|stat| (names, stat)))
         });
-        let status = status(path);
+        let status = read(path);
         let early = early.and_then(|early| early.join().ok().flatten());
-        Ok((Some(status?), early))
+        let (status, moved) = status?;
+        Ok((Some(status), early, moved))
     })
 }
 
@@ -1432,7 +1458,7 @@ pub fn graph_view(
         || has_filters(&p),
         |light, &filtered| {
             let (graph, branches, state, status, escape) = std::thread::scope(|scope| {
-                let status = scope.spawn(|| status_unless(&p, filtered));
+                let status = scope.spawn(|| status_and_moved_unless(&p, filtered));
                 let state = scope.spawn(|| read_state(&p, &light.head));
                 let branches = scope.spawn(|| super::gitgraph::branches(&p));
                 // Only the list of changes needs it, and nothing waits for it.
@@ -1456,12 +1482,13 @@ pub fn graph_view(
             let (mut graph, (mut state, index)) = (graph?, state??);
             graph.branches = branches??;
             graph.read_only_reason = super::gitgraph::read_only_reason(filtered);
-            let (status, early) = status??;
+            let (status, early, moved) = status??;
             let base = token_base(light.repository, &index);
             state.token = token_finish(&p, base, status.as_deref(), early)?;
             if let (Some(status), Some(escape)) = (&status, escape) {
                 // Git escapes non-ASCII names unless told otherwise; a failed lookup means that.
                 graph.changes = super::gitgraph::changes_text(status, escape.unwrap_or(true));
+                graph.moved_submodules = moved;
             }
             Ok(GraphView {
                 graph,
@@ -1664,6 +1691,75 @@ fn reference(path: &Path, kind: &str, name: &str) -> Result<()> {
         return Err(fail(format!("The selected {kind} no longer exists")));
     }
     Ok(())
+}
+
+/// See [`Request::FastForwardBranch`]. A branch some worktree has checked out is refused:
+/// moving it would leave that worktree's index and files behind its HEAD.
+fn fast_forward_branch(path: &Path, name: &str) -> Result<String> {
+    reference(path, "branch", name)?;
+    let full = format!("refs/heads/{name}");
+    let worktrees = git(path, &["worktree", "list", "--porcelain", "-z"])?;
+    if worktrees
+        .split('\0')
+        .any(|field| field.strip_prefix("branch ") == Some(full.as_str()))
+    {
+        return Err(fail(format!(
+            "{name} is checked out in a worktree; pull it there instead"
+        )));
+    }
+    let listing = git(
+        path,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(upstream)",
+            &full,
+        ],
+    )?;
+    let (old, upstream) = listing
+        .lines()
+        .map(fields)
+        .find(|parts| parts.len() == 3 && parts[0] == full)
+        .map(|parts| (parts[1].to_owned(), parts[2].to_owned()))
+        .ok_or_else(|| fail("The selected branch no longer exists"))?;
+    if upstream.is_empty() {
+        return Err(fail(format!("{name} has no upstream")));
+    }
+    let short = upstream
+        .strip_prefix("refs/remotes/")
+        .or_else(|| upstream.strip_prefix("refs/heads/"))
+        .unwrap_or(&upstream)
+        .to_owned();
+    let new = git(
+        path,
+        &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")],
+    )
+    .map_err(|_| fail(format!("{short} is not available; fetch first")))?
+    .trim()
+    .to_owned();
+    if new == old {
+        return Ok(format!("{name} is already at {short}\n"));
+    }
+    if git(path, &["merge-base", &old, &new])?.trim() != old {
+        return Err(fail(format!(
+            "{name} has commits that {short} does not; merge or rebase it instead"
+        )));
+    }
+    // The old value makes Git refuse when the branch moved in the meantime.
+    git(
+        path,
+        &[
+            "update-ref",
+            "-m",
+            &format!("Gall: fast-forward {name} to {short}"),
+            &full,
+            &new,
+            &old,
+        ],
+    )?;
+    Ok(format!(
+        "Fast-forwarded {name} to {short} ({})\n",
+        &new[..new.len().min(8)]
+    ))
 }
 
 fn remote_exists(path: &Path, name: &str) -> Result<()> {
@@ -2538,6 +2634,7 @@ fn execute_now(path: &Path, request: Request, expected: &str) -> Result<String> 
             | Request::RenameBranch { .. }
             | Request::CreateTag { .. }
             | Request::SetUpstream { .. }
+            | Request::FastForwardBranch { .. }
             | Request::AddRemote { .. }
             | Request::RenameRemote { .. }
             | Request::RemoveRemote { .. }
@@ -2613,6 +2710,7 @@ fn execute_now(path: &Path, request: Request, expected: &str) -> Result<String> 
                 ],
             )
         }
+        Request::FastForwardBranch { name } => fast_forward_branch(&p, &name),
         Request::AddRemote { name, url: value } => {
             validate_name(&p, &name, "remote")?;
             url(&value)?;
@@ -4036,6 +4134,45 @@ mod tests {
             .to_string();
             assert!(error.contains(hint) && error.contains("Example"), "{error}");
         }
+    }
+
+    #[test]
+    fn fast_forward_branch_moves_only_a_branch_behind_its_upstream() {
+        let d = repository();
+        let p = d.path();
+        let first = commit(p, "first", "first\n");
+        git(p, &["remote", "add", "origin", "/tmp/local-repository"]).unwrap();
+        git(p, &["branch", "topic", &first]).unwrap();
+        git(p, &["config", "branch.topic.remote", "origin"]).unwrap();
+        git(p, &["config", "branch.topic.merge", "refs/heads/topic"]).unwrap();
+        let second = commit(p, "second", "second\n");
+        git(p, &["update-ref", "refs/remotes/origin/topic", &second]).unwrap();
+        git(p, &["switch", "-q", "--detach", &second]).unwrap();
+        let forward = |name: &str| act(p, Request::FastForwardBranch { name: name.into() });
+        forward("topic").unwrap();
+        assert_eq!(git(p, &["rev-parse", "topic"]).unwrap().trim(), second);
+        assert!(forward("topic")
+            .unwrap()
+            .contains("already at origin/topic"));
+        // A branch with commits of its own is left alone.
+        git(p, &["switch", "-q", "topic"]).unwrap();
+        let own = commit(p, "own", "own\n");
+        git(p, &["switch", "-q", "--detach", &second]).unwrap();
+        let third = commit(p, "third", "third\n");
+        git(p, &["update-ref", "refs/remotes/origin/topic", &third]).unwrap();
+        assert!(forward("topic")
+            .unwrap_err()
+            .to_string()
+            .contains("merge or rebase"));
+        assert_eq!(git(p, &["rev-parse", "topic"]).unwrap().trim(), own);
+        // The checked-out branch is pulled instead: moving it would leave the files behind.
+        git(p, &["switch", "-q", "main"]).unwrap();
+        git(p, &["config", "branch.main.remote", "origin"]).unwrap();
+        git(p, &["config", "branch.main.merge", "refs/heads/topic"]).unwrap();
+        assert!(forward("main")
+            .unwrap_err()
+            .to_string()
+            .contains("checked out"));
     }
 
     #[test]

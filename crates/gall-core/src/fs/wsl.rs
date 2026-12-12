@@ -1027,12 +1027,14 @@ pub fn copy_inside_linux(
     );
     let plan = linux_copy_plan(src, dst, &tmp_name)?;
     let meta = std::fs::symlink_metadata(src).ok()?;
+    let existed_before = std::fs::symlink_metadata(dst).is_ok();
+    let across = matches!(plan, LinuxCopy::Across { .. });
     let tmp = dst.parent()?.join(&tmp_name);
-    if matches!(plan, LinuxCopy::Across { .. }) && std::fs::create_dir(&tmp).is_err() {
+    if across && std::fs::create_dir(&tmp).is_err() {
         return None;
     }
-    let cleanup = |tmp_too: bool| {
-        if std::fs::symlink_metadata(dst).is_ok() {
+    let cleanup = |remove_dst: bool, tmp_too: bool| {
+        if remove_dst && !existed_before && std::fs::symlink_metadata(dst).is_ok() {
             let _ = if std::fs::symlink_metadata(dst).is_ok_and(|m| m.is_dir()) {
                 std::fs::remove_dir_all(dst)
             } else {
@@ -1043,20 +1045,19 @@ pub fn copy_inside_linux(
             let _ = std::fs::remove_dir_all(&tmp);
         }
     };
-    let across = matches!(plan, LinuxCopy::Across { .. });
     let result = run_copy(&plan, src, dst, cancel, tick, meta.is_file());
     match result {
         Ok(()) => {}
         Err(CopyFailure::NotStarted) => {
-            cleanup(across);
+            cleanup(!across, across);
             return None;
         }
         Err(CopyFailure::Cancelled) => {
-            cleanup(across);
+            cleanup(!across, across);
             return Some(Err(CoreError::Cancelled));
         }
         Err(CopyFailure::Failed(why)) => {
-            cleanup(across);
+            cleanup(!across, across);
             return Some(Err(CoreError::Other(format!(
                 "copying “{}” inside WSL failed: {why}",
                 linux_name(
@@ -1074,7 +1075,6 @@ pub fn copy_inside_linux(
         };
         let _ = std::fs::remove_dir_all(&tmp);
         if let Err(e) = moved {
-            cleanup(false);
             return Some(Err(CoreError::io("copy", dst, e)));
         }
     }
@@ -3067,6 +3067,38 @@ mod tests {
             std::fs::write(&dot, "x").unwrap();
             assert!(ops::rename(&dot, "fixed", t.journal()).is_err());
             assert!(dot.exists());
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn copy_inside_linux_failure_preserves_existing_destination() {
+            let a = fake_distro("SrcDistro");
+            let b = fake_distro("DstDistro");
+            let src = a.path().join("item.txt");
+            std::fs::write(&src, "from-src").unwrap();
+            // Pre-existing non-empty directory at dst causes rename(file, dir) to fail in Across mode
+            // and cp -T file dir to fail in Same mode; neither may delete the existing directory.
+            let dst_across = b.path().join("item.txt");
+            std::fs::create_dir(&dst_across).unwrap();
+            std::fs::write(dst_across.join("keep.txt"), "precious").unwrap();
+            let cancel = AtomicBool::new(false);
+            let mut tick = |_: u64| {};
+            let res = copy_inside_linux(&src, &dst_across, &cancel, &mut tick, false).unwrap();
+            assert!(res.is_err());
+            assert_eq!(
+                std::fs::read_to_string(dst_across.join("keep.txt")).unwrap(),
+                "precious"
+            );
+
+            let dst_same = a.path().join("existing_dir");
+            std::fs::create_dir(&dst_same).unwrap();
+            std::fs::write(dst_same.join("keep.txt"), "precious").unwrap();
+            let res = copy_inside_linux(&src, &dst_same, &cancel, &mut tick, false).unwrap();
+            assert!(res.is_err());
+            assert_eq!(
+                std::fs::read_to_string(dst_same.join("keep.txt")).unwrap(),
+                "precious"
+            );
         }
     }
 

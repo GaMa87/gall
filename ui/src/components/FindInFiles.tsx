@@ -8,6 +8,8 @@ import type { FileMatches, GrepOptions, GrepStats, HiddenCount } from "../api/ty
 import { emptyHiddenText, footerHiddenText } from "../core/hiddenHint";
 import { ancestors, basename, linuxHome, parent, tildify } from "../core/path";
 import * as A from "../state/actions";
+import { sendToSet } from "../state/resultSetActions";
+import { addToSet } from "../state/resultSets";
 import { controller } from "../state/controllers";
 import { pushRecent, useStore } from "../state/store";
 import { FileIcon, Icon } from "./Icon";
@@ -21,7 +23,8 @@ type Row =
   | { kind: "file"; fi: number; file: FileMatches }
   | { kind: "match"; fi: number; mi: number; file: FileMatches };
 
-let grepSeq = 1;
+// Events reach every window: ids count from the window's start time so two windows never share one.
+let grepSeq = Date.now() * 1000;
 
 /** Splits text into plain and highlighted parts from UTF-16 ranges. */
 function Ranges({ text, ranges }: { text: string; ranges: [number, number][] }) {
@@ -74,7 +77,11 @@ export function FindInFiles({ root, scope: initialScope }: { root: string; scope
 
   useEffect(() => {
     inputRef.current?.focus();
-    const un1 = events.grepBatch((b) => b.id === id.current && setFiles((f) => [...f, ...b.files]));
+    const un1 = events.grepBatch((b) => {
+      if (b.id !== id.current) return;
+      setFiles((f) => [...f, ...b.files]);
+      if (followingSet.current) addToSet(followingSet.current, b.files.map((x) => x.path));
+    });
     const un2 = events.grepDone((d) => {
       if (d.id !== id.current) return;
       setRunning(false);
@@ -110,6 +117,7 @@ export function FindInFiles({ root, scope: initialScope }: { root: string; scope
     }
     const t = setTimeout(() => {
       id.current = grepSeq++;
+      followingSet.current = null;
       setFiles([]);
       setHiddenCount(null);
       setCollapsed(new Set());
@@ -174,6 +182,18 @@ export function FindInFiles({ root, scope: initialScope }: { root: string; scope
   };
 
   const close = () => A.openOverlay(null);
+  // Files with matches become a collection; each item remembers its first matching line.
+  // Files that arrive while the search still runs are added to it.
+  const followingSet = useRef<string | null>(null);
+  const noteOf = (f: FileMatches) => f.matches.length ? `${f.matches.length}× · ${f.matches[0].text.trim().slice(0, 160)}` : "";
+  const collect = () => {
+    if (!files.length) return;
+    const notes: Record<string, string> = {};
+    for (const f of files) notes[f.path] = noteOf(f);
+    const live = { kind: "grep" as const, pattern, root: searchRoot, hidden: false, everything: opts.everything };
+    const setId = sendToSet(pattern, files.map((f) => f.path), { live, notes });
+    if (setId && running) followingSet.current = setId;
+  };
   const reveal = (path: string, target: number) => {
     close();
     A.focusBrowser(target);
@@ -215,6 +235,7 @@ export function FindInFiles({ root, scope: initialScope }: { root: string; scope
     if (e.altKey && !e.ctrlKey && !e.metaKey && k.toLowerCase() === "w") { e.preventDefault(); setOpts((o) => ({ ...o, wholeWord: !o.wholeWord })); }
     if (e.altKey && !e.ctrlKey && !e.metaKey && k.toLowerCase() === "r") { e.preventDefault(); setOpts((o) => ({ ...o, regex: !o.regex })); }
     if (e.altKey && !e.ctrlKey && !e.metaKey && k.toLowerCase() === "i") { e.preventDefault(); setOpts((o) => ({ ...o, everything: !o.everything })); }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && k.toLowerCase() === "a") { e.preventDefault(); collect(); }
   };
 
   const first = Math.max(0, Math.floor(scrollTop / ROW_H) - 10);

@@ -149,6 +149,12 @@ pub fn run_in(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0");
+    // Its own process group, so that stopping it can stop what it started too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -233,8 +239,14 @@ pub fn run_in(
     })
 }
 
-/// Stops the program and what it started: the tree on Windows (`taskkill /T`), the process itself elsewhere.
+/// Stops the program and what it started: the tree on Windows (`taskkill /T`), its process group
+/// elsewhere (a grandchild that kept the output pipes open would otherwise stall the readers).
 fn end_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    // SAFETY: a plain signal to the group the child leads (see `process_group(0)` above).
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -249,6 +261,25 @@ fn end_tree(child: &mut std::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_stops_a_grandchild_that_holds_the_output_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let out = run_in(
+            dir.path(),
+            &argv(&["sh", "-c", "sleep 30 & sleep 30"]),
+            Duration::from_millis(300),
+            &|| false,
+        )
+        .unwrap();
+        assert!(out.timed_out);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the grandchild kept the pipes open"
+        );
+    }
 
     fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs

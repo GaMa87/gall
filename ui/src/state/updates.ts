@@ -85,6 +85,7 @@ async function runWithProgress(fn: () => Promise<void>, onProgress: (ev: UpdateP
 export async function checkUpdates(manual = true) {
   if (activeOp || state.phase === "checking" || state.phase === "downloading" || state.phase === "applying") return;
   activeOp = true;
+  const before = state;
   const baseMeta = preserveMeta(state);
   set({ ...baseMeta, phase: "checking" });
   try {
@@ -140,7 +141,11 @@ export async function checkUpdates(manual = true) {
       }
     }
   } catch (error) {
-    set({ ...baseMeta, phase: "error", error: String(error) });
+    // A staged update stays installable when only the re-check failed.
+    if (before.phase === "ready" || before.phase === "available") {
+      set(before);
+      if (manual) A.notify(`Could not check for updates: ${String(error)}`, "warn");
+    } else set({ ...baseMeta, phase: "error", error: String(error) });
   } finally {
     activeOp = false;
   }

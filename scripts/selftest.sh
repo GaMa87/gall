@@ -14,6 +14,7 @@
 #   ./scripts/selftest.sh --key-help [binary] help notation and layout only
 #   ./scripts/selftest.sh --key-profiles [binary] keyboard profiles and function keys
 #   ./scripts/selftest.sh --quick-open [binary] deleted Quick Open results only
+#   ./scripts/selftest.sh --collections [binary] collections: Alt+A in Quick Open, delete, remove from set, identical content, renames
 #   ./scripts/selftest.sh --search-hidden [binary] hidden-filter search UX (Quick Open, Find in files, F3)
 #   ./scripts/selftest.sh --standalone-merge [binary] standalone and windowed Git merges
 #   ./scripts/selftest.sh --merge-ai [binary] offline merge proposal scenarios with compare_ai_fake
@@ -22,6 +23,7 @@
 #   ./scripts/selftest.sh --git-scrubber [binary] the revision scrubber of the commit details: parents, merge choice, root commit, rename, keys
 #   ./scripts/selftest.sh --rich-formats [binary] image adapter parity, 4 GiB sparse hex & 50k CSV 60 Hz budgets
 #   ./scripts/selftest.sh --doc-compare [binary] positioned PDF & DOCX block/layout comparison
+#   ./scripts/selftest.sh --git-submodules [binary] the Submodules tab of the Git sidebar: tree, branch/tag/commit, fetch, update, show
 #   ./scripts/selftest.sh --git-rebase-submodules [binary] rebase with submodules only
 #   ./scripts/selftest.sh --compare-scale [binary] large text comparison budgets
 #   ./scripts/selftest.sh --structural-diff [binary] structural diff in the compare and Git views
@@ -82,6 +84,7 @@ MODE=1
 if [ "${1:-}" = "--themed-select" ]; then MODE=themed-select; shift; fi
 if [ "${1:-}" = "--updates" ]; then MODE=updates; shift; fi
 if [ "${1:-}" = "--quick-open" ]; then MODE=quick-open; shift; fi
+if [ "${1:-}" = "--collections" ]; then MODE=collections; shift; fi
 if [ "${1:-}" = "--search-hidden" ]; then MODE=search-hidden; shift; fi
 if [ "${1:-}" = "--bug-report" ]; then MODE=bug-report; shift; fi
 if [ "${1:-}" = "--bug-report-entry" ]; then MODE=bug-report-entry; shift; fi
@@ -114,6 +117,7 @@ if [ "${1:-}" = "--git-scrubber" ]; then MODE=git-scrubber; shift; fi
 if [ "${1:-}" = "--git-baseline" ]; then MODE=git-baseline; shift; fi
 if [ "${1:-}" = "--file-groups" ]; then MODE=file-groups; shift; fi
 if [ "${1:-}" = "--structural-diff" ]; then MODE=structural-diff; shift; fi
+if [ "${1:-}" = "--git-submodules" ]; then MODE=git-submodules; shift; fi
 if [ "${1:-}" = "--git-rebase-submodules" ]; then MODE=git-rebase-submodules; shift; fi
 if [ "${1:-}" = "--compare-scale" ]; then MODE=e2e-compare-scale; shift; fi
 if [ "${1:-}" = "--drop-portal" ]; then MODE=drop-portal; shift; fi
@@ -218,7 +222,7 @@ if [ -d "$APP_INPUT" ] && [ -x "$APP_INPUT/Contents/MacOS/gall" ]; then
   APP_INPUT="$APP_INPUT/Contents/MacOS/gall"
 fi
 APP="$(resolve_path "$APP_INPUT")"
-if [ "$MODE" = "drop-portal" ] || [ "$MODE" = "video-preview" ] || [ "$MODE" = "e2e-compare-scale" ] || [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "search-hidden" ] || [ "$MODE" = "bug-report" ] || [ "$MODE" = "bug-report-entry" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "linux-live" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "git-compare" ] || [ "$MODE" = "file-groups" ] || [ "$MODE" = "git-baseline" ] || [ "$MODE" = "git-workspace" ] || [ "$MODE" = "standalone-merge" ] || [ "$MODE" = "merge-ai" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ] || [ "$MODE" = "rich-formats" ] || [ "$MODE" = "patch-import" ] || [ "$MODE" = "doc-compare" ] || [ "$MODE" = "compare-tabs" ] || [ "$MODE" = "git-scrubber" ] || [ "$MODE" = "git-rebase-submodules" ] || [ "$MODE" = "structural-diff" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ]; then
+if [ "$MODE" = "drop-portal" ] || [ "$MODE" = "video-preview" ] || [ "$MODE" = "e2e-compare-scale" ] || [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "collections" ] || [ "$MODE" = "search-hidden" ] || [ "$MODE" = "bug-report" ] || [ "$MODE" = "bug-report-entry" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "linux-live" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "git-compare" ] || [ "$MODE" = "file-groups" ] || [ "$MODE" = "git-baseline" ] || [ "$MODE" = "git-workspace" ] || [ "$MODE" = "standalone-merge" ] || [ "$MODE" = "merge-ai" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ] || [ "$MODE" = "rich-formats" ] || [ "$MODE" = "patch-import" ] || [ "$MODE" = "doc-compare" ] || [ "$MODE" = "compare-tabs" ] || [ "$MODE" = "git-scrubber" ] || [ "$MODE" = "git-submodules" ] || [ "$MODE" = "git-rebase-submodules" ] || [ "$MODE" = "structural-diff" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ]; then
   # This focused test has isolated config/data and must preserve an existing user session.
   export GALL_MULTI_INSTANCE=1
 elif pgrep -x gall >/dev/null; then echo "Gall is running; close it first."; exit 2; fi
@@ -737,6 +741,26 @@ elif [ "$MODE" = "git-rebase-submodules" ]; then
     git add .worktrees
   fi
   printf 'nested repository sentinel\n' > .worktrees/keep.txt
+elif [ "$MODE" = "git-submodules" ]; then
+  # Keep in step with New-GitSubmodulesFixture in selftest-git.ps1.
+  fixture_git() { git -c protocol.file.allow=always -c core.autocrlf=false -c core.hooksPath=/dev/null -c commit.gpgSign=false -c user.name=Test -c user.email=test@example.com "$@"; }
+  fixture_git init -q -b main "$T/leaf" || exit 2
+  printf 'leaf\n' > "$T/leaf/leaf.txt"
+  fixture_git -C "$T/leaf" add -A && fixture_git -C "$T/leaf" commit -qm 'leaf one' && fixture_git -C "$T/leaf" tag 3.16.0.5 || exit 2
+  fixture_git init -q -b main "$T/middle" || exit 2
+  for name in CommonMessages Oven; do fixture_git -C "$T/middle" submodule add -q "$T/leaf" "$name" || exit 2; done
+  fixture_git -C "$T/middle" commit -qm 'nested submodules' || exit 2
+  fixture_git init -q -b main . || exit 2
+  fixture_git submodule add -q "$T/middle" Application || exit 2
+  for name in CgiStudio tools unused; do fixture_git submodule add -q "$T/leaf" "$name" || exit 2; done
+  fixture_git commit -qm 'submodules' || exit 2
+  fixture_git -C Application submodule update -q --init || exit 2
+  fixture_git -C Application/CommonMessages checkout -q main || exit 2
+  fixture_git -C Application/Oven commit -q --allow-empty -m 'moved' || exit 2
+  fixture_git -C CgiStudio checkout -q --detach || exit 2
+  printf 'new\n' > tools/new.txt
+  fixture_git submodule deinit -q unused || exit 2
+  mkdir -p Projects
 elif [ "$MODE" = "file-groups" ]; then
   mkdir -p Projects mixed/src mixed/Docs empty single many
   # Name, size, date of the last change; "touch -t" is the same on Linux and macOS.
@@ -919,7 +943,7 @@ elif [ "$MODE" = "git-compare" ]; then
   git -c user.name=Test -c user.email=test@example.com commit --allow-empty -qm "unrelated commit"
   printf 'working\n' > file.txt
   printf 'untracked\n' > new.txt
-elif [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ]; then
+elif [ "$MODE" = "themed-select" ] || [ "$MODE" = "updates" ] || [ "$MODE" = "quick-open" ] || [ "$MODE" = "collections" ] || [ "$MODE" = "notifications" ] || [ "$MODE" = "settings-sections" ] || [ "$MODE" = "window-overlays" ] || [ "$MODE" = "titlebar" ] || [ "$MODE" = "keyboard" ] || [ "$MODE" = "key-help" ] || [ "$MODE" = "popup-placement" ] || [ "$MODE" = "key-profiles" ] || [ "$MODE" = "omarchy" ] || [ "$MODE" = "adaptive-layout" ] || [ "$MODE" = "workspaces-pairs" ] || [ "$MODE" = "e2e-adaptive-density" ] || [ "$MODE" = "rendering" ] || [ "$MODE" = "i18n" ] || [ "$MODE" = "compare-ai" ] || [ "$MODE" = "outline-generated" ]; then
   mkdir -p Projects Documents Music Pictures Downloads Videos Desktop src node_modules .git/hooks Photos
   if [ "$MODE" = "omarchy" ] || [ "$MODE" = "rendering" ]; then
     git init -q -b main Projects

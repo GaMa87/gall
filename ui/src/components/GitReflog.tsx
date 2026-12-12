@@ -4,7 +4,6 @@ import { age, ageWords } from "../core/age";
 import { eventAnchor, textAnchor } from "../core/anchor";
 import type { JournalView } from "../core/gitJournal";
 import { reflogRows, searchReflog, type ReflogEntry, type ReflogRow } from "../core/gitReflog";
-import { useGitKeys } from "../state/gitKeys";
 import * as A from "../state/actions";
 import { formatLocale, tt } from "../i18n";
 import "./GitJournal.css";
@@ -24,7 +23,6 @@ const PAGE = 300;
 
 /** Where HEAD and the branches have been (`H`), with the operations of Gall: the place to look for lost work. */
 export function GitReflog({ path, revision, busy, onShow, onRestore, onTimeline, onClose }: Props) {
-  const { vim } = useGitKeys();
   const [entries, setEntries] = useState<ReflogEntry[] | null>(null), [journal, setJournal] = useState<JournalView | null>(null), [truncated, setTruncated] = useState(false), [error, setError] = useState("");
   const [query, setQuery] = useState(""), [at, setAt] = useState(0), [count, setCount] = useState(PAGE);
   const root = useRef<HTMLElement>(null), input = useRef<HTMLInputElement>(null);
@@ -61,10 +59,10 @@ export function GitReflog({ path, revision, busy, onShow, onRestore, onTimeline,
   return <section className="gj gr" ref={root} tabIndex={-1} role="dialog" aria-label={tt("Reflog")} onKeyDown={(e) => {
     e.stopPropagation();
     const typing = e.target === input.current;
-    if (e.key === "Escape" || (!typing && vim && e.key === "q")) { e.preventDefault(); if (typing && query) setQuery(""); else if (typing) root.current?.focus(); else onClose(); }
+    if (e.key === "Escape" || (!typing && e.key === "q")) { e.preventDefault(); if (typing && query) setQuery(""); else if (typing) root.current?.focus(); else onClose(); }
     else if (e.ctrlKey || e.metaKey || e.altKey) return;
-    else if (e.key === "ArrowDown" || (!typing && vim && e.key === "j")) { e.preventDefault(); go(1); }
-    else if (e.key === "ArrowUp" || (!typing && vim && e.key === "k")) { e.preventDefault(); go(-1); }
+    else if (e.key === "ArrowDown" || (!typing && e.key === "j")) { e.preventDefault(); go(1); }
+    else if (e.key === "ArrowUp" || (!typing && e.key === "k")) { e.preventDefault(); go(-1); }
     else if (e.key === "PageDown" || e.key === "PageUp") { e.preventDefault(); go(e.key === "PageDown" ? 12 : -12); }
     else if (e.key === "Enter" && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); if (row) onShow(row.id); }
     else if (!typing && e.key === "/") { e.preventDefault(); input.current?.focus(); }
@@ -82,6 +80,6 @@ export function GitReflog({ path, revision, busy, onShow, onRestore, onTimeline,
       {!entries && !error && <p className="gj-empty" role="status">{tt("Loading reflog…")}</p>}
       {truncated && count >= found.length && <p className="gj-empty">{tt("Older entries are not shown.")}</p>}
     </div>
-    {row && <div className="gj-foot"><p>{row.gall ? tt("State before: {what}", { what: `${tt(row.action)} ${row.message}` }) : `${row.action ? `${row.action}: ` : ""}${row.message}`} · {tt("{value} ago", { value: ageWords(row.time * 1000, now) })}</p><div className="gr-actions"><button disabled={busy} onClick={() => onShow(row.id)}>{tt("Show this commit")}</button><button disabled={busy} onClick={(e) => restore(row, e)}>{tt("Restore…")}{vim && <kbd>R</kbd>}</button></div></div>}
+    {row && <div className="gj-foot"><p>{row.gall ? tt("State before: {what}", { what: `${tt(row.action)} ${row.message}` }) : `${row.action ? `${row.action}: ` : ""}${row.message}`} · {tt("{value} ago", { value: ageWords(row.time * 1000, now) })}</p><div className="gr-actions"><button disabled={busy} onClick={() => onShow(row.id)}>{tt("Show this commit")}</button><button disabled={busy} onClick={(e) => restore(row, e)}>{tt("Restore…")}<kbd>R</kbd></button></div></div>}
   </section>;
 }

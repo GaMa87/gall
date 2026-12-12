@@ -62,6 +62,16 @@ pub fn build(template: &str, path: &Path, dir: &Path, append_path: bool) -> Resu
     let mut used = false;
     let mut argv: Vec<String> = split_command(template)
         .into_iter()
+        // Codes we don't fill are dropped from the template, before anything is inserted (a
+        // file named `%i` is a name, not a code): desktop-entry %i (icon), %c (name), %k
+        // (file); registry %* (further files) and %0, %2…%9 (%1 is the file itself).
+        .filter(|w| {
+            !matches!(w.as_str(), "%i" | "%c" | "%k" | "%*")
+                && !(w.len() == 2
+                    && w.starts_with('%')
+                    && w[1..].chars().all(|c| c.is_ascii_digit())
+                    && w != "%1")
+        })
         .map(|w| {
             // One pass over the template word: what a code inserts is never read again,
             // so a path such as `100%free.txt` is not taken for a code itself.
@@ -92,14 +102,6 @@ pub fn build(template: &str, path: &Path, dir: &Path, append_path: bool) -> Resu
                 rest = &rest[c.len_utf8()..];
             }
             out
-        })
-        // Codes we don't fill are dropped: desktop-entry %i (icon), %c (name), %k (file);
-        // registry %* (further files) and %2…%9.
-        .filter(|w| {
-            !matches!(w.as_str(), "%i" | "%c" | "%k" | "%*")
-                && !(w.len() == 2
-                    && w.starts_with('%')
-                    && w[1..].chars().all(|c| c.is_ascii_digit()))
         })
         .collect();
     if argv.is_empty() {
@@ -484,6 +486,9 @@ mod tests {
             b("echo {name}", "/d/a.md", true),
             vec!["echo", "a.md", "/d/a.md"]
         );
+        // What is inserted is never taken for a code: a file may be called `%i` or `%2`.
+        assert_eq!(b("echo {name}", "/d/%i", false), vec!["echo", "%i"]);
+        assert_eq!(b("echo {name}", "/d/%2", false), vec!["echo", "%2"]);
         // Registry: further-files and working-directory codes.
         assert_eq!(
             b(r#""C:\Py\py.exe" "%L" %*"#, "/d/a b.py", true),

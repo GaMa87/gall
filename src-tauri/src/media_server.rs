@@ -576,16 +576,21 @@ fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<String>> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut head = String::new();
     loop {
+        let remaining = MAX_HEAD.saturating_sub(head.len());
         let mut line = String::new();
         let n = reader
             .by_ref()
-            .take((MAX_HEAD - head.len()) as u64 + 1)
+            .take(remaining as u64 + 1)
             .read_line(&mut line)?;
-        if n == 0 || head.len() + n > MAX_HEAD {
+        if n == 0 {
             return Ok(None);
         }
         let blank = line == "\r\n" || line == "\n";
-        head.push_str(&line.replace("\r\n", "\n").replace('\n', "\r\n"));
+        let normalized = line.replace("\r\n", "\n").replace('\n', "\r\n");
+        if head.len() + normalized.len() > MAX_HEAD {
+            return Ok(None);
+        }
+        head.push_str(&normalized);
         if blank {
             return Ok(Some(head));
         }
@@ -1076,5 +1081,21 @@ mod tests {
         assert!(get(&base, &dir_enc, None).0.starts_with("HTTP/1.1 404"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn read_head_bare_lf_at_max_head_boundary_does_not_underflow() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            let mut payload = vec![b'a'; MAX_HEAD - 1];
+            payload.push(b'\n');
+            payload.push(b'\n');
+            let _ = client.write_all(&payload);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        assert_eq!(read_head(&mut server).unwrap(), None);
+        writer.join().unwrap();
     }
 }

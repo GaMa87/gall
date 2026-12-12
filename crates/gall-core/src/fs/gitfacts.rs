@@ -416,15 +416,17 @@ pub(super) fn repository_files(root: &Path) -> Option<RepositoryFiles> {
 /// Every reference by full name with its stored value; loose files over `packed-refs`.
 fn ref_map(dir: &Path, common: &Path) -> std::collections::BTreeMap<String, String> {
     let mut refs = std::collections::BTreeMap::new();
-    let packed = std::fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
-    for line in packed.lines().filter(|l| !l.starts_with(['#', '^'])) {
-        if let Some((id, name)) = line.split_once(' ') {
-            refs.insert(name.to_owned(), id.to_owned());
-        }
-    }
+    // Loose files first, then `packed-refs`, as Git reads them: `pack-refs` writes a reference to
+    // `packed-refs` before it deletes the loose file, so this order never loses one in between.
     loose_refs(&common.join("refs"), "refs", &mut refs);
     if dir != common {
         loose_refs(&dir.join("refs"), "refs", &mut refs);
+    }
+    let packed = std::fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
+    for line in packed.lines().filter(|l| !l.starts_with(['#', '^'])) {
+        if let Some((id, name)) = line.split_once(' ') {
+            refs.entry(name.to_owned()).or_insert_with(|| id.to_owned());
+        }
     }
     refs
 }
@@ -708,6 +710,8 @@ struct Checkout {
     quote: bool,
     /// Whether `protocol.file.allow` is `always`.
     file_protocol: bool,
+    /// Whether `core.sshCommand` is set (then Gall leaves Git's SSH alone).
+    ssh_command: bool,
 }
 
 type FilterCache = HashMap<PathBuf, (Fingerprint, Instant, Checkout)>;
@@ -743,6 +747,12 @@ pub(super) fn allows_file_protocol(root: &Path) -> bool {
     checkout_settings(root).file_protocol
 }
 
+/// Whether `core.sshCommand` is set in the effective configuration; asked and kept together
+/// with [`filters`], so a network action does not start a Git process of its own for it.
+pub(super) fn sets_ssh_command(root: &Path) -> bool {
+    checkout_settings(root).ssh_command
+}
+
 fn checkout_settings(root: &Path) -> Checkout {
     let print = config_fingerprint(root);
     if let Ok(cache) = FILTERS.lock() {
@@ -759,7 +769,7 @@ fn checkout_settings(root: &Path) -> Checkout {
             "config",
             "-z",
             "--get-regexp",
-            r"^(filter\..*\.(clean|smudge|process)|checkout\.workers|core\.quotepath|protocol\.file\.allow)$",
+            r"^(filter\..*\.(clean|smudge|process)|checkout\.workers|core\.quotepath|protocol\.file\.allow|core\.sshcommand)$",
         ],
     );
     let found = parse_checkout_settings(&out.unwrap_or_default());
@@ -792,6 +802,10 @@ fn parse_checkout_settings(out: &str) -> Checkout {
     };
     let quote = last("core.quotepath").is_none_or(|value| git_bool(value).unwrap_or(true));
     let file_protocol = last("protocol.file.allow").flatten().map(str::trim) == Some("always");
+    // As `git config --get core.sshCommand | non-empty`: the last value counts, blank is unset.
+    let ssh_command = last("core.sshcommand")
+        .flatten()
+        .is_some_and(|value| !value.trim().is_empty());
     let (workers, filters): (Vec<_>, Vec<_>) = parse_filters(out)
         .into_iter()
         .filter(|(key, _)| key.starts_with("filter.") || key == "checkout.workers")
@@ -801,6 +815,7 @@ fn parse_checkout_settings(out: &str) -> Checkout {
         workers: !workers.is_empty(),
         quote,
         file_protocol,
+        ssh_command,
     }
 }
 
@@ -850,6 +865,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_loose_reference_wins_over_the_packed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let heads = dir.path().join("refs/heads");
+        std::fs::create_dir_all(&heads).unwrap();
+        let (old, new) = ("1".repeat(40), "2".repeat(40));
+        std::fs::write(
+            dir.path().join("packed-refs"),
+            format!("# pack-refs\n{old} refs/heads/a\n{old} refs/heads/packed\n"),
+        )
+        .unwrap();
+        std::fs::write(heads.join("a"), format!("{new}\n")).unwrap();
+        let refs = ref_map(dir.path(), dir.path());
+        assert_eq!(refs["refs/heads/a"].trim(), new);
+        assert_eq!(refs["refs/heads/packed"], old);
+    }
+
+    #[test]
     fn a_checkout_workers_setting_is_not_taken_for_a_filter() {
         let Checkout {
             filters, workers, ..
@@ -888,6 +920,17 @@ mod tests {
         assert!(!allows("protocol.file.allow\0"));
         let found = parse_checkout_settings("protocol.file.allow\nalways\0filter.x.clean\ncat\0");
         assert_eq!(found.filters.len(), 1);
+    }
+
+    #[test]
+    fn a_configured_ssh_command_is_found_and_blank_means_unset() {
+        let ssh = |out: &str| parse_checkout_settings(out).ssh_command;
+        assert!(ssh("core.sshcommand\nssh -i /keys/work\0"));
+        assert!(!ssh(""));
+        assert!(!ssh("core.sshcommand\n  \0"));
+        // The last value counts, as with `git config --get`.
+        assert!(!ssh("core.sshcommand\nssh\0core.sshcommand\n\0"));
+        assert!(ssh("core.sshcommand\n\0core.sshcommand\nssh\0"));
     }
 
     #[test]

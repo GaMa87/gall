@@ -49,7 +49,7 @@ export function GitRebase({ path, commit, onto = false, onDirty, onBusy, onChang
   const ticket = useRef(0);
   const gate = useRef(false);
   const dragged = useRef<number | null>(null);
-  const gitKeys = useGitKeys(), { vim } = gitKeys;
+  const gitKeys = useGitKeys();
   const load = useCallback(async (target: string) => {
     const current = ++ticket.current;
     setLoading(true); setError(""); setResult(""); setPlan(null); setEntries([]);
@@ -197,8 +197,8 @@ export function GitRebase({ path, commit, onto = false, onDirty, onBusy, onChang
     return found ? previous : null;
   };
   return <div className="git-rebase" ref={root} tabIndex={-1} aria-label={tt("Interactive rebase")} aria-busy={busy || loading} onKeyDown={(e) => {
-    const { key, on } = gitKeys.press(["rebase"], e);
-    // Starting works from a message too, with and without Vim keys.
+    const key = gitKeys.press(["rebase"], e);
+    // Starting works from a message too, in every keyboard profile.
     if (key === "Ctrl+Enter") { e.preventDefault(); e.stopPropagation(); if (!busy && !loading) void run(); return; }
     if ((e.target as HTMLElement).closest("input,textarea,select")) {
       // Out of the field first; the editor is left with the next Esc.
@@ -207,17 +207,17 @@ export function GitRebase({ path, commit, onto = false, onDirty, onBusy, onChang
     }
     e.stopPropagation();
     if (e.key === "Escape" && !busy) { e.preventDefault(); onClose(); return; }
-    if (key === "?" && vim) { e.preventDefault(); setHelp((value) => !value); return; }
+    if (key === "?") { e.preventDefault(); setHelp((value) => !value); return; }
     const chord = e.ctrlKey || e.metaKey || e.altKey;
-    // Moving with Ctrl or Alt needs no Vim keys.
-    if (["J", "Ctrl+j", "Alt+ArrowDown"].includes(key) && (on || chord)) { e.preventDefault(); move(selected, -1); }
-    else if (["K", "Ctrl+k", "Alt+ArrowUp"].includes(key) && (on || chord)) { e.preventDefault(); move(selected, 1); }
+    if (["J", "Ctrl+j", "Alt+ArrowDown"].includes(key)) { e.preventDefault(); move(selected, -1); }
+    else if (["K", "Ctrl+k", "Alt+ArrowUp"].includes(key)) { e.preventDefault(); move(selected, 1); }
     else if (chord && key === gitKeyOf(e)) return;
-    else if (e.key === "ArrowDown" || (vim && key === "j")) { e.preventDefault(); setSelected((index) => Math.max(0, index - 1)); }
-    else if (e.key === "ArrowUp" || (vim && key === "k")) { e.preventDefault(); setSelected((index) => Math.min(index + 1, Math.max(0, entries.length - 1))); }
-    else if (on && !busy) {
+    else if (e.key === "ArrowDown" || key === "j") { e.preventDefault(); setSelected((index) => Math.max(0, index - 1)); }
+    else if (e.key === "ArrowUp" || key === "k") { e.preventDefault(); setSelected((index) => Math.min(index + 1, Math.max(0, entries.length - 1))); }
+    else if (!busy) {
       const action = ({ p: "pick", r: "reword", s: "squash", f: "fixup", d: "drop", e: "edit" } as Record<string, Action>)[key];
-      if (action) { e.preventDefault(); updateAction(selected, action); }
+      // An exec line is no commit: the commit actions do not apply to it.
+      if (action) { e.preventDefault(); if (entries[selected]?.action !== "exec") updateAction(selected, action); }
       else if (key === "x") { e.preventDefault(); addExec(); }
       else if (key === "a" && suggestion) { e.preventDefault(); void applyAutosquash(); }
       else if (key === "m") { const field = root.current?.querySelector<HTMLTextAreaElement>(".grw-entry.selected textarea"); if (field) { e.preventDefault(); field.focus(); } }

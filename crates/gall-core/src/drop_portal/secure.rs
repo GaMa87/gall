@@ -9,7 +9,7 @@ use rustls::{
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
         AlwaysResolvesClientRawPublicKeys,
     },
-    crypto::{ring as provider, verify_tls13_signature_with_raw_key},
+    crypto::{ring as provider, verify_tls13_signature_with_raw_key, CryptoProvider},
     pki_types::{
         CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, SubjectPublicKeyInfoDer,
         UnixTime,
@@ -25,6 +25,14 @@ use rustls::{
 use sha2::{Digest, Sha256};
 
 const ALPN: &[u8] = b"gall-drop-portal";
+
+/// The *ring* provider. rustls 0.23.48 deprecated it for lacking post-quantum key
+/// exchange; both ends are Gall with keys pinned out of band, and aws-lc-rs would
+/// add a C and assembler toolchain to every platform build.
+#[allow(deprecated)]
+fn ring_provider() -> CryptoProvider {
+    provider::default_provider()
+}
 
 const PAIRING_PREFIX: &str = "gall1-";
 const PAIRING_PAYLOAD_LENGTH: usize = 43;
@@ -165,15 +173,14 @@ impl Identity {
         timeout: Duration,
     ) -> io::Result<StreamOwned<ClientConnection, TcpStream>> {
         configure(&socket, timeout)?;
-        let mut config =
-            ClientConfig::builder_with_provider(Arc::new(provider::default_provider()))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(tls_error)?
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(PinnedKey(peer)))
-                .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
-                    self.key.clone(),
-                )));
+        let mut config = ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(tls_error)?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedKey(peer)))
+            .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
+                self.key.clone(),
+            )));
         config.alpn_protocols.push(ALPN.to_vec());
         let name = ServerName::try_from("gall.invalid").expect("static TLS server name");
         let mut connection = ClientConnection::new(Arc::new(config), name).map_err(tls_error)?;
@@ -189,14 +196,13 @@ impl Identity {
         timeout: Duration,
     ) -> io::Result<StreamOwned<ServerConnection, TcpStream>> {
         configure(&socket, timeout)?;
-        let mut config =
-            ServerConfig::builder_with_provider(Arc::new(provider::default_provider()))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(tls_error)?
-                .with_client_cert_verifier(Arc::new(PinnedKey(peer)))
-                .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
-                    self.key.clone(),
-                )));
+        let mut config = ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(tls_error)?
+            .with_client_cert_verifier(Arc::new(PinnedKey(peer)))
+            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
+                self.key.clone(),
+            )));
         config.alpn_protocols.push(ALPN.to_vec());
         config.send_tls13_tickets = 0;
         let mut connection = ServerConnection::new(Arc::new(config)).map_err(tls_error)?;
@@ -248,12 +254,12 @@ impl PinnedKey {
             message,
             &SubjectPublicKeyInfoDer::from(key.as_ref()),
             signature,
-            &provider::default_provider().signature_verification_algorithms,
+            &ring_provider().signature_verification_algorithms,
         )
     }
 
     fn schemes() -> Vec<SignatureScheme> {
-        provider::default_provider()
+        ring_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }

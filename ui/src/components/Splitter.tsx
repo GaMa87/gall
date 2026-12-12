@@ -1,5 +1,5 @@
 // Draggable divider with optional collapse arrows (W-06, W-07).
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface Props {
   dir: "v" | "h";
@@ -16,11 +16,13 @@ interface Props {
 export function Splitter({ dir, onDrag, onDragStart, onDragEnd, arrows, className, onReset }: Props) {
   const [drag, setDrag] = useState(false);
   const start = useRef(0);
+  const cleanupRef = useRef<(() => void) | null>(null);
   // The window listeners live for the whole drag, but the parent's callbacks close over
   // state it sets in onDragStart (its start size): always call the latest ones, or the
   // first move would use the size from before (the divider jumped to the old spot).
   const cb = useRef({ onDrag, onDragEnd });
   cb.current = { onDrag, onDragEnd };
+  useEffect(() => () => { cleanupRef.current?.(); }, []);
   return (
     <div
       className={`splitter ${dir} ${drag ? "drag" : ""} ${className ?? ""}`}
@@ -31,16 +33,22 @@ export function Splitter({ dir, onDrag, onDragStart, onDragEnd, arrows, classNam
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).tagName === "BUTTON") return;
         e.preventDefault();
+        cleanupRef.current?.();
         start.current = dir === "v" ? e.clientX : e.clientY;
         setDrag(true);
         onDragStart?.();
         const move = (ev: MouseEvent) => cb.current.onDrag((dir === "v" ? ev.clientX : ev.clientY) - start.current);
+        const detach = () => {
+          window.removeEventListener("mousemove", move);
+          window.removeEventListener("mouseup", up);
+          cleanupRef.current = null;
+        };
         const up = () => {
           setDrag(false);
           cb.current.onDragEnd?.();
-          window.removeEventListener("mousemove", move);
-          window.removeEventListener("mouseup", up);
+          detach();
         };
+        cleanupRef.current = detach;
         window.addEventListener("mousemove", move);
         window.addEventListener("mouseup", up);
       }}
@@ -57,10 +65,16 @@ export function Splitter({ dir, onDrag, onDragStart, onDragEnd, arrows, classNam
 
 /** Persisted pane sizes (per UI element) in localStorage. */
 export function useStoredSize(key: string, initial: number): [number, (v: number) => void] {
-  const [v, setV] = useState<number>(() => {
-    const s = localStorage.getItem("size:" + key);
-    return s ? Number(s) : initial;
-  });
+  const read = (k: string, fallback: number) => {
+    const s = localStorage.getItem("size:" + k);
+    return s ? Number(s) : fallback;
+  };
+  const [v, setV] = useState<number>(() => read(key, initial));
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
+  useEffect(() => {
+    setV(read(key, initialRef.current));
+  }, [key]);
   return [
     v,
     (n: number) => {

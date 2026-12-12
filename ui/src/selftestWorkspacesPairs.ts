@@ -124,7 +124,7 @@ export async function runWorkspacesPairsSelfTest(t: typeof gitSelftest) {
       `right=${A.activePath(1)}`,
     );
     await shot("wp-02-tandem-live");
-    t.note("SCREENSHOT wp-02-tandem-live.png: expected matched paired tabs in both TabBars with Tandem (🔗) badges and PanelMap bridge pill in sync on src/ui.");
+    t.note("SCREENSHOT wp-02-tandem-live.png: expected matched paired tabs in both TabBars with Tandem (two people walking) icon badges and PanelMap bridge pill in sync on src/ui.");
 
     // Walk into a subfolder missing on right -> non-destructive Tandem ghost card!
     await A.sessionCmd({ op: "navigate", b: 0, path: `${baseRoot}/ws-repo-a/src/only-in-a` });
@@ -151,7 +151,7 @@ export async function runWorkspacesPairsSelfTest(t: typeof gitSelftest) {
         "Flow mode displays directional arrow and Send button in PanelMap",
       );
       await shot("wp-04-flow-bridge");
-      t.note("SCREENSHOT wp-04-flow-bridge.png: expected Flow (→) badges in TabBars and PanelMap bridge with one-click Send pill and one-click × unlink button.");
+      t.note("SCREENSHOT wp-04-flow-bridge.png: expected Flow (folder-to-folder arc) icon badges in TabBars and PanelMap bridge with one-click Send pill and one-click × unlink button.");
       // Every button in the TitleBar and TabBars must carry a non-empty hover description (`title`).
       const missingTitles = $$<HTMLButtonElement>(".titlebar button, .tabbar button").filter((b) => !b.getAttribute("title")?.trim());
       log(

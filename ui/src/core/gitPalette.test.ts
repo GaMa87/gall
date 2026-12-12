@@ -21,7 +21,7 @@ describe("commands", () => {
     const actions = new Set(listed.map((item) => item.command.action));
     for (const { scope, commands } of gitCommandList()) if (scope !== "search") for (const command of commands) if (command.action !== "palette") expect(actions.has(command.action), command.id).toBe(true);
     const reword = listed.find((item) => item.command.action === "reword")!;
-    expect(gitShownKey(reword.command, true)).toBe("r");
+    expect(gitShownKey(reword.command)).toBe("r");
   });
   it("takes an action of several panels from the panel in use", () => {
     expect(paletteCommands("branches").find((item) => item.command.action === "checkout")?.scope).toBe("branches");

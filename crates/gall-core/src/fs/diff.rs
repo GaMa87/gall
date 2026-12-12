@@ -1124,6 +1124,12 @@ pub fn export_patch(
     format: super::patch::Format,
 ) -> Result<String> {
     let (la, lb) = (load(a)?, load(b)?);
+    // A side too large to load holds no bytes here: it must not pass for an empty file.
+    if la.stream.is_some() || lb.stream.is_some() {
+        return Err(CoreError::Other(
+            "a file is too large to export as a patch".into(),
+        ));
+    }
     let (Some(ta), Some(tb)) = (as_text(&la.bytes), as_text(&lb.bytes)) else {
         return Err(CoreError::Other("a patch needs two text files".into()));
     };
@@ -1934,6 +1940,22 @@ mod tests {
         let bin = t.path().join("b.bin");
         std::fs::write(&bin, [0u8, 1, 2]).unwrap();
         assert!(export_patch(&a, &DiffSource::File { path: bin }, Format::Unified).is_err());
+    }
+
+    #[test]
+    fn a_file_too_large_to_load_is_not_exported_as_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.txt");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_TEXT_BYTES + 1).unwrap();
+        let small = dir.path().join("small.txt");
+        std::fs::write(&small, "x\n").unwrap();
+        let result = export_patch(
+            &DiffSource::File { path: big },
+            &DiffSource::File { path: small },
+            super::super::patch::Format::Unified,
+        );
+        assert!(result.is_err());
     }
 
     #[test]

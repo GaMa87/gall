@@ -601,7 +601,7 @@ impl PhoneSessions {
         let ready = async_runtime::spawn_blocking(move || ready_rx.recv_timeout(START_TIMEOUT))
             .await
             .map_err(|error| error.to_string())?;
-        match ready {
+        let outcome = match ready {
             Ok(Ok(())) => Ok(cache),
             Ok(Err(failure)) => Err(failure),
             Err(_) => {
@@ -615,7 +615,16 @@ impl PhoneSessions {
                     Err("Quick Share did not finish starting".into())
                 }
             }
+        };
+        if outcome.is_err() {
+            // Never leave an unready or failed child cached as healthy: subsequent starts
+            // must spawn a clean process instead of reusing the broken one.
+            let failed = self.state.lock().unwrap().running.take();
+            if let Some(failed) = failed {
+                failed.stop();
+            }
         }
+        outcome
     }
 
     fn send_command(&self, value: serde_json::Value) -> CommandResult<()> {

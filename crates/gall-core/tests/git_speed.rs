@@ -45,8 +45,8 @@
 //!   `GALL_SPEED_WSL_FIXTURE` names the Linux path of a kept WSL folder (Windows only).
 use gall_core::fs::{
     diff, gitabsorb, gitadvanced, gitblame, gitexec, gitforecast, gitgraph, gitimages, gitinspect,
-    gitjournal, gitnetwork, gitpr, gitreflog, gitrepository, gitrewrite, gitsearch, gitstash,
-    gitstatus, gitwip, gitworktree, gitworktrees, listing,
+    gitjournal, gitmaintenance, gitnetwork, gitpr, gitreflog, gitrepository, gitrewrite, gitsearch,
+    gitstash, gitstatus, gitwip, gitworktree, gitworktrees, listing,
 };
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -196,6 +196,20 @@ impl Rng {
 
 fn tracked(i: usize) -> String {
     format!("src/mod{:03}/sub{}/file{i:06}.rs", i % 200, i % 7)
+}
+
+/// Drops the variables that send Git to the caller's repository. `git bisect run`, a hook or
+/// an alias exports `GIT_DIR` and its relatives, and with them `git init`, `git config` and
+/// `git fast-import` below wrote the fixture into that repository instead of this one.
+fn forget_caller_repository() {
+    let listed = Command::new("git")
+        .args(["rev-parse", "--local-env-vars"])
+        .output()
+        .expect("start git");
+    assert!(listed.status.success(), "git rev-parse --local-env-vars");
+    for name in String::from_utf8_lossy(&listed.stdout).lines() {
+        std::env::remove_var(name.trim());
+    }
 }
 
 /// What one repository of the fixture holds.
@@ -697,6 +711,14 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
             n(10, 28, 1),
             view!(gitadvanced::snapshot(root, None).is_ok()),
         ),
+        // Repository tools › Maintenance: the Git version, `count-objects`, the whole
+        // configuration (settings, remotes, background repositories) and the branch upstreams;
+        // locks, gc.log, the commit graph, the SSH folder and stashes are files.
+        (
+            "maintenance overview",
+            n(4, 7, 0),
+            view!(gitmaintenance::overview(root).is_ok()),
+        ),
         // WN-50: what a pull request of the branch would be. Only Git runs (the checked
         // state with references, the remote's default branch, the branch's commits); `gh`
         // and `glab` start only when a request is listed or created. Measured on macOS
@@ -1138,6 +1160,11 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
             "state of a worktree",
             1,
             view!(gitworktrees::state(root).is_ok()),
+        ),
+        (
+            "checkout of a repository in the Submodules tab",
+            1,
+            view!(gitworktrees::checkout(root).is_ok()),
         ),
         (
             "worktrees to clean up",
@@ -1785,6 +1812,8 @@ fn wsl_place() -> Result<Place, String> {
 #[test]
 #[ignore = "builds a large repository; part of the release checks"]
 fn git_views_answer_within_the_time_and_process_budget() {
+    // Before anything starts Git or a thread; the only test of this binary.
+    forget_caller_repository();
     let reused = std::env::var_os("GALL_SPEED_FIXTURE").map(PathBuf::from);
     let base = std::env::var_os("GALL_SPEED_DIR")
         .map(PathBuf::from)

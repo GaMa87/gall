@@ -2,6 +2,125 @@
 
 ## Unreleased
 
+## 0.3.5 — 2026-12-12
+
+- Dependencies: updated lopdf 0.48, rar-rs 0.19 and the minor updates of the Rust (serde, rustls, ctrlc, cc) and npm (DOMPurify, @vitejs/plugin-react, Vite) groups. The app shell stays on windows 0.62 and windows-collections 0.3 while Tauri's webview2-com does.
+
+- Changed: folder icons are redrawn: a filled folder with a darker back and a front that lightens towards the top, in a brighter default colour. A special folder (`src`, `.git`, `docs`…) has its Catppuccin glyph pressed into the front in a darker shade of the folder colour, as in Finder, always the same size and centred, instead of a coloured badge in a dark ring that grew or shrank with the display scale.
+
+- Changed: on Windows the interface uses the system font (Segoe UI) by default; code, paths, permissions and text previews keep JetBrains Mono. **Settings › Font** offers **JetBrains Mono (built in)** for the previous look.
+
+- Changed: the interface icons (toolbar, menus, sidebar, dialogs) are now Lucide icons, drawn by designers on one grid with one stroke width, instead of Gall's own hand-written ones. The pane layout and Live Tab Pair icons, which Lucide does not have, are redrawn in the same style. File and folder icons stay Catppuccin.
+
+- Fixed: on macOS the interface, and on Windows code, paths and text previews, are drawn in JetBrains Mono, as on Omarchy, instead of Menlo or Consolas. Gall now ships the font itself; an installed JetBrains Mono or its Nerd Font still comes first.
+
+- Changed: the Git sidebar puts **Branches** (formerly **Refs**), **Tags** and **Stashes** in the first row of tabs and **Worktrees** and **Submodules**, the places on disk, in the second. **Remotes** is no longer a tab: the remotes are listed in a strip along the bottom of the sidebar, below whichever tab is open, with **+** to add one. The strip folds to one line with their names, and stays as it was left.
+- Added: a **Submodules** tab in the Git sidebar, next to **Worktrees**, shown in repositories with submodules. It lists the submodules of the opened repository at every depth as a tree, each with its branch, tag or commit, its changed files and the commits ahead and behind. A submodule that is not at the commit its repository records is marked with **≠**. Enter or a double-click shows a repository in the Git workspace, **↻** (`f`) fetches it, `u` initializes or updates it, and the **⋯** menu opens its folder, a terminal or an editor. The left and right arrow keys collapse and expand nested submodules. Each row gives the name a line of its own, with the changes in one corner below it and the branch, tag or commit in the other; submodules in a shared folder are listed under a heading with that folder instead of repeating it.
+
+- Fixed: the **Worktrees** tab no longer keeps an old branch or change count when its list is refreshed while the state of a worktree is still being read.
+
+- Fixed: the worktree switcher and **Clean up worktrees** open about twice as fast for repositories inside WSL.
+
+- Fixed: on Linux, a phone that KDE Connect mounts appears under Drives with its paired name (for example **Pixel 7 Pro**) instead of its device ID, and opens at the storage the phone shares (on Android `storage/emulated/0`), as in Dolphin. Gall asks the running KDE Connect daemon for the name and the shared folders; another storage it announces, such as an SD card, gets its own row under the phone. Without the daemon the name comes from KDE Connect's settings, also of the Flatpak. The mount itself stays the drive's folder, so the drive highlight still works.
+
+- Added: Git **Working Changes** lists submodules checked out at another commit than the repository records, under **Submodules**, as `git status` and GitLens do. The graph no longer reports **Clean** for them. Submodules nested in another submodule at another commit are listed too, with **Open** to switch to the submodule that records them. Each one shows both commits, with **Stage pointer** to record the checked-out commit and **Update…** to check out the recorded one. They still do not block switching branches or rebasing, and **Stage all** leaves their pointers alone. The repository picker marks the opened repository with a house icon instead of the word “main”, which could be mistaken for a branch name; submodules get the solid diamond, and each deeper level the next icon.
+
+- Added: in the Git commit graph, a local branch that only lags behind its upstream (for example `master` after **Sync all…** left a submodule at a detached HEAD on `origin/master`) offers **Switch to … and fast-forward to …** in its context menu and in the menu of the commit its upstream is at. Gall moves the branch forward without fetching and switches to it; a branch with commits of its own, or one checked out in a worktree, is left alone.
+
+- Fixed: on Linux, a Gall AppImage and a plain `gall` binary for the same user no longer run each other's downloaded update. Before, a locally built `gall` could start the release the AppImage had downloaded instead of itself, or delete that update before the AppImage installed it.
+
+- Fixed: `scripts/build-omarchy.sh` now points the launcher entry `~/.local/share/applications/gall.desktop` at the binary it installs. An entry an AppImage left there kept the app launcher and the default file manager opening the older AppImage. The script also warns when another `gall` comes first in `PATH`.
+
+- Fixed: the Windows portable build script now updates the installed Gall and taskbar pin by default, so they open the newly built version. Use `-NoInstall` to create only the portable package.
+
+- Fixed: fetch, push, pull and other network actions in Git no longer start an extra `git config` process to look for `core.sshCommand`; the answer comes with the settings Gall already reads and keeps. A configured SSH command is still respected.
+
+- Fixed: dependencies `serde_json` (1.0.157, fixes RUSTSEC-2026-0649 and two related advisories) and `pin-project-lite` (0.2.19, the earlier version was yanked) updated.
+
+- Added: **Collections.** **Alt+A** in Quick Open (`Ctrl+P`), in the F3 search and in Find in files puts *every* hit (not just the page shown) into a collection, which opens as a tab: a live list of files from many folders where everything you can do in a folder works at once: delete to the trash, rename, move, copy, tags, preview, and drag to the other browser. A search that is still running keeps feeding the collection. *Remove from set* takes items out without touching the files; *Combine* builds a union, an intersection or a difference of two collections; *Export* copies the paths or a shell script that acts on every file. Collections are kept between sessions, and files that vanish drop out.
+
+- Fixed: in Git **Repository tools › Submodules**, the *Update…* buttons no longer float at a different position in every row, and the *Sync all…* row has the same margin as the list instead of being clipped at the panel edge.
+
+- Added: Git **Repository tools › Submodules › Sync all…** is `git submodule update --init --recursive` and more: one action brings the whole tree of submodules, nested ones included, to the exact commits the repository records at the commit you are on (after a checkout, reset, pull or bisect step, which leave submodules where they were). The tab shows at once which submodules, at any depth, are not at the recorded commit, and after a checkout in the commit graph Gall offers the sync in a notice when some are not. Before anything moves, every submodule is checked, so a dirty or blocked one stops the sync with nothing changed; ignored files are never overwritten, and a nested submodule is read only after its parent has moved, because the new commit may record other children. **Sync all, discard changes…** also drops the tracked edits of submodules that have to move, after saving their HEAD and edits as recovery references (`refs/gall/recovery`). The note that nested modules are not updated automatically is gone.
+
+- Added: Git **Repository tools › Pull requests** (`v`, or *View pull requests…* / *Create pull request…* in the Actions menu and the command palette; *merge requests* on GitLab) handles pull and merge requests without leaving Gall, through `gh` or `glab`. The list shows the repository's open requests, those waiting for your review, your own or closed ones, with checks, review state, conflicts and size; the current branch's request comes first and a branch without one is offered a request (pushing it first when needed). A request shows whether it can be merged and why not, its checks with links, description and conversation, and can be merged (merge commit, squash or rebase, deleting the branch, or *merge when checks pass*), approved, commented on, sent back with requested changes (GitHub), closed or reopened, marked ready or draft, checked out, or fetched into a hidden reference and reviewed in Gall's commit details. After merging the current branch's request, Gall offers to switch to the base and pull and to delete the local branch. New requests can come from any local branch into any base branch, target `upstream` in a fork, start from the repository's request template, add `Closes #N` when the branch name starts with an issue number, and can be drafts. Keys: `j`/`k`, `Enter` open in the browser, `d` review changes, `m` merge, `a` approve, `c` comment, `N` new, `/` filter, `f` next list.
+
+- Fixed: in the Git workspace, a mouse click into Repository tools, Commit details or Working Changes is no longer lost when the panel grows as it takes the focus (for example the *Maintenance* tab stayed on *Worktrees*). **Refresh** and **Check again** in Repository tools › Maintenance now read the installed Git again, and Git updated into a new folder (Scoop) is used without restarting Gall.
+
+- Added: Git **Repository tools › Maintenance** (`g`, or *Git maintenance…* in the command palette) keeps a repository and Git itself healthy. A Git Extensions-style health checklist marks each item green, amber or red in four groups (Git, identity and access, repository, speed) with a one-click fix: a missing user name or email is set, an HTTPS remote without a credential helper gets the one that ships with Git, SSH remotes without a key point to `~/.ssh`, a repository using Git LFS without LFS installed links to its download, a missing `core.hooksPath` folder or signing key opens the config, branches whose upstream is gone are deleted with `git branch -d`, prunable worktrees are pruned, and `core.longpaths` (Git for Windows), `core.untrackedCache` (large working trees), `rerere` and `fetch.prune` can be applied one by one or all at once; shallow clones and piled-up stashes are pointed out. Further fixes: a newer Git release (checked against GitHub through `git ls-remote`, at most every six hours) is installed in a terminal with `git update-git-for-windows`, Scoop, Homebrew, MacPorts or the Linux or WSL distribution's package manager; stale `index.lock` and other lock files left by a killed Git are deleted after a warning when Git programs are still running; a `gc.log` that switched automatic cleanup off is cleared; the object database is compressed with `git gc` (optionally `--aggressive`) and shows the space saved; a commit graph speeds up history and blame; background `git maintenance` can be switched on or off. **Recover lost objects** runs `git fsck --lost-found`, lists lost commits, marks dropped stashes and turns any of them into a branch. The tab also verifies the repository with `git fsck --full`, opens `.git/config`, `info/exclude` and the global Git config in the editor, and opens the Git folder.
+
+- Added: Git **Open repository on website** in the Actions menu and the command palette opens the web page of the current branch's remote (else `origin`) in the browser, like GitLens' *Open Repository on Remote*; in the Remotes tab, `O` (or the context menu) opens the selected remote's page. SSH remotes and Azure DevOps remotes are turned into their web addresses; credentials in a remote URL are never passed on.
+
+- Changed: the Git workspace uses the same lazygit-style keys (`p` pull, `P` push, `f` fetch, `j`/`k`, `?` and the rest) in every keyboard profile, so Explorer and Total Commander users no longer lose them; the profile now shapes only the file manager. The key hints, the `?` sheet and the key caps on buttons and in menus show these keys in every profile too.
+
+- Fixed: on Windows, OneDrive's `OneDriveCloudTemp` scratch folder is no longer listed in the sidebar's Cloud section as a second OneDrive entry.
+
+- Changed: tab-pair modes now have their own line icons instead of text glyphs: a chain for *Linked* (no longer the swap-folders ⇄), two people walking together for *Tandem*, and a folder passing items to another along an arc for *Flow*.
+
+- Fixed: a remote with more than 8 MiB of tags or branches now says the list exceeds the size limit instead of reporting a failed lookup.
+
+- Fixed: on Linux, an application whose `.desktop` file starts with a byte order mark is no longer missing from *Open with*.
+
+- Fixed: with several Gall windows open, changing a setting in one window is now picked up by the others, so saving from another window no longer writes the old values back.
+
+- Fixed: a very long unchanged stretch no longer breaks the three-way merge view; a failed manual re-check no longer makes a downloaded update impossible to install; the table change report shows the row id when the key column exists on one side only.
+
+- Fixed: saving a text file from the compare window keeps its group (and its owner where permitted) instead of giving the file to the saving user.
+
+- Fixed: a branch or tag could briefly vanish from the Git views while `git gc` or `git pack-refs` ran, because the reference list read the packed file before the loose ones; and finished background index refreshes of new worktrees are no longer kept in memory for the whole session.
+
+- Fixed: fetch, push, clone and remote lookups no longer override an SSH program you configured (`core.sshCommand` or `GIT_SSH`, such as `plink` on Windows) with plain `ssh`, and removing a worktree with content filters (such as Git LFS) is no longer refused because a tracked file was deleted from it.
+
+- Fixed: in the rebase editor, pressing a commit key (such as `d` or `r`) on an `exec` line no longer turns it into a bogus commit entry; the image compare no longer stays on "Comparing pixels…" when a remembered Difference mode meets a pair that cannot be compared that way; switching sheets in the table compare resets the selected change.
+
+- Fixed: exporting a patch for a text file over 32 MiB now says the file is too large instead of writing a patch that treats it as empty, and on Linux, choosing a default app keeps a symlinked `mimeapps.list` a symlink.
+
+- Fixed: in the compare window, *next change* with nothing selected and the view below the last change now wraps to the first change instead of jumping up to the last, and *previous change* goes to the nearest change above the view; a number field in Settings returns to the saved value when the typed number is clamped to it; a Git sidebar row that is both a drop target and selected keeps both highlights.
+
+- Fixed: on Windows and macOS, `gall selection` no longer prints the last selection of an app that crashed or was killed; it now reports that Gall is not running.
+
+- Fixed: on Linux with an older `lsblk` that prints sizes as text, the drives and volumes list is no longer empty.
+
+- Fixed: extracting a `.tar` archive whose entry has an enormous modification time no longer crashes the extraction and leaves its progress hanging, and an archive that claims absurd sizes can no longer hide the zip-bomb warning by overflowing the total.
+
+- Fixed: on Linux and macOS, cancelling a Git custom command or a pull-request tool, or reaching its time limit, now also stops the programs it started, instead of leaving Gall waiting for them.
+
+- Fixed: *Stash changes* no longer reports a stash that was never created when there was nothing to stash and Git runs in a language other than English.
+
+- Fixed: with several Gall windows open, starting or closing a search, *Find in files* or a folder size calculation in one window no longer stops, or mixes its results into, the same task in another window.
+
+- Fixed: in the Trash window, a Shift+click range no longer starts from a row that moved after you changed the filter or the sort.
+
+- Fixed: in the table, document and image compare views, Ctrl+C (and Ctrl+N, Ctrl+], Alt+[) no longer toggles a filter or moves the view instead of copying text.
+
+- Fixed: right-clicking a file that is not selected and choosing *Move to trash*, *Delete permanently*, *Duplicate*, *Copy to other pane*, *Move to other pane* or *Colour tag* acted on the files that were selected before, not on the file you clicked.
+
+- Fixed: Quick Open no longer lists garbled file names in a Git repository that uses SHA-256 object IDs (`git init --object-format=sha256`).
+
+- Fixed: when the updated app fails to start and Gall puts the previous version back, a leftover `.gall-failed` copy from an earlier failed update no longer stops the rollback.
+
+- Fixed: applying a patch on Linux and macOS no longer refuses a file whose name contains a colon (for example `12:30.log`) as if it named a Windows drive.
+
+- Fixed: an *Open with* or custom command that passes `{name}` no longer loses the argument when the file is named like a placeholder code (`%i`, `%c`, `%k`, `%2`…).
+
+- Fixed: *Paste as internet shortcut* checks again that the clipboard holds a single-line web address when it writes the file, so text that changed in the meantime cannot add lines to the shortcut.
+
+- Fixed: a note whose first line is a Windows device name (`Con`, `Aux`, `Nul`, `Prn`, `Com1`…) is no longer refused with an invalid-name error; it is saved as `Note Con`.
+
+- Fixed: *Paste as file* with an image from the clipboard no longer overwrites a file of the same name that appears at the same moment, and no longer leaves a partly written picture behind when writing fails.
+
+- Fixed: Quick Open no longer misses tracked files in a Git repository that uses a split index (`core.splitIndex`) or a sparse index. Gall now walks the folder for those.
+
+- Fixed: on Linux, batch rename, saving a received file and similar moves no longer fail on file systems that cannot rename with flags (NTFS-3g, sshfs, FUSE and some network shares). Gall now checks for an existing target itself there.
+
+- Fixed: recovering a source folder after a failed move no longer reports a false conflict for identical files when the disk returns a file in short reads.
+
+- Linux: Gall no longer crashes with a segmentation fault in the NVIDIA driver (`glClearColor`) on computers with the proprietary NVIDIA driver. Gall now starts WebKit without its DMA-BUF renderer there; set `WEBKIT_DISABLE_DMABUF_RENDERER=0` to keep it.
+
+- Linux: official `.deb` and `.rpm` release packages now ship the canonical lowercase `/usr/share/applications/gall.desktop` entry instead of `Gall.desktop` (matching AppStream metadata, Arch, AUR, and COPR). *Settings › Open with* also recognizes an existing packaged `Gall.desktop` without creating a duplicate local `gall.desktop` file.
+
+- Updates: an update downloaded by the Linux AppImage no longer fails its compatibility check with "undefined symbol: rl_print_keybinding". The check and the restart now start the new AppImage without the old one's bundled library path.
+
 ## 0.3.4 — 2026-12-06
 
 - Dependencies: updated zbus 6, notify 9, notify-debouncer-full 0.8, rusqlite 0.43, sevenz-rust2 0.27, lzma-rust2 0.26, mdns-sd 0.22, windows 0.101 (in gall-core; the app shell stays on 0.62 with Tauri), @tauri-apps/cli 2.13, @tauri-apps/plugin-dialog 2.9 and the minor updates of the Rust and npm groups.

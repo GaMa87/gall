@@ -144,10 +144,25 @@ export function cssFontFamily(family: string): string {
   return fam && !/[,"']/.test(fam) ? `"${fam}"` : fam;
 }
 
+/** The font Gall ships (ui/public/fonts): picking it uses an installed copy first, then the bundled one. */
+export const BUNDLED_FONT = "JetBrains Mono";
+
 /** The `--font` value for a family, with the generic fallbacks. Empty when there is no family. */
 export function fontStack(family: string): string {
+  if (family.trim() === BUNDLED_FONT) return "var(--font-jetbrains)";
   const css = cssFontFamily(family);
   return css ? `${css}, system-ui, sans-serif` : "";
+}
+
+/** Whether the interface defaults to the system font: on Windows, where Segoe UI is drawn for
+ *  ClearType and a monospaced interface font looks foreign. Code, paths and previews keep `--mono`. */
+export function systemUiFontDefault(platform: string | undefined): boolean {
+  return platform === "windows";
+}
+
+/** The `--font` value with no font picked: the system font on Windows, else Gall's JetBrains Mono. */
+export function defaultFontStack(platform: string | undefined): string {
+  return systemUiFontDefault(platform) ? '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif' : "";
 }
 
 /** The font Omarchy's monospace choice gives, only when allowed and the user picked no font. */

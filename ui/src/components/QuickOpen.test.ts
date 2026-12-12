@@ -642,4 +642,15 @@ describe("Quick Open command palette (>)", () => {
     const found = labels().filter((l) => l === "Action: Resize 1");
     expect(found).toHaveLength(1);
   });
+
+  it("keeps a valid row selected on PageUp when fewer than 10 rows are shown", async () => {
+    render("");
+    await type(">settings");
+    expect(labels().length).toBeGreaterThan(0);
+    expect(labels().length).toBeLessThan(10);
+    key("PageUp");
+    key("Enter");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.openOverlay).toHaveBeenCalledWith(null);
+  });
 });

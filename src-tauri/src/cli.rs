@@ -158,7 +158,28 @@ pub fn expand_subcommand<S: AsRef<str>>(args: &[S]) -> Vec<String> {
         Some("diff") => "--compare",
         Some("merge") => "--merge",
         Some("git") => "--git",
-        Some("select") => "--select",
+        Some("select") => {
+            // `gall select ITEM...`: every positional operand (and everything after `--`)
+            // is an item to select, whether file or folder.
+            let mut kept = vec![out[0].clone()];
+            let mut literal = false;
+            let mut any_item = false;
+            for a in out.into_iter().skip(2) {
+                if !literal && a == "--" {
+                    literal = true;
+                } else if literal || !a.starts_with('-') {
+                    kept.push("--select".to_string());
+                    kept.push(a);
+                    any_item = true;
+                } else {
+                    kept.push(a);
+                }
+            }
+            if !any_item {
+                kept.insert(1, "--select".to_string());
+            }
+            return kept;
+        }
         _ => return out,
     };
     out[1] = flag.to_string();
@@ -207,6 +228,9 @@ pub fn usage_error<S: AsRef<str>>(args: &[S]) -> Option<String> {
     let mut it = expanded.iter().skip(1).map(String::as_str);
     let (mut waits, mut waitable) = (false, false);
     while let Some(a) = it.next() {
+        if a == "--" {
+            break;
+        }
         if let Some(result) = a.strip_prefix(HANDOFF_FLAG) {
             if !crate::compare_wait::is_result_path(Path::new(result)) {
                 return Some("gall: invalid private comparison result path".into());
@@ -555,11 +579,7 @@ fn parse_in_with_env<I: IntoIterator<Item = String>>(
         let norm = normalize_arg(&sel, cwd);
         push_unique(&mut out.select_paths, norm.clone());
         if out.path1.is_none() {
-            let folder = if Path::new(&norm).is_dir() {
-                norm
-            } else {
-                parent_dir_or_self(&norm)
-            };
+            let folder = parent_dir_or_self(&norm);
             push_unique(&mut out.paths, folder.clone());
             out.path1 = Some(folder);
         }
@@ -1178,5 +1198,29 @@ mod tests {
         );
         assert!(usage_error(&["gall", &bad, "--wait", "--compare", "a", "b"]).is_some());
         assert!(!p(&["diff", "--", "--wait", "merge"]).wait);
+    }
+
+    #[test]
+    fn usage_error_stops_at_double_dash_and_select_handles_directories() {
+        assert_eq!(usage_error(&["gall", "--", "--wait"]), None);
+        assert_eq!(usage_error(&["gall", "--", "--compare"]), None);
+        assert_eq!(usage_error(&["gall", "--", "--merge"]), None);
+
+        let t = tempfile::tempdir().unwrap();
+        let dir = gall_core::nav::path::canonicalize(t.path()).unwrap();
+        let d1 = dir.join("subA");
+        let d2 = dir.join("subB");
+        std::fs::create_dir(&d1).unwrap();
+        std::fs::create_dir(&d2).unwrap();
+
+        let sel = p(&["select", d1.to_str().unwrap(), d2.to_str().unwrap()]);
+        assert_eq!(sel.path1.as_deref(), Some(dir.to_str().unwrap()));
+        assert_eq!(
+            sel.select_paths,
+            vec![
+                d1.to_string_lossy().into_owned(),
+                d2.to_string_lossy().into_owned()
+            ]
+        );
     }
 }

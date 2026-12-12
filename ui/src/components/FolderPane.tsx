@@ -3,6 +3,8 @@
 import { appendActionsToMenu } from "../core/actionsMenu";
 import { eventAnchor, textAnchor, type Anchor } from "../core/anchor";
 import { maxOf } from "../core/maxOf";
+import { isSetPath } from "../core/resultSet";
+import { SetBar } from "./SetBar";
 import { archiveBaseName, archiveInfo, archiveOf, CREATE_FORMATS, isBrowsableArchive, opensAsFolder } from "../core/archive";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, fileSrc } from "../api/ipc";
@@ -144,6 +146,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
   const [gitRoot, setGitRoot] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
+    if (isSetPath(path)) { setGitRoot(null); return; }
     api.gitRoot(path).then((r) => alive && setGitRoot(r)).catch(() => alive && setGitRoot(null));
     return () => { alive = false; };
   }, [path]);
@@ -152,6 +155,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
   const [undoHere, setUndoHere] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
+    if (isSetPath(path)) { setUndoHere(null); return; }
     api.undoPeekIn(path).then((d) => alive && setUndoHere(d)).catch(() => alive && setUndoHere(null));
     return () => { alive = false; };
   }, [path, undoRev]);
@@ -321,6 +325,11 @@ export function FolderPane({ b, path, active, compact }: Props) {
     setScrollTop(0);
     if (listRef.current) listRef.current.scrollTop = 0;
     setExcerpts(new Map());
+    // Drop any pending selection targeting another folder so an unresolved target
+    // (e.g. a hidden folder after `goParent`) cannot permanently block auto-selection.
+    if (pendingSelect.current && !pendingSelect.current.paths.some((p) => parent(p) === path)) {
+      pendingSelect.current = null;
+    }
   }, [path, listRef]);
 
   /** Opens the collapsed group an entry is in (a new file, the folder we came from). */
@@ -348,9 +357,19 @@ export function FolderPane({ b, path, active, compact }: Props) {
       scrollIntoView(p.focus ?? present[0]);
       return;
     }
-    reveal(p.focus ?? p.paths[0]);
+    const inside = closed.size ? groupOf(p.focus ?? p.paths[0]) : null;
+    if (inside && closed.has(inside)) {
+      reveal(p.focus ?? p.paths[0]);
+      return;
+    }
+    // If this folder just finished loading and none of the pending paths exist here
+    // (e.g. hidden while `showHidden` is off, or already removed), clear the stale
+    // request so first-item auto-selection can run.
+    if (!dir.loading && autoSelected.current !== path) {
+      pendingSelect.current = null;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [indexOf]);
+  }, [indexOf, dir.loading, path]);
 
   // The cursor was in a group that is collapsed now: it goes to the header.
   useEffect(() => {
@@ -492,6 +511,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       const key = `${path}\0${focusedPath ?? ""}\0${items.join("\0")}`;
       if (lastPublishedSelection === key) return;
       lastPublishedSelection = key;
+      if (isSetPath(path)) return;
       api.selectionPublish(path, items, focusedPath).catch(() => {
         if (lastPublishedSelection === key) lastPublishedSelection = null;
       });
@@ -1052,6 +1072,9 @@ export function FolderPane({ b, path, active, compact }: Props) {
 
   // ───────── context menus ─────────
   // `extra`: items appended after the folder menu (the header's "More actions" button).
+  // Menu items that act on the selection call `ctl.current.handle`, not `handle`: the items are
+  // built before a right click on an unselected row takes effect, so a closure over this render's
+  // `handle` would still act on the previous selection (and could delete the wrong files).
   const openContextMenu = (anchor: Anchor, entries: FileEntry[] | null, extra: MenuItem[] = []) => {
     const items: MenuItem[] = [];
     // The other browser, when there is one to look at (not in Classic or a narrow window).
@@ -1139,10 +1162,10 @@ export function FolderPane({ b, path, active, compact }: Props) {
       items.push({ label: t("menu.cut"), icon: "cut", shortcut: "Ctrl+X", run: () => A.copyToClipboard(entries, true) });
       items.push({ label: t("menu.copy"), icon: "copy", shortcut: "Ctrl+C", run: () => A.copyToClipboard(entries, false) });
       items.push({ label: t("menu.paste"), icon: "paste", shortcut: "Ctrl+V", run: () => A.paste(b) });
-      if (one) items.push({ label: t("menu.duplicate"), shortcut: "Ctrl+D", run: () => handle("duplicate") });
+      if (one) items.push({ label: t("menu.duplicate"), shortcut: "Ctrl+D", run: () => ctl.current.handle("duplicate") });
       if (others != null) {
-        items.push({ label: t("menu.copyToOther"), shortcut: "Alt+C", run: () => handle("copyToOther") });
-        items.push({ label: t("menu.moveToOther"), shortcut: "Alt+M", run: () => handle("moveToOther") });
+        items.push({ label: t("menu.copyToOther"), shortcut: "Alt+C", run: () => ctl.current.handle("copyToOther") });
+        items.push({ label: t("menu.moveToOther"), shortcut: "Alt+M", run: () => ctl.current.handle("moveToOther") });
       }
       items.push({
         label: t("menu.copyPath"),
@@ -1187,11 +1210,11 @@ export function FolderPane({ b, path, active, compact }: Props) {
       items.push({ separator: true });
       if (one) items.push({ label: t("menu.rename"), icon: "rename", shortcut: "F2", run: () => A.renameEntry(b, one) });
       else items.push({ label: tt("Rename {A}…", { A: A.items(entries.length) }), icon: "rename", shortcut: "F2", run: () => A.batchRename(b, entries) });
-      items.push({ label: t("menu.colourTag"), icon: "tag", shortcut: "Ctrl+Alt+T", run: () => handle("tag") });
+      items.push({ label: t("menu.colourTag"), icon: "tag", shortcut: "Ctrl+Alt+T", run: () => ctl.current.handle("tag") });
       if (dirs.length) items.push({ label: t("menu.calcSizes", { count: dirs.length }), icon: "info", action: "folderSizes", run: () => A.calcFolderSizes(b, dirs.map((d) => d.path)) });
       if (dirs.length && dirs.length === entries.length) items.push(A.folderColorMenu(dirs.map((d) => d.path)));
-      items.push({ label: t("menu.moveToTrash"), icon: "trash", action: "delete", run: () => handle("delete") });
-      items.push({ label: t("menu.deletePermanently"), danger: true, action: "deletePermanent", run: () => handle("deletePermanent") });
+      items.push({ label: t("menu.moveToTrash"), icon: "trash", action: "delete", run: () => ctl.current.handle("delete") });
+      items.push({ label: t("menu.deletePermanently"), danger: true, action: "deletePermanent", run: () => ctl.current.handle("deletePermanent") });
       items.push({ separator: true });
       if (one && !one.isDir) items.push({ label: t("menu.createTemplate"), run: () => A.addTemplateFrom(one) });
       items.push({ label: t("menu.showInFileManager"), action: "reveal", run: () => api.revealPath(entries[0].path).catch(A.fail) });
@@ -1214,7 +1237,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       items.push({ label: t("menu.showHidden"), checked: showHidden, action: "toggleHidden", run: () => A.toggleHidden(b) });
       items.push({
         label: t("menu.folderSizes"), icon: "info", submenu: [
-          { label: t("menu.calcNow"), action: "folderSizes", run: () => handle("folderSizes") },
+          { label: t("menu.calcNow"), action: "folderSizes", run: () => ctl.current.handle("folderSizes") },
           { label: t("menu.calcAuto"), checked: settings.folderSizesAuto, run: () => A.updateSettings({ folderSizesAuto: !settings.folderSizesAuto }) },
         ],
       });
@@ -1227,7 +1250,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       items.push({ separator: true });
       items.push({ label: t("menu.selectAll"), shortcut: "Ctrl+A", run: () => handle("selectAll") });
       items.push({ label: t("sidebar.refresh"), shortcut: "F5", run: () => dir.reload() });
-      items.push({ label: t("menu.terminalHere"), icon: "terminal", shortcut: "F10", run: () => api.openTerminal(path).catch(A.fail), ctrl: { label: tt("Terminal here with…"), run: () => A.terminalWith(path) } });
+      items.push({ label: t("menu.terminalHere"), icon: "terminal", shortcut: "F10", run: () => (isSetPath(path) ? undefined : api.openTerminal(path).catch(A.fail)), ctrl: { label: tt("Terminal here with…"), run: () => A.terminalWith(path) } });
       items.push({ label: t("menu.openFolderEditor"), icon: "rename", run: () => A.editPaths([path]), ctrl: { label: t("menu.openFolderWith"), run: () => A.openOverlay({ type: "openWith", paths: [path], mode: "editor" }) } });
       items.push({ label: t("menu.copyFolderPath"), run: () => A.copyPaths([], path) });
     }
@@ -1578,7 +1601,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       }}>
         <div className="fp-heading">
           <div className="fp-title-row">
-            <div className="fp-title" title={platformLabel(`${path}\nClick to edit (Ctrl+L)`)} onClick={() => A.openOverlay({ type: "pathEdit", b })}>{basename(path) || path}</div>
+            <div className="fp-title" title={platformLabel(`${path}\nClick to edit (Ctrl+L)`)} onClick={() => A.openOverlay({ type: "pathEdit", b })}>{isSetPath(path) ? tt("Collection") : basename(path) || path}</div>
             <button className={`pin-btn ${pinned ? "on" : ""}`} title={`${pinned ? t("menu.unpin") : t("menu.pin")}${pinKeys ? ` (${pinKeys})` : ""}`} onClick={() => A.togglePin(path)}><Icon name="star" size={14} /></button>
             {visual && (
               <span className="fp-visual" title={tt("Visual mode: j/k, gg/G extend the selection; y y, d d, D, c, C, M … act on it; Esc or v cancels")}>{tt("-- VISUAL --")} {sel.size}
@@ -1663,6 +1686,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
           { label: t("menu.compareOtherFolder"), icon: "compare", shortcut: "Ctrl+Alt+D", run: () => A.comparePanelFolders(b) },
         ])}><Icon name="more" size={16} /></button>
       </div>
+      {isSetPath(path) && <SetBar b={b} path={path} />}
       {/* The header is laid out as a .row with the same cells as the list rows (same padding,
           border, gap and column widths), so labels always line up with the values below. */}
       <div className="fp-nav" style={{ paddingRight: scrollbarW }} onContextMenu={(e) => {
@@ -1732,7 +1756,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
         )}
         {!dir.loading && !sorted.length && (tandemMissing && tandemPair
           ? <div className="tandem-ghost" role="status" style={{ "--pair-color": pairColor(tandemPair) } as React.CSSProperties}>
-              <div className="tg-badge">🔗 {t("pair.tandem")}</div>
+              <div className="tg-badge">⇉ {t("pair.tandem")}</div>
               <div className="tg-title">{t("pair.missingTitle")}</div>
               <div className="tg-path" title={path}>
                 {tandemRelativeDisplay(path, b === 0 ? tandemPair.leftRoot : tandemPair.rightRoot, home)}

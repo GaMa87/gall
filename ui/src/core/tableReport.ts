@@ -12,7 +12,7 @@ export function changeReport(s: SheetDiff): string {
   const val = (rows: string[][], i: number | null, c: number | null) => (i == null || c == null ? "" : rows[i]?.[c] ?? "");
   for (const r of s.rows) {
     if (r.status === "same") continue;
-    const id = keyCol >= 0 ? (r.left != null ? val(s.leftRows, r.left, s.columns[keyCol].left) : val(s.rightRows, r.right, s.columns[keyCol].right)) : String((r.right ?? r.left ?? 0) + 1);
+    const id = keyCol >= 0 ? (val(s.leftRows, r.left, s.columns[keyCol].left) || val(s.rightRows, r.right, s.columns[keyCol].right)) : String((r.right ?? r.left ?? 0) + 1);
     if (r.status === "changed") {
       for (const k of r.cells) lines.push([s.name, "changed", id, s.columns[k].name, val(s.leftRows, r.left, s.columns[k].left), val(s.rightRows, r.right, s.columns[k].right)].map(csvCell).join(","));
     } else {

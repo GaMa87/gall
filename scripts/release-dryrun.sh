@@ -82,6 +82,7 @@ mkdir -p "$work/steps" "$work/keys"
 extract "Prepare signed updater build" > "$work/steps/prepare.sh"
 extract "Install Tauri system dependencies (Linux)" > "$work/steps/deps.sh"
 extract "Build signed Linux self-update archive" > "$work/steps/linux-update.sh"
+extract "Normalize Linux package desktop entry" > "$work/steps/normalize-linux-packages.sh"
 extract "Verify bundled AppImage WebKitGTK identity" > "$work/steps/verify-appimage.sh"
 
 # The prepare step on its own, without a container: bad keys must stop it at once, a
@@ -165,6 +166,7 @@ echo "building with --config $config"
 rm -rf target/release/bundle
 # Same command the Release workflow runs.
 npm run tauri build -- --config "$config"
+bash -e -o pipefail /work/steps/normalize-linux-packages.sh
 bash -e -o pipefail /work/steps/linux-update.sh
 
 bash -e -o pipefail /work/steps/verify-appimage.sh
@@ -179,11 +181,19 @@ update="/work/validated-packages/Gall_${version}_linux_${arch}_update.tar.gz"
 entries=$(tar -tzf "$update")
 grep -qx 'gall' <<< "$entries" || { echo "update archive missing gall"; exit 1; }
 grep -qx 'gall.sig' <<< "$entries" || { echo "update archive missing gall.sig"; exit 1; }
-# The desktop file must make Gall selectable as the default file manager.
+# Both .deb and .rpm must ship the canonical lowercase gall.desktop (never Gall.desktop)
+# and declare Gall as a file manager for inode/directory.
+rm -rf /tmp/debroot /tmp/rpmroot
 dpkg-deb -x "/work/validated-packages/Gall_${version}_${deb_arch}.deb" /tmp/debroot
-desk=$(find /tmp/debroot -name '*.desktop' | head -1)
-grep -qx 'MimeType=inode/directory;' "$desk" || { echo "desktop file lacks inode/directory"; exit 1; }
-grep -q '^Categories=.*FileManager' "$desk" || { echo "desktop file lacks FileManager"; exit 1; }
+mkdir -p /tmp/rpmroot
+rpm2cpio "/work/validated-packages/Gall-${version}-1.${arch}.rpm" | (cd /tmp/rpmroot && cpio --quiet -idm --no-absolute-filenames)
+for root in /tmp/debroot /tmp/rpmroot; do
+  desk="$root/usr/share/applications/gall.desktop"
+  [[ -f "$desk" ]] || { echo "$root missing /usr/share/applications/gall.desktop"; exit 1; }
+  [[ ! -e "$root/usr/share/applications/Gall.desktop" ]] || { echo "$root still contains /usr/share/applications/Gall.desktop"; exit 1; }
+  grep -qx 'MimeType=inode/directory;' "$desk" || { echo "$desk lacks inode/directory"; exit 1; }
+  grep -q '^Categories=.*FileManager' "$desk" || { echo "$desk lacks FileManager"; exit 1; }
+done
 printf 'PACKAGES OK\n'
 ls -1 /work/validated-packages
 INSIDE

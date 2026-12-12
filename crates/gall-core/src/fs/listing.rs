@@ -105,6 +105,18 @@ pub fn list_dir(dir: &Path, opts: ListOptions) -> Result<Vec<FileEntry>> {
     Ok(parts.into_iter().flatten().collect())
 }
 
+/// The entries of exactly these paths, in the given order; a path that no longer exists
+/// is left out. Backs result sets, whose items come from many folders.
+pub fn list_paths(paths: &[std::path::PathBuf]) -> Vec<FileEntry> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            let meta = std::fs::symlink_metadata(super::wsl::io_path(path)).ok()?;
+            Some(FileEntry::from_meta(path, &meta))
+        })
+        .collect()
+}
+
 /// Threads that read entries of one folder at most, and how many entries make one
 /// worth starting.
 const MAX_WORKERS: usize = 8;
@@ -148,6 +160,21 @@ fn read_entries(dir: &Path, items: &[std::fs::DirEntry], opts: ListOptions) -> V
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn list_paths_keeps_order_and_drops_missing() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.txt"), "x").unwrap();
+        fs::create_dir(d.path().join("sub")).unwrap();
+        let got = list_paths(&[
+            d.path().join("sub"),
+            d.path().join("gone"),
+            d.path().join("a.txt"),
+        ]);
+        let names: Vec<_> = got.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["sub", "a.txt"]);
+        assert!(got[0].is_dir);
+    }
 
     #[test]
     fn hidden_and_temp_filtering() {

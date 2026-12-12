@@ -11,6 +11,7 @@ import { AVAILABLE, languageName, tt } from "../i18n";
 import { ACTION_LABELS, DEFAULT_KEYMAP, KEYBOARD_PROFILES, buildKeymap, defaultKeymap, keyboardProfile, normalizeChord, platformLabel, type Action, type KeyboardProfile } from "../core/keymap";
 import * as A from "../state/actions";
 import { getState, useStore } from "../state/store";
+import { BUNDLED_FONT, systemUiFontDefault } from "../core/omarchyTheme";
 import { CUSTOM_SCOPE, GIT_RESERVED, GIT_SCOPE_LABELS, builtinKeys, gitCommandList, gitKeyName, parseGitKey } from "../core/gitCommands";
 import { CUSTOM_CONTEXTS, CUSTOM_VARIABLES, checkDefinition, joinCommandLine, splitCommandLine, type GitCommandDef, type GitCustomContext } from "../core/gitCustom";
 import { useKeyLabels } from "../state/keyLabels";
@@ -270,7 +271,9 @@ function OptRow({ o, s }: { o: Opt; s: Settings }) {
         commit={(t) => {
           const n = Number(t);
           if (t.trim() === "" || !Number.isFinite(n)) return false;
-          set(Math.min(o.max ?? Infinity, Math.max(o.min ?? -Infinity, n)));
+          const clamped = Math.min(o.max ?? Infinity, Math.max(o.min ?? -Infinity, n));
+          if (clamped === v) return false; // nothing changes: the box goes back to the saved text
+          set(clamped);
           return true;
         }} />
     ); break;
@@ -330,15 +333,19 @@ function FontPicker({ value, set }: { value: string; set: (v: string) => void })
   useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps
   const mono = fonts?.filter((f) => f.monospace) ?? [];
   const prop = fonts?.filter((f) => !f.monospace) ?? [];
-  const known = !value || fonts?.some((f) => f.name === value);
+  const platform = useStore((s) => s.info?.platform);
+  // The bundled font is always available, installed or not; listed once, before the installed fonts.
+  const known = !value || value === BUNDLED_FONT || fonts?.some((f) => f.name === value);
+  const listed = (f: FontFamily) => !systemUiFontDefault(platform) || f.name !== BUNDLED_FONT;
   const cur = fonts?.find((f) => f.name === value);
   return (
     <span className="font-pick">
       <ThemedSelect value={value} onFocus={load} onChange={(e) => set(e.target.value)} style={value ? { fontFamily: `"${value}"` } : undefined}>
-        <option value="">{tt("Default (JetBrains Mono)")}</option>
+        <option value="">{systemUiFontDefault(platform) ? tt("Default (system font)") : tt("Default (JetBrains Mono)")}</option>
+        {systemUiFontDefault(platform) && <option value={BUNDLED_FONT}>{tt("JetBrains Mono (built in)")}</option>}
         {!known && <option value={value}>{value} {fonts ? tt("(not installed)") : ""}</option>}
         {fonts == null && <option disabled>{tt("Loading fonts…")}</option>}
-        {mono.length > 0 && <optgroup label={tt("Fixed width")}>{mono.map((f) => <option key={f.name} value={f.name}>{f.name}</option>)}</optgroup>}
+        {mono.length > 0 && <optgroup label={tt("Fixed width")}>{mono.filter(listed).map((f) => <option key={f.name} value={f.name}>{f.name}</option>)}</optgroup>}
         {prop.length > 0 && <optgroup label={tt("Proportional")}>{prop.map((f) => <option key={f.name} value={f.name}>{f.name}</option>)}</optgroup>}
       </ThemedSelect>
       {cur && (!cur.bold || !cur.italic) && <small className="font-note">{!cur.bold && !cur.italic ? tt("no bold or italic face: imitated") : !cur.bold ? tt("no bold face: imitated") : tt("no italic face: imitated")}</small>}

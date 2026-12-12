@@ -177,7 +177,7 @@ function DrivesColumn({ b, path, width }: { b: number; path: string; width: numb
       <div className="mcol-list">
         {drives.map((d) => (
           <div key={d.mount} className={`mcol-item ${current?.mount === d.mount ? "on-path" : ""}`} title={`${d.label || d.short} — ${d.mount}`}
-            onClick={() => A.navigate(b, d.mount)}
+            onClick={() => A.navigate(b, d.open || d.mount)}
             onDragOver={(e) => onDragOverTarget(e, d.mount)} onDrop={(e) => dropInto(e, d.mount)}>
             <span className="label">{d.short}</span>
             {width > 60 && d.total > 0 && !d.spaceShownBy && <small>{Math.round((1 - d.available / d.total) * 100)}%</small>}

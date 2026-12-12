@@ -160,6 +160,7 @@ pub(crate) fn write_stub(root: &Path, url: &str, name: &str, len: u64) -> Result
     // archive's cached listing is read again.
     if fs::read_to_string(&stub).ok().as_deref() != Some(body.as_str()) {
         fs::write(&stub, body).ctx("write", &stub)?;
+        evict_url(url);
     }
     Ok(stub)
 }
@@ -185,7 +186,7 @@ pub fn url_of(path: &Path) -> Option<Remote> {
     Some(Remote { url, len })
 }
 
-type BlockKey = (String, u64);
+type BlockKey = (String, u64, u64);
 
 /// Blocks fetched recently, shared by every reader (listing, then extracting, then
 /// previewing the same archive fetch each block once).
@@ -204,8 +205,14 @@ fn block_cache() -> &'static Mutex<BlockCache> {
     })
 }
 
+fn evict_url(url: &str) {
+    let mut c = block_cache().lock().unwrap();
+    c.blocks.retain(|(u, _, _), _| u != url);
+    c.order.retain(|(u, _, _)| u != url);
+}
+
 fn block(url: &str, n: u64, len: u64) -> io::Result<Arc<Vec<u8>>> {
-    let key = (url.to_string(), n);
+    let key = (url.to_string(), len, n);
     if let Some(b) = block_cache().lock().unwrap().blocks.get(&key) {
         return Ok(b.clone());
     }
@@ -374,5 +381,33 @@ pub(crate) mod tests {
         let other = t.path().join("plain.zip");
         fs::write(&other, b"PK").unwrap();
         assert_eq!(url_of(&other), None);
+    }
+
+    #[test]
+    fn block_cache_does_not_serve_stale_shorter_block_after_remote_grows() {
+        let m = memory();
+        let url = "https://t/growing-archive.zip";
+        let v1 = vec![0x11u8; 1000];
+        m.files.lock().unwrap().insert(url.into(), v1.clone());
+        let mut r1 = RangeReader::open(&Remote {
+            url: url.into(),
+            len: v1.len() as u64,
+        })
+        .unwrap();
+        let mut got1 = Vec::new();
+        r1.read_to_end(&mut got1).unwrap();
+        assert_eq!(got1, v1);
+
+        let v2: Vec<u8> = (0..5000).map(|i| (i % 251) as u8).collect();
+        m.files.lock().unwrap().insert(url.into(), v2.clone());
+        let mut r2 = RangeReader::open(&Remote {
+            url: url.into(),
+            len: v2.len() as u64,
+        })
+        .unwrap();
+        r2.seek(SeekFrom::Start(4978)).unwrap();
+        let mut tail = vec![0u8; 22];
+        r2.read_exact(&mut tail).unwrap();
+        assert_eq!(tail, v2[4978..5000]);
     }
 }

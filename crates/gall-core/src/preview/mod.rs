@@ -418,7 +418,7 @@ pub fn preview_info(path: &Path, text_limit: usize) -> Result<PreviewInfo> {
         PreviewKind::Archive if crate::fs::archive_view::is_browsable_file(path) => {
             // Top level of zip / 7z / tar.*: what pressing Enter will show.
             if let Ok(items) = crate::fs::archive_view::index(path) {
-                let unpacked: u64 = items.iter().map(|i| i.size).sum();
+                let unpacked = crate::fs::archive_view::unpacked_total(&items);
                 let packed = crate::fs::archive_view::packed_size(path);
                 info.archive_unpacked = Some(unpacked);
                 info.archive_packed = Some(packed);

@@ -25,13 +25,17 @@ import { createProgressId } from "../core/gitProgress";
 import { GitProgressBar, useGitProgress, useLocalProgress, type GitProgressSeed } from "./GitProgressBar";
 
 type Change = { path: string; original: string | null; index: string; worktree: string };
-type Workspace = { root: string; editStop: boolean; merging: boolean; changes: Change[]; token: string; head: string; subject: string; message: string };
+type MovedSubmodule = { path: string; recorded: string; checkedOut: string };
+type Workspace = { root: string; editStop: boolean; merging: boolean; changes: Change[]; movedSubmodules: MovedSubmodule[]; token: string; head: string; subject: string; message: string };
 type PatchLine = { index: number; text: string; kind: "added" | "deleted" | "context" | "header"; hunk: number | null };
 type Patch = { text: string; token: string; selectable: boolean; reason: string | null; lines: PatchLine[] };
 type Action = "stage" | "unstage" | "commit" | "amend" | "stageAll" | "unstageAll" | "discard" | "ignore" | "exclude";
 /** Unsent commit messages per repository, so leaving the panel (h, [ or a sidebar click) does not lose typing. */
 const drafts = new Map<string, string>();
-export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom }: { path: string; onBusy: (busy: boolean) => void; onChanged: () => void; onBack?: () => void; onClose?: () => void; onCustom?: (id: string, file: string) => void }) {
+/** A submodule inside a submodule, checked out away from the commit its own parent records. */
+export type NestedMovedSubmodule = { label: string; parentLabel: string; parentPath: string };
+
+export function GitChanges({ path, nestedMoved = [], onOpenRepository, onBusy, onChanged, onBack, onClose, onCustom }: { path: string; nestedMoved?: NestedMovedSubmodule[]; onOpenRepository?: (path: string) => void; onBusy: (busy: boolean) => void; onChanged: () => void; onBack?: () => void; onClose?: () => void; onCustom?: (id: string, file: string) => void }) {
   const [state, setState] = useState<Workspace | null>(null);
   const [error, setError] = useState("");
   const [patch, setPatch] = useState<Patch | null>(null);
@@ -59,7 +63,7 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
     element?.addEventListener("gall-git-command", listener);
     return () => element?.removeEventListener("gall-git-command", listener);
   }, []);
-  const gitKeys = useGitKeys(), { vim } = gitKeys;
+  const gitKeys = useGitKeys();
   const rows = [true, false].flatMap((staged) => (state?.changes ?? []).flatMap<Change & { staged: boolean }>((c) =>
     staged ? c.index !== " " && c.index !== "?" ? [{ ...c, staged }] : []
       : c.worktree !== " " || c.index === "?" ? [{ ...c, staged }] : []));
@@ -117,6 +121,27 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
     finally { setActionTask(null); gate.current = false; setBusy(false); onBusy(false); }
   };
   const changedIn = (from: number, to: number) => changedBetween(patch?.lines ?? [], from, to);
+  /** A submodule checked out away from its recorded commit: record the new commit, or check out the recorded one. */
+  const moveSubmodule = async (module: MovedSubmodule, update: boolean) => {
+    if (gate.current || !state) return;
+    gate.current = true; setBusy(true); onBusy(true); setError("");
+    try {
+      if (update) {
+        if (!await A.confirm(tt("Update submodule"), tt("Check out {path} at {value}, the commit this repository records.\n\nThis may access the network. Local edits are preserved by refusing a dirty submodule.", { path: module.path, value: module.recorded.slice(0, 12) }), tt("Update submodule"))) return;
+        const id = createProgressId("submodule");
+        setActionTask({ id, seed: { operation: "updateSubmodule", phase: "Updating submodule", detail: module.path, cancellable: true } });
+        const advanced = await invoke<{ token: string }>("git_advanced", { path, commit: null });
+        await invoke("git_advanced_action", { path, request: { action: "updateSubmodule", file: module.path }, expected: advanced.token, id });
+      } else {
+        const progressId = createProgressId("index");
+        setActionTask({ id: progressId, seed: { operation: "index", phase: "Staging changes", detail: module.path } });
+        await invoke("git_index_action", { path, action: "stagePointer", file: module.path, message: "", expected: state.token, progressId });
+      }
+      await load(); onChanged();
+    } catch (e) { setError(String(e)); await load().catch(() => {}); }
+    finally { setActionTask(null); gate.current = false; setBusy(false); onBusy(false); }
+  };
+  const moved = state?.movedSubmodules ?? [];
   const hunkLines = (hunk: number | null | undefined) => changedInHunk(patch?.lines ?? [], hunk);
   /** The lines an action works on: the chosen ones, else (no choice made) the whole hunk under the cursor. */
   const targetLines = () => selectedLines.size ? [...selectedLines] : hunkLines(patch?.lines[line]?.hunk);
@@ -238,7 +263,7 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
   const bring = async (change: Parameters<typeof sendToWorktree>[0], target: { path: string; label: string }) => {
     if (gate.current) return;
     gate.current = true; setBusy(true); onBusy(true); setError("");
-    try { await sendToWorktree(change, target, transferKeyboard(vim)); }
+    try { await sendToWorktree(change, target, transferKeyboard()); }
     catch (e) { setError(String(e)); }
     finally { gate.current = false; setBusy(false); onBusy(false); }
   };
@@ -274,8 +299,8 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
   };
   return <div className="git-changes gc-complete" ref={root} tabIndex={-1} onKeyDown={(e) => {
     const target = e.target as HTMLElement, inDiff = !!target.closest(".gc-patch");
-    const { key, on } = gitKeys.press(inDiff ? ["diff", "files"] : ["files"], e);
-    // Committing works from every part of the panel, the message included, with and without Vim keys.
+    const key = gitKeys.press(inDiff ? ["diff", "files"] : ["files"], e);
+    // Committing works from every part of the panel, the message included, in every keyboard profile.
     if (key === "Ctrl+Enter") { e.preventDefault(); e.stopPropagation(); commitNow(); return; }
     if (target.closest("input,textarea,select")) {
       if (e.key === "Escape" && target === messageRef.current) { e.preventDefault(); e.stopPropagation(); root.current?.focus(); }
@@ -288,35 +313,35 @@ export function GitChanges({ path, onBusy, onChanged, onBack, onClose, onCustom 
       return;
     }
     e.stopPropagation();
-    if (e.key === "ArrowDown" || (vim && key === "j")) { e.preventDefault(); if (inDiff) moveLine(line + 1); else setSelected((s) => stepVisible(collapsed, s, 1)); }
-    else if (e.key === "ArrowUp" || (vim && key === "k")) { e.preventDefault(); if (inDiff) moveLine(line - 1); else setSelected((s) => stepVisible(collapsed, s, -1)); }
+    if (e.key === "ArrowDown" || key === "j") { e.preventDefault(); if (inDiff) moveLine(line + 1); else setSelected((s) => stepVisible(collapsed, s, 1)); }
+    else if (e.key === "ArrowUp" || key === "k") { e.preventDefault(); if (inDiff) moveLine(line - 1); else setSelected((s) => stepVisible(collapsed, s, -1)); }
     else if (inDiff && key === "]") { e.preventDefault(); jumpHunk(1); }
     else if (inDiff && key === "[") { e.preventDefault(); jumpHunk(-1); }
     else if (inDiff && key === "v" && patch?.selectable) { e.preventDefault(); if (rangeFrom === null) { setRangeFrom(line); setSelectedLines(new Set(changedIn(line, line))); } else setRangeFrom(null); }
     else if (inDiff && key === "x" && patch?.selectable && ["added", "deleted"].includes(patch.lines[line]?.kind)) { e.preventDefault(); toggleLines([line]); }
     else if (inDiff && key === "d" && !current?.staged) { e.preventDefault(); void discardSelection(); }
     else if (inDiff && (key === " " ? patch?.selectable : key === "Enter") && !target.closest("button")) { e.preventDefault(); void applySelection(); }
-    else if (vim && key === "l") { e.preventDefault(); diffRef.current?.focus(); }
-    else if (vim && key === "h") { e.preventDefault(); if (inDiff) root.current?.focus(); else onBack?.(); }
+    else if (key === "l") { e.preventDefault(); diffRef.current?.focus(); }
+    else if (key === "h") { e.preventDefault(); if (inDiff) root.current?.focus(); else onBack?.(); }
     else if (key === " " && !inDiff && !target.closest("button:not(.gc-file)")) { e.preventDefault(); command.current(" "); }
-    else if (on && key === "u") { e.preventDefault(); if (inDiff) { if (current?.staged) void applySelection(); } else command.current("u"); }
-    else if (on && customFiles.some((item) => item.defaults.includes(key))) { e.preventDefault(); command.current(customFiles.find((item) => item.defaults.includes(key))!.action); }
-    else if (on && ["a", "A", "d", "i", "r", "e", "c", "w", "S", "b", "F"].includes(key)) { e.preventDefault(); command.current(key); }
+    else if (key === "u") { e.preventDefault(); if (inDiff) { if (current?.staged) void applySelection(); } else command.current("u"); }
+    else if (customFiles.some((item) => item.defaults.includes(key))) { e.preventDefault(); command.current(customFiles.find((item) => item.defaults.includes(key))!.action); }
+    else if (["a", "A", "d", "i", "r", "e", "c", "w", "S", "b", "F"].includes(key)) { e.preventDefault(); command.current(key); }
   }}>
     {absorb && <GitAbsorb key={JSON.stringify([path, absorb])} path={path} request={absorb} onBusy={onBusy} onDone={() => { setAbsorb(null); void load().catch((e) => setError(String(e))); onChanged(); root.current?.focus(); }} onClose={() => { setAbsorb(null); root.current?.focus(); }} />}
     <div className="gc-tools"><button disabled={busy || !current || current.staged} onClick={() => void act("stage")}>{tt("Stage file")}<GitKeyCap scope="files" k=" " /></button><button disabled={busy || !current?.staged} onClick={() => void act("unstage")}>{tt("Unstage file")}<GitKeyCap scope="files" k="u" /></button><button disabled={busy || !unstagedCount} onClick={() => void act("stageAll")}>{tt("Stage all")}{unstagedCount > 0 && <GitKeyCap scope="files" k="a" />}</button><button disabled={busy || !stagedCount} onClick={() => void act("unstageAll")}>{tt("Unstage all")}{!unstagedCount && <GitKeyCap scope="files" k="a" />}</button><button disabled={busy || !current} onClick={(e) => fileActions(belowAnchor(e.currentTarget))}>{tt("File actions…")}<GitKeyCap scope="files" k="i" /></button><button disabled={busy} onClick={() => load().catch((e) => setError(String(e)))}>{tt("Refresh")}<GitKeyCap scope="files" k="r" /></button></div>
     {state?.editStop && <p className="gc-edit-stop">{tt("Interactive edit stop: stage changes, amend this commit, then Continue in the operation panel.")}</p>}
     {error && <p className="gc-error" role="alert">{error}</p>}
-    {!state ? (loadProgress ? <GitProgressBar progress={loadProgress} compact /> : <p>{tt("Changes could not be loaded. Use Refresh to retry.")}</p>) : <div className="gc-body"><div className="gc-files">{rows.length === 0 ? <p>{tt("Working tree clean")}</p> : rows.map((row, i) => <div key={`${row.staged}:${row.path}`}>
+    {!state ? (loadProgress ? <GitProgressBar progress={loadProgress} compact /> : <p>{tt("Changes could not be loaded. Use Refresh to retry.")}</p>) : <div className="gc-body"><div className="gc-files">{rows.length === 0 ? (moved.length || nestedMoved.length ? null : <p>{tt("Working tree clean")}</p>) : rows.map((row, i) => <div key={`${row.staged}:${row.path}`}>
       {(i === 0 || rows[i - 1].staged !== row.staged) && <div className="gc-group" onDragOver={(e) => e.preventDefault()} onDrop={(e) => dropFile(e, row.staged)}>{row.staged ? `${tt("Staged")} · ${stagedCount}` : `${tt("Unstaged")} · ${unstagedCount}`}</div>}
       {!collapsed[i] && <button disabled={busy} draggable title={row.staged ? tt("Drag to Unstaged to unstage this file, onto a commit to put it into it, or onto a worktree in the sidebar to bring it there") : tt("Drag to Staged to stage this file, or onto a worktree in the sidebar to bring it there")} onDragStart={(e) => { e.dataTransfer.setData("text/x-gall-change", `${row.staged ? 1 : 0}:${row.path}`); startChangeDrag(e, { path, file: row.path, staged: row.staged }); }} onDragEnd={endChangeDrag} onDragOver={(e) => e.preventDefault()} onDrop={(e) => dropFile(e, row.staged)} className={`gc-file ${selected === i ? "selected" : ""}`} onFocus={() => setSelected(i)} onClick={() => { setSelected(i); root.current?.focus(); }}><span className={`gc-state ${row.staged ? "staged" : ""}`}>{row.staged ? tt("Staged") : tt("Unstaged")}</span><span title={row.path}>{row.original ? `${row.original} → ` : ""}{row.path}</span></button>}
       {(i === rows.length - 1 || rows[i + 1].staged !== row.staged) && (() => { const g = generatedSummary(rows, generatedFiles, row.staged); const open = row.staged ? revealed.staged : revealed.unstaged; return g.count > 0 ? <div className="gc-generated" role="status"><span>{open ? tt("{count} generated files shown", { count: g.count }) : tt("{count} generated files collapsed ({reasons})", { count: g.count, reasons: g.reasons.map((r) => tt(GENERATED_REASON[r])).join(", ") })}</span> <button className="gg-link" onClick={() => setRevealed((r) => ({ ...r, [row.staged ? "staged" : "unstaged"]: !open }))}>{open ? tt("hide them") : tt("show them")}</button></div> : null; })()}
-    </div>)}</div><div className="gc-diff"><div className="gc-selection-tools"><button disabled={busy || !patch?.selectable || !selectedLines.size} onClick={() => void applySelection()}>{current?.staged ? tt("Unstage selection") : tt("Stage selection")}</button>{current && !current.staged && <button disabled={busy || !patch?.selectable || !selectedLines.size} onClick={() => void discardSelection()}>{tt("Discard selection")}</button>}<small>{patch?.selectable ? tt("{count} selected lines · select a hunk or individual changes", { count: selectedLines.size }) : patch?.reason ?? ""}</small></div>{current && isImage(current.path) && (!/\.svg$/i.test(current.path) || svgImage) ? <div className="gc-patch gc-image" ref={(el) => { (diffRef as React.RefObject<HTMLElement | null>).current = el; }} tabIndex={0} aria-label={tt("Selected image")}>{/\.svg$/i.test(current.path) && <button className="gid-toggle" onClick={() => setSvgImage(false)}>{tt("Show as text")}</button>}<GitImageDiff path={path} sides={changeSides(current)} revision={state} /></div> : <>{current && /\.svg$/i.test(current.path) && <button className="gid-toggle" onClick={() => setSvgImage(true)}>{tt("Show as image")}</button>}<pre ref={diffRef} tabIndex={0} className="gc-patch" aria-label={tt("Selected file diff")}>{loadingPatch ? tt("Loading diff…") : current ? patch?.lines.length ? patch.lines.map((entry) => <span draggable={patch.selectable && entry.text.startsWith("@@ ") && !busy} onDragStart={(e) => { if (!patch.selectable || !entry.text.startsWith("@@ ") || !current) { e.preventDefault(); return; } startChangeDrag(e, { path, file: current.path, staged: current.staged, lines: patch.lines.filter((l) => l.hunk === entry.hunk && ["added", "deleted"].includes(l.kind)).map((l) => l.index), range: diffRange(patch.lines.map((l) => l.text), entry.index, Math.max(...patch.lines.filter((l) => l.hunk === entry.hunk).map((l) => l.index))) }); }} onDragEnd={endChangeDrag} title={formattingOnly(marks, entry.index) ? tt("Only the formatting of this line differs") : undefined} className={`gc-diff-line ${entry.kind} ${formattingOnly(marks, entry.index) ? "fmt" : ""} ${line === entry.index ? "current" : ""} ${selectedLines.has(entry.index) ? "chosen" : ""}`} key={entry.index}>
+    </div>)}{moved.length + nestedMoved.length > 0 && <div className="gc-moved"><div className="gc-group" title={tt("Submodules checked out at another commit than this repository records. Stage all leaves them alone, and they do not block switching branches.")}>{`${tt("Submodules")} · ${moved.length + nestedMoved.length}`}</div>{moved.map((module) => <div key={module.path} className="gc-moved-item"><span className="gc-state">{tt("Moved")}</span><span className="gc-moved-text" title={module.path}><span>{module.path}</span><small>{tt("at {value}, recorded {value2}", { value: module.checkedOut ? module.checkedOut.slice(0, 8) : "?", value2: module.recorded.slice(0, 8) })}</small></span><span className="gc-moved-actions"><button disabled={busy || !module.checkedOut} title={tt("Record the commit the submodule is checked out at")} onClick={() => void moveSubmodule(module, false)}>{tt("Stage pointer")}</button><button disabled={busy} title={tt("Check out the commit this repository records")} onClick={() => void moveSubmodule(module, true)}>{tt("Update…")}</button></span></div>)}{nestedMoved.map((module) => <div key={module.label} className="gc-moved-item"><span className="gc-state">{tt("Moved")}</span><span className="gc-moved-text" title={module.label}><span>{module.label}</span><small>{tt("nested: {path} records another commit", { path: module.parentLabel })}</small></span><span className="gc-moved-actions">{onOpenRepository && <button disabled={busy} title={tt("Open {path} to stage or update this pointer", { path: module.parentLabel })} onClick={() => onOpenRepository(module.parentPath)}>{tt("Open {path}", { path: module.parentLabel })}</button>}</span></div>)}</div>}</div><div className="gc-diff"><div className="gc-selection-tools"><button disabled={busy || !patch?.selectable || !selectedLines.size} onClick={() => void applySelection()}>{current?.staged ? tt("Unstage selection") : tt("Stage selection")}</button>{current && !current.staged && <button disabled={busy || !patch?.selectable || !selectedLines.size} onClick={() => void discardSelection()}>{tt("Discard selection")}</button>}<small>{patch?.selectable ? tt("{count} selected lines · select a hunk or individual changes", { count: selectedLines.size }) : patch?.reason ?? ""}</small></div>{current && isImage(current.path) && (!/\.svg$/i.test(current.path) || svgImage) ? <div className="gc-patch gc-image" ref={(el) => { (diffRef as React.RefObject<HTMLElement | null>).current = el; }} tabIndex={0} aria-label={tt("Selected image")}>{/\.svg$/i.test(current.path) && <button className="gid-toggle" onClick={() => setSvgImage(false)}>{tt("Show as text")}</button>}<GitImageDiff path={path} sides={changeSides(current)} revision={state} /></div> : <>{current && /\.svg$/i.test(current.path) && <button className="gid-toggle" onClick={() => setSvgImage(true)}>{tt("Show as image")}</button>}<pre ref={diffRef} tabIndex={0} className="gc-patch" aria-label={tt("Selected file diff")}>{loadingPatch ? tt("Loading diff…") : current ? patch?.lines.length ? patch.lines.map((entry) => <span draggable={patch.selectable && entry.text.startsWith("@@ ") && !busy} onDragStart={(e) => { if (!patch.selectable || !entry.text.startsWith("@@ ") || !current) { e.preventDefault(); return; } startChangeDrag(e, { path, file: current.path, staged: current.staged, lines: patch.lines.filter((l) => l.hunk === entry.hunk && ["added", "deleted"].includes(l.kind)).map((l) => l.index), range: diffRange(patch.lines.map((l) => l.text), entry.index, Math.max(...patch.lines.filter((l) => l.hunk === entry.hunk).map((l) => l.index))) }); }} onDragEnd={endChangeDrag} title={formattingOnly(marks, entry.index) ? tt("Only the formatting of this line differs") : undefined} className={`gc-diff-line ${entry.kind} ${formattingOnly(marks, entry.index) ? "fmt" : ""} ${line === entry.index ? "current" : ""} ${selectedLines.has(entry.index) ? "chosen" : ""}`} key={entry.index}>
       {patch.selectable && ["added", "deleted"].includes(entry.kind) ? <input type="checkbox" aria-label={tt("Select changed line {line}", { line: entry.index + 1 })} checked={selectedLines.has(entry.index)} disabled={busy} onFocus={() => setLine(entry.index)} onClick={(e) => { if (e.shiftKey && lastClick.current !== null) { e.preventDefault(); setSelectedLines(new Set([...selectedLines, ...changedIn(lastClick.current, entry.index)])); } lastClick.current = entry.index; }} onChange={() => toggleLines([entry.index])} /> : patch.selectable && entry.text.startsWith("@@ ") ? <button className="gc-hunk" disabled={busy} onClick={() => toggleLines(patch.lines.filter((l) => l.hunk === entry.hunk && ["added", "deleted"].includes(l.kind)).map((l) => l.index))} aria-label={tt("Select hunk {hunk}", { hunk: (entry.hunk ?? 0) + 1 })} title={tt("Select or deselect all changed lines in this hunk")}>±</button> : <span className="gc-line-spacer" />}
       <span><PatchText text={entry.text || " "} spans={marks?.[entry.index]} /></span>{"\n"}
     </span>) : tt("No textual difference") : tt("Select a file to review its changes")}</pre></>}</div></div>}
     <div className="gc-commit"><div className="gc-message"><textarea ref={messageRef} aria-label={tt("Commit message")} placeholder={tt("Commit message (Enter = new line, Ctrl+Enter commits)")} value={message} onChange={(e) => writeMessage(e.target.value)} disabled={busy} /><label className="gc-amend"><input type="checkbox" checked={amending} disabled={busy || !canAmend} onChange={(e) => toggleAmend(e.target.checked)} />{tt("Amend latest commit")}{amending && state ? ` · ${state.head.slice(0, 8)}` : ""}</label></div><div><button disabled={busy || !canCommit} onClick={commitNow}>{amending ? tt("Amend commit…") : state?.merging ? tt("Commit merge") : tt("Commit staged")}</button><small>{tt("Only staged changes · unsigned · hooks disabled · Ctrl+Enter commits")}</small></div></div>
-    <div className="gc-key-help">{vim ? `${gitKeys.hints("files").map((hint) => `${hint.name === "Space" ? tt("Space") : hint.name} ${tt(hint.label)}`).join(" · ")} · ${tt("j/k files · l diff · ? keys")}` : tt("Arrow keys navigate · Tab selects controls · Space toggles selected changes · Ctrl+Enter commits")}</div>
+    <div className="gc-key-help">{`${gitKeys.hints("files").map((hint) => `${hint.name === "Space" ? tt("Space") : hint.name} ${tt(hint.label)}`).join(" · ")} · ${tt("j/k files · l diff · ? keys")}`}</div>
     {busy && (actionProgress ? <GitProgressBar progress={actionProgress} compact /> : <p role="status">{tt("Updating Git index…")}</p>)}
   </div>;
 }

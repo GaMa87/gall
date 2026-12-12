@@ -276,8 +276,17 @@ export function DiffView({ a: a0, b: b0, back, wait }: { a: DiffSource; b: DiffS
     const el = bodyRef.current;
     if (el) el.scrollTop = Math.max(0, topAt(blocks[k]) - el.clientHeight / 3);
   };
-  const next = () => goBlock(cur < 0 ? blocks.findIndex((r) => topAt(r) > scrollTop + 4) : cur + 1);
-  const prev = () => goBlock(cur < 0 ? blocks.length - 1 : cur - 1);
+  // Nothing selected: the nearest change below (above) the view; none there wraps around.
+  const next = () => {
+    const below = cur < 0 ? blocks.findIndex((r) => topAt(r) > scrollTop + 4) : cur + 1;
+    goBlock(below < 0 ? 0 : below);
+  };
+  const prev = () => {
+    let above = blocks.length - 1;
+    if (cur >= 0) above = cur - 1;
+    else for (let i = blocks.length - 1; i >= 0; i--) if (topAt(blocks[i]) < scrollTop - 4) { above = i; break; }
+    goBlock(above);
+  };
 
   // ── merge ──
   const blockCopy = useRef(false);
@@ -594,7 +603,7 @@ export function DiffView({ a: a0, b: b0, back, wait }: { a: DiffSource; b: DiffS
       A.notify(tt("Generated file is collapsed — press H to show it."), "info");
     } else if (collapsed && collapsedKeyBehavior(k, e.ctrlKey, e.altKey) === "ignore") {
       // Do not scroll a hidden body.
-    } else if (k === "n" || k === "F8" || (k === "]" && !e.ctrlKey) || (e.altKey && k === "ArrowDown")) next();
+    } else if (k === "n" || (k === "F8" && !e.shiftKey) || (k === "]" && !e.ctrlKey) || (e.altKey && k === "ArrowDown")) next();
     else if (k === "N" || (k === "F8" && e.shiftKey) || k === "[" || (e.altKey && k === "ArrowUp")) prev();
     else if (k === "j" || k === "ArrowDown") by(rowH);
     else if (k === "k" || k === "ArrowUp") by(-rowH);

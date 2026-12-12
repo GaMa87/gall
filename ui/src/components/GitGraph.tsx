@@ -3,7 +3,7 @@ import { ThemedSelect } from "./ThemedSelect";
 import { maxOf } from "../core/maxOf";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { GitChanges } from "./GitChanges";
+import { GitChanges, type NestedMovedSubmodule } from "./GitChanges";
 import { GitCommitDetails } from "./GitCommitDetails";
 import { GitAdvanced } from "./GitAdvanced";
 import { GitRebase } from "./GitRebase";
@@ -24,14 +24,14 @@ import { GitJournal } from "./GitJournal";
 import { GitReflog } from "./GitReflog";
 import { journalKinds, jumpPreview, type JournalView } from "../core/gitJournal";
 import { save } from "@tauri-apps/plugin-dialog";
-import { activeConflicts, gitActionEnabled, gitMenuGroup, gitMenuGroups, gitNavigationHint, gitPanelOf, rewritesHistory, stashAtCommit, stashEntryActions, type GitReference, type Repository } from "../core/gitRepository";
+import { activeConflicts, gitActionEnabled, gitMenuGroup, gitMenuGroups, gitNavigationHint, gitPanelOf, rewritesHistory, stashAtCommit, stashEntryActions, type GitReference, type GitRemote, type Repository } from "../core/gitRepository";
 import { GIT_SCOPE_LABELS, gitCommandForKey, gitCommands, gitKeyOf, gitSharedCommands, gitShownKey, isGitChord, type GitCommand, type GitContext } from "../core/gitCommands";
 import { useGitKeys } from "../state/gitKeys";
 import { GitKeyCap } from "./GitKeyCap";
 import { GitPaletteHost, type PaletteHandle } from "./GitPalette";
 import { keepsSelection, type Candidate, type PaletteCommand } from "../core/gitPalette";
 import { platformLabel } from "../core/keymap";
-import { commitUrl, copyChoices, type CopyChoice } from "../core/gitCopy";
+import { commitUrl, copyChoices, repositoryWebUrl, type CopyChoice } from "../core/gitCopy";
 import { basename } from "../core/path";
 import { worktreeSource, type WorktreeSource } from "../core/gitWorktree";
 import { forecastText, useForecasts } from "../state/gitForecast";
@@ -40,17 +40,26 @@ import { createWorktree, tryInWorktree, draggedChange, endChangeDrag } from "../
 import { refreshAll } from "../state/controllers";
 import { ROOT_BASE, combinedMessage, squashRange, type PlanCommit } from "../core/gitRebase";
 import { HintLabels } from "./HintLabels";
-import { joinPullRequestMessage, pullRequestBlockedText, pullRequestLabel, sortPullRequests, splitPullRequestMessage, type PullRequest, type PullRequestDraft } from "../core/gitPullRequests";
 import { CUSTOM_PREFIX, customTarget, expandCommand, joinCommandLine, type GitCommandDef } from "../core/gitCustom";
 import { getState, setState, useStore, type MenuItem } from "../state/store";
 import { RepoPicker } from "./RepoPicker";
+import { GitSubmoduleList } from "./GitSubmoduleList";
+import { parentRepository, type SubmoduleEntry } from "../core/gitSubmodules";
 import "./GitGraph.css";
 import { tt } from "../i18n";
 import { belowAnchor, elementAnchor, eventAnchor, textAnchor, type Anchor } from "../core/anchor";
 
-type Graph = { history: string; branches: string[]; head: string; changes: string; readOnlyReason?: string | null };
+type Graph = { history: string; branches: string[]; head: string; changes: string; movedSubmodules?: { path: string; recorded: string }[]; readOnlyReason?: string | null };
+/** Changed paths, without submodules checked out at another commit than the recorded one. */
+const changedFiles = (graph: Graph) => graph.changes ? graph.changes.trimEnd().split("\n").length : 0;
+/** Submodules at another commit than the opened repository (or, nested, their parent) records. */
+const nestedMovedOf = (entries: SubmoduleEntry[]): NestedMovedSubmodule[] => entries.flatMap((entry) => {
+  if (entry.depth === 0 || entry.state !== "differentCommit") return [];
+  const parent = parentRepository(entries, entry);
+  return parent ? [{ label: entry.label, parentLabel: parent.label, parentPath: parent.path }] : [];
+});
 type Conflict = { file: string; base: string; ours: string; theirs: string; result: string; binary: boolean; token: string };
-type Sidebar = "branches" | "tags" | "stashes" | "remotes" | "worktrees" | "conflicts";
+type Sidebar = "branches" | "tags" | "stashes" | "remotes" | "worktrees" | "submodules" | "conflicts";
 type RemoteTag = { name: string; id: string; peeled: string | null };
 const isRemoteTag = (ref: GitReference, refs: GitReference[]) => remoteTagName(ref, refs) !== null;
 const refGroups: Record<"branches" | "tags", [string, string, (ref: GitReference, refs: GitReference[]) => boolean][]> = {
@@ -71,10 +80,10 @@ function tagRemoteState(tag: GitReference, remote: RemoteTag[] | null) {
 /** Drag type of a branch or tag in the sidebar; dropped on the Worktrees tab it gets a worktree. */
 const REF_DRAG = "text/x-gall-ref";
 const COMMIT_DRAG = "text/x-gall-commits";
-const sideNoun: Record<Sidebar, string> = { branches: "branch", tags: "tag", remotes: "remote", stashes: "stash", worktrees: "worktree", conflicts: "conflict" };
-const sideLabels: Record<Sidebar, string> = { branches: "Branches", tags: "Tags", stashes: "Stashes", remotes: "Remotes", worktrees: "Worktrees", conflicts: "Conflicts" };
-/** A submodule at any depth: `label` is its path from the opened repository, `path` its absolute folder. */
-type SubmoduleEntry = { label: string; path: string; state: string; depth: number; name: string };
+const sideNoun: Record<Sidebar, string> = { branches: "branch", tags: "tag", remotes: "remote", stashes: "stash", worktrees: "worktree", submodules: "submodule", conflicts: "conflict" };
+/** Whether the Remotes list below the sidebar tabs is open; it is unless it was collapsed. */
+const REMOTES_OPEN = "gall.gitRemotesOpen";
+const sideLabels: Record<Sidebar, string> = { branches: "Branches", tags: "Tags", stashes: "Stashes", remotes: "Remotes", worktrees: "Worktrees", submodules: "Submodules", conflicts: "Conflicts" };
 /** The submodules of a repository and, recursively, those of the submodules (depth first), listed by a light backend command. */
 const listSubmodules = (dir: string) => invoke<{ repository: string | null; entries: SubmoduleEntry[] }>("git_submodule_tree", { path: dir });
 
@@ -133,7 +142,11 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   const loadProgress = useLocalProgress(loading && !graph, "Loading history");
   const [showChanges, setShowChanges] = useState(false), [showAdvanced, setShowAdvanced] = useState(false), [advancedTab, setAdvancedTab] = useState<string | undefined>(undefined), [showRebase, setShowRebase] = useState(false), [rebaseOnto, setRebaseOnto] = useState(false);
   const [inspected, setInspected] = useState<string | null>(null), [compareBase, setCompareBase] = useState<string | null>(null), [rangeBase, setRangeBase] = useState<string | null>(null);
+  /** The pull request whose changes the commit details show; closing them returns to it. */
+  const [pullReturn, setPullReturn] = useState<number | null>(null);
   const [selected, setSelected] = useState(0), [target, setTarget] = useState<GitTarget | null>({ kind: "working" }), [context, setContext] = useState<GitContext>("history");
+  const [remotesOpen, setRemotesOpen] = useState(() => localStorage.getItem(REMOTES_OPEN) !== "0");
+  const toggleRemotes = () => setRemotesOpen((open) => { localStorage.setItem(REMOTES_OPEN, open ? "0" : "1"); return !open; });
   const [sidebar, setSidebar] = useState<Sidebar>("branches"), [showSidebar, setShowSidebar] = useState(() => window.innerWidth >= 1000 && !compareFile), [help, setHelp] = useState(false), [dropTab, setDropTab] = useState(false), [showJournal, setShowJournal] = useState(false), [showReflog, setShowReflog] = useState(false), [openError, setOpenError] = useState("");
   const [showAllGroups, setShowAllGroups] = useState<ReadonlySet<string>>(new Set());
   // Several commits chosen for one action; `rangeFrom` is set while `v` extends the choice with the cursor.
@@ -142,8 +155,8 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   const doubleClick = useStore((s) => s.settings?.gitDoubleClick ?? "details");
   const [submodules, setSubmodules] = useState<SubmoduleEntry[]>([]), [conflict, setConflict] = useState<Conflict | null>(null), [conflictError, setConflictError] = useState("");
   const request = useRef(0), root = useRef<HTMLDivElement>(null), searchRef = useRef<HTMLInputElement>(null);
-  const gitKeys = useGitKeys(), { vim, shortcuts } = gitKeys;
-  const capOf = (command: GitCommand | undefined) => command ? platformLabel(gitShownKey(command, vim)) || undefined : undefined;
+  const gitKeys = useGitKeys(), { shortcuts } = gitKeys;
+  const capOf = (command: GitCommand | undefined) => command ? platformLabel(gitShownKey(command)) || undefined : undefined;
   useLayoutEffect(() => { liveCursor.current = { id: targetCommit(target), inspected }; }, [target, inspected]);
   const load = useCallback(async () => {
     const ticket = ++request.current; setLoading(true);
@@ -213,12 +226,22 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     return () => window.removeEventListener("focus", onFocus);
   }, [load]);
   useEffect(() => { setPath(initialPath); setMainRoot(initialPath); setSubmodules([]); }, [initialPath]);
+  // The tree of the opened repository; inside a submodule it is listed again only while the Submodules tab shows it.
+  const listTree = !compareFile && (path === initialPath || (showSidebar && sidebar === "submodules"));
   useEffect(() => {
-    if (compareFile || path !== initialPath) return;
+    if (!listTree) return;
     let active = true;
-    void listSubmodules(path).then((value) => { if (active) { setSubmodules(value.entries); if (value.repository) setMainRoot(value.repository); } }).catch(() => { if (active) setSubmodules([]); });
+    void listSubmodules(initialPath).then((value) => { if (active) { setSubmodules(value.entries); if (value.repository) setMainRoot(value.repository); } }).catch(() => { if (active) setSubmodules([]); });
     return () => { active = false; };
-  }, [path, initialPath, compareFile, repository]);
+  }, [initialPath, listTree, repository]);
+  // Inside a submodule its own status shows its modules.
+  const nestedMoved = useMemo(() => !compareFile && path === initialPath ? nestedMovedOf(submodules) : [], [compareFile, path, initialPath, submodules]);
+  const movedLabels = [...(graph?.movedSubmodules ?? []).map((module) => module.path), ...nestedMoved.map((module) => module.label)];
+  const workingSummary = (value: Graph) => {
+    const files = changedFiles(value);
+    const parts = [files ? tt("{count} changed", { count: files }) : "", movedLabels.length ? tt("Submodules moved: {count}", { count: movedLabels.length }) : ""].filter(Boolean);
+    return parts.length ? parts.join(" · ") : tt("Clean");
+  };
   const switchRepository = async (next: string) => {
     if (next === path || busy) return;
     if (!await A.confirm(tt("Switch repository?"), tt("Unsaved plans and conflict choices in this window are discarded."), "Switch")) return;
@@ -239,7 +262,23 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   }, [path, wipOn]);
   useEffect(() => { const timer = window.setTimeout(() => void loadWip(), 0); return () => { window.clearTimeout(timer); wipTicket.current++; }; }, [loadWip, repository?.token]);
   const wipBranches = useMemo(() => new Set(wip.map((item) => item.branch)), [wip]);
-  const checkout = async (destination: string, branch: boolean, fresh = false) => {
+  /** After the HEAD moved: submodules, at any depth, that are not at the commit it records are offered a sync (they stay where they were otherwise). */
+  const offerSubmoduleSync = async () => {
+    try {
+      const tree = await listSubmodules(path);
+      const drifted = tree.entries.filter((entry) => entry.state === "differentCommit" || entry.state === "notInitialized");
+      if (!drifted.length) return;
+      A.notify(tt("{count} submodules are not at the commit this checkout records: {list}", { count: drifted.length, list: drifted.slice(0, 4).map((entry) => entry.label).join(", ") + (drifted.length > 4 ? ", …" : "") }), "warn", [{ label: tt("Sync submodules"), run: () => void (async () => {
+        try {
+          const advanced = await invoke<{ token: string }>("git_advanced", { path, commit: null });
+          const result = await invoke<string>("git_advanced_action", { path, request: { action: "syncSubmodules", force: false }, expected: advanced.token, id: createProgressId("submodules") });
+          A.notify(result.split("\n")[0] || tt("Submodules synchronized"), "success");
+          await reload();
+        } catch (e) { actions.setError(String(e)); }
+      })() }]);
+    } catch { /* the notice is a courtesy; the Submodules tab shows the same */ }
+  };
+  const checkout = async (destination: string, branch: boolean, fresh = false, confirmed = false) => {
     if (loading || childBusy || compareFile) return;
     setSwitchBusy(true); setError("");
     try {
@@ -254,13 +293,14 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
         action = result.button;
         if (action === "commit") { const value = await A.promptText(tt("Commit all tracked and untracked changes"), "", tt("Commit & switch")); if (!value?.trim()) return; message = value; }
         if (action === "discard" && !await A.confirm(tt("Discard local changes?"), tt("Tracked changes and untracked files will be removed from the working folder. Ignored files are kept. Gall retains a hidden recovery copy (a reference under refs/gall/recovery, not a stash).\n\n{changes}", { changes: latest.changes }), tt("Discard & switch"), true)) return;
-      } else if (!latest.changes && !await A.confirm(tt("Checkout revision?"), tt("Switch {value} to {value2}? This replaces working files and can update their filesystem timestamps.", { value: repository?.branch ?? "detached HEAD", value2: branch ? destination : destination.slice(0, 12) }), "Checkout")) return;
+      } else if (!latest.changes && !confirmed && !await A.confirm(tt("Checkout revision?"), tt("Switch {value} to {value2}? This replaces working files and can update their filesystem timestamps.", { value: repository?.branch ?? "detached HEAD", value2: branch ? destination : destination.slice(0, 12) }), "Checkout")) return;
       if (remember) action = "wip";
       const progressId = createProgressId("switch");
       setSwitchProgressTask({ id: progressId, seed: { operation: "checkout", phase: branch ? "Switching branch" : "Checking out commit", detail: branch ? destination : destination.slice(0, 8) } });
       await invoke("git_switch", { path, target: destination, branch, action, message, expected: fresh ? null : repository?.token ?? null, progressId });
       setShowChanges(false); setInspected(null); setTarget({ kind: "working" }); setSelected(0);
       await reload(); A.notify(branch ? tt("Switched to {destination}", { destination }) : tt("Detached HEAD at {destination}", { destination: destination.slice(0, 12) }));
+      void offerSubmoduleSync();
       if (remember) {
         const left = repository?.branch;
         if (latest.changes && left) A.notify(tt("Your changes stay with {branch} and come back when you return to it.", { branch: left }));
@@ -270,6 +310,19 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
       }
     } catch (e) { actions.setError(String(e)); await reload(); }
     finally { setSwitchProgressTask(null); setSwitchBusy(false); }
+  };
+  /** A local branch that is not checked out and only lags behind its upstream (a submodule sync leaves one like that, at a detached HEAD). */
+  const forwardable = (ref: GitReference) => ref.kind === "branch" && ref.name !== repository?.branch && !!ref.upstream && !ref.upstreamGone && ref.behind > 0 && ref.ahead === 0;
+  /** Moves `ref` forward to the commit its upstream is at, without fetching, then switches to it. */
+  const switchFastForward = async (ref: GitReference) => {
+    if (!repository || loading || childBusy || compareFile || !ref.upstream) return;
+    const values = { branch: ref.name, upstream: ref.upstream, count: ref.behind };
+    if (!await A.confirm(tt("Switch to {branch} and fast-forward?", values), tt("Move {branch} forward by {count} commits to {upstream}, then switch to it. Nothing is fetched; fetch first to get newer commits.", values), tt("Fast-forward & switch"))) return;
+    try {
+      await invoke<string>("git_repository_action", { path, request: { action: "fastForwardBranch", name: ref.name }, expected: repository.token });
+    } catch (e) { actions.setError(String(e)); await reload(); return; }
+    await reload();
+    await checkout(ref.name, true, true, true);
   };
   const selectWorkingChanges = () => {
     setTarget({ kind: "working" }); setInspected(null); setShowAdvanced(false); setShowRebase(false); setContext("files");
@@ -302,6 +355,33 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   const lastFocus = useRef<HTMLElement | null>(null);
   /** Position of the last focused sidebar row, so deleting a row (worktree, branch, tag…) keeps focus in the sidebar on its neighbour. */
   const lastSideRow = useRef(-1);
+  // Focus in a lower panel enlarges it. On a mouse press that would move the pressed control away before the button
+  // is released, and the click would be lost (the Maintenance tab stayed on Worktrees), so during a press the panel
+  // follows the focus only after the release, and only if the focus is still there.
+  const pressing = useRef(false), pendingFocus = useRef<HTMLElement | null>(null);
+  const contextOfFocus = (el: HTMLElement): GitContext | null =>
+    el === root.current ? "history" : el.closest(".git-changes") ? "files" : el.closest(".git-commit-details") ? "details" : el.closest(".git-advanced") ? "tools" : el.closest(".gg-remotes") ? "remotes" : el.closest(".gg-sidebar") ? sidebar : el.closest(".git-graph-lines") ? "history" : null;
+  const contextOfFocusRef = useRef(contextOfFocus); contextOfFocusRef.current = contextOfFocus;
+  const startPress = () => {
+    if (pressing.current) return;
+    pressing.current = true;
+    const release = () => {
+      window.removeEventListener("mouseup", release, true); window.removeEventListener("blur", release);
+      pressing.current = false;
+      // After the click this release completes.
+      window.setTimeout(() => {
+        const held = pendingFocus.current; pendingFocus.current = null;
+        const next = held?.isConnected && document.activeElement === held ? contextOfFocusRef.current(held) : null;
+        if (next) setContext(next);
+      }, 0);
+    };
+    window.addEventListener("mouseup", release, true); window.addEventListener("blur", release);
+  };
+  const focusContext = (el: HTMLElement) => {
+    if (pressing.current) { pendingFocus.current = el; return; }
+    pendingFocus.current = null;
+    const next = contextOfFocus(el); if (next) setContext(next);
+  };
   const overlayType = useStore((s) => s.overlay?.type);
   const autoFetchOn = useStore((s) => s.settings?.gitAutoFetch ?? true) && !compareFile && !!repository?.remotes.length;
   // Remote-tracking references move only while nothing is reviewed or running: an open dialog, rebase plan or
@@ -392,13 +472,19 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   };
   useEffect(() => { setPicked((current) => keepListed(current, allRows)); setRangeFrom((from) => from && !allRows.some((row) => row.id === from) ? null : from); }, [allRows]);
   const conflictCount = repository?.conflicts.length ?? 0;
-  const sideTabs = (Object.keys(sideLabels) as Sidebar[]).filter((name) => name !== "conflicts" || conflictCount > 0).sort((x, y) => Number(y === "conflicts") - Number(x === "conflicts"));
+  const sideTabs = (Object.keys(sideLabels) as Sidebar[]).filter((name) => name === "conflicts" ? conflictCount > 0 : name !== "remotes" && (name !== "submodules" || submodules.length > 0)).sort((x, y) => Number(y === "conflicts") - Number(x === "conflicts"));
   // The Conflicts tab exists only while there are conflicts: show it when they appear, leave it when they are gone.
   useEffect(() => {
     if (conflictCount) { setSidebar("conflicts"); setShowSidebar(true); } else setSidebar((current) => current === "conflicts" ? "branches" : current);
     // The keys follow the tab that is shown: the branch keys must not act on the branch selected before.
     setContext((current) => conflictCount ? gitPanelOf(current) === "sidebar" ? "conflicts" : current : current === "conflicts" ? "branches" : current);
   }, [conflictCount > 0]);
+  // The Submodules tab exists only in a repository with submodules.
+  useEffect(() => {
+    if (submodules.length) return;
+    setSidebar((current) => current === "submodules" ? "branches" : current);
+    setContext((current) => current === "submodules" ? "branches" : current);
+  }, [submodules.length > 0]);
   // That switch replaces the rows of the sidebar after the operation gave the focus back to one of them: without this the
   // keyboard is left with nothing focused.
   const conflictsShown = sidebar === "conflicts";
@@ -463,7 +549,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     return () => { active = false; };
   }, [path, target, repository]);
   const inspect = (id: string, selection: GitTarget = { kind: "commit", id }) => {
-    setTarget(selection); setInspected(id); setShowChanges(false); setShowAdvanced(false); setShowRebase(false);
+    setPullReturn(null); setTarget(selection); setInspected(id); setShowChanges(false); setShowAdvanced(false); setShowRebase(false);
     const index = items.findIndex((item) => item?.id === id); if (index >= 0) setSelected(index);
   };
   const choose = (id: string) => {
@@ -476,13 +562,14 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
       A.compare(source, { kind: "file", path: compareFile });
     } else { setContext("history"); setRangeBase(null); inspect(id); }
   };
-  // Panel navigation (Vim keys): sidebar <-> commit list <-> details/changes.
+  // Panel navigation (h and l): sidebar <-> commit list <-> details/changes.
   const focusHistory = () => (root.current?.querySelector<HTMLElement>(".git-graph-lines .gg-row.selected") ?? root.current?.querySelector<HTMLElement>(".git-graph-lines .gg-row"))?.focus();
   // An empty tab (no remotes, no stashes) has no rows, so focus falls back to the active tab button instead of leaving the dialog.
   const focusSidebar = () => {
     if (!showSidebar || compareFile) return;
     // Separate queries: one combined selector would return whichever element comes first in the document, i.e. the tab button.
-    const row = root.current?.querySelector<HTMLElement>(".gg-side-row.selected") ?? root.current?.querySelector<HTMLElement>(".gg-side-row");
+    // The remotes below the tabs are taken only when one of them is selected, so an empty tab keeps the focus on its button.
+    const row = root.current?.querySelector<HTMLElement>(".gg-sidebar .gg-side-row.selected") ?? root.current?.querySelector<HTMLElement>(".gg-side-list .gg-side-row");
     (row ?? root.current?.querySelector<HTMLElement>(".gg-side-tabs [aria-pressed='true']"))?.focus();
   };
   /** Timers for deferred focus; all of them are cleared when the workspace closes. */
@@ -525,9 +612,9 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (selection?.kind === "commit" && picked.size > 1 && picked.has(id)) {
       const ids = actionCommits(selection), count = ids.length, rowsOf = ids.map((one) => [...rows, ...allRows].find((row) => row.id === one)!);
       A.showMenuAt(anchor, [
-        { label: tt("Copy {count} hashes", { count }), accel: vim ? "y" : undefined, run: () => void copyText(() => ids.join("\n"), tt("Copied {count} hashes.", { count })) },
-        { label: tt("Copy {count} subjects", { count }), accel: vim ? "s" : undefined, run: () => void copyText(() => rowsOf.map((row) => row.subject).join("\n"), tt("Copied {count} subjects.", { count })) },
-        { label: tt("Copy {count} commits as a patch", { count }), accel: vim ? "p" : undefined, run: () => void copyPatches(ids) },
+        { label: tt("Copy {count} hashes", { count }), accel: "y", run: () => void copyText(() => ids.join("\n"), tt("Copied {count} hashes.", { count })) },
+        { label: tt("Copy {count} subjects", { count }), accel: "s", run: () => void copyText(() => rowsOf.map((row) => row.subject).join("\n"), tt("Copied {count} subjects.", { count })) },
+        { label: tt("Copy {count} commits as a patch", { count }), accel: "p", run: () => void copyPatches(ids) },
       ]);
       return;
     }
@@ -540,7 +627,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
         catch (error) { setError(String(error)); }
       };
       const choices = copyChoices({ ...details, tags, url: remote ? commitUrl(remote.fetchUrl, details.id) : null }, () => invoke<string>("git_commit_diff", { path, commit: details.id }), () => invoke<string>("git_commit_patch_text", { path, commit: details.id }));
-      A.showMenuAt(anchor, choices.map((choice) => ({ label: choice.label, accel: vim ? choice.key : undefined, run: () => void copy(choice) })));
+      A.showMenuAt(anchor, choices.map((choice) => ({ label: choice.label, accel: choice.key, run: () => void copy(choice) })));
     } catch (error) { setError(String(error)); }
   };
   /** `a`: applies a patch text from the clipboard (for example one copied with `y` `p`) to the index and working folder. No commit is created. */
@@ -646,8 +733,9 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     const cache = palettePanels.current;
     if (cache?.has(item.scope)) return cache.get(item.scope) ?? null;
     let resolved: HTMLElement | null = null;
-    if (item.scope === "worktrees") {
-      resolved = context === "worktrees" ? beforePalette.current?.closest<HTMLElement>(".gg-worktree-main") ?? root.current?.querySelector<HTMLElement>(".gg-sidebar .gg-worktree-main") ?? null : null;
+    if (item.scope === "worktrees" || item.scope === "submodules") {
+      const row = item.scope === "worktrees" ? ".gg-worktree-main" : ".gg-repo-row";
+      resolved = context === item.scope ? beforePalette.current?.closest<HTMLElement>(row) ?? root.current?.querySelector<HTMLElement>(`.gg-sidebar ${row}.selected`) ?? root.current?.querySelector<HTMLElement>(`.gg-sidebar ${row}`) ?? null : null;
     } else {
       const open =
         (item.scope === "files" || item.scope === "diff") ? showChanges && !compareFile
@@ -909,56 +997,19 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   const openInBrowser = async (url: string) => {
     try { const { openUrl } = await import("@tauri-apps/plugin-opener"); await openUrl(url); } catch (e) { actions.setError(String(e)); }
   };
-  /** The draft of a pull request of the current branch, or null after saying why there cannot be one (WN-50). */
-  const pullRequestDraft = async (): Promise<PullRequestDraft | null> => {
-    const draft = await invoke<PullRequestDraft>("git_pr_draft", { path });
-    if (!draft.provider) { A.notify(tt("The remote of this branch is not on GitHub or GitLab, so Gall has no tool for its pull requests.")); return null; }
-    if (!draft.available) { A.notify(draft.provider === "github" ? tt("Install the GitHub CLI (gh) and sign in with `gh auth login` to use pull requests.") : tt("Install the GitLab CLI (glab) and sign in with `glab auth login` to use merge requests."), "warn"); return null; }
-    return draft;
+  /** The remote of the current branch's upstream, else `origin`, else the first one. */
+  const defaultRemote = (): GitRemote | undefined => {
+    if (!repository) return undefined;
+    const upstream = repository.refs.find((ref) => ref.kind === "branch" && ref.name === repository.branch)?.upstream;
+    return (upstream ? repository.remotes.find((remote) => upstream.startsWith(`${remote.name}/`)) : undefined)
+      ?? repository.remotes.find((remote) => remote.name === "origin") ?? repository.remotes[0];
   };
-  /** Creates a pull request of the current branch through `gh` or `glab`, with a title and description the user edits first. */
-  const createPullRequest = async () => {
-    if (!repository || busy || loading || compareFile) return;
-    try {
-      const draft = await pullRequestDraft();
-      if (!draft) return;
-      if (draft.blocked) { A.notify(tt(pullRequestBlockedText(draft.blocked), { branch: draft.branch ?? "", count: draft.ahead }), "warn"); return; }
-      const answer = await A.dialog({
-        title: tt("Create pull request: {branch} → {base}", { branch: draft.branch ?? "", base: draft.base ?? tt("default branch") }),
-        message: tt("Title on the first line, the description below it. {program} creates the request with your account.", { program: draft.program ?? "" }),
-        input: { value: joinPullRequestMessage(draft.title, draft.body), multiline: true },
-        buttons: [{ id: "cancel", label: tt("Cancel") }, { id: "ok", label: tt("Create"), primary: true }],
-      });
-      if (!answer || answer.button === "cancel") return;
-      const { title, body } = splitPullRequestMessage(answer.value);
-      if (!title) { A.notify(tt("Give the pull request a title."), "warn"); return; }
-      const run = `pr-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      setSwitchBusy(true); setError(""); actions.setError(""); setCustomRun(run);
-      setSwitchProgressTask({ id: run, seed: { operation: "custom", phase: "Creating pull request", cancellable: true, detail: draft.branch ?? undefined } });
-      try {
-        const url = await invoke<string>("git_pr_create", { path, id: run, title, body });
-        A.notify(tt("Created {url}", { url }), "success");
-        await openInBrowser(url);
-      } finally { setCustomRun(null); setSwitchProgressTask(null); setSwitchBusy(false); }
-    } catch (e) { actions.setError(String(e)); }
-  };
-  /** Lists the pull requests of the current branch; choosing one opens it in the browser. */
-  const showPullRequests = async () => {
-    if (!repository || busy || loading || compareFile) return;
-    try {
-      const draft = await pullRequestDraft();
-      if (!draft) return;
-      setSwitchBusy(true);
-      let items: PullRequest[];
-      try { items = sortPullRequests(await invoke<PullRequest[]>("git_pr_list", { path })); } finally { setSwitchBusy(false); }
-      const menu: MenuItem[] = items.map((item) => ({ label: pullRequestLabel(item, draft.provider), run: () => void openInBrowser(item.url) }));
-      if (!items.some((item) => item.state === "open" || item.state === "draft")) {
-        if (menu.length) menu.push({ separator: true } as MenuItem);
-        menu.push({ label: tt("Create pull request…"), disabled: !!draft.blocked, run: () => void createPullRequest() });
-      }
-      if (!items.length) menu.unshift({ label: tt("No pull requests for {branch}", { branch: draft.branch ?? "" }), disabled: true }, { separator: true } as MenuItem);
-      A.showMenuAt(belowAnchor(root.current?.querySelector(".gg-actions")), menu);
-    } catch (e) { actions.setError(String(e)); }
+  /** Opens the web page of a remote's repository (like GitLens' "Open Repository on Remote"). */
+  const openRemoteWebsite = (remote: GitRemote | undefined) => {
+    if (!remote) return;
+    const url = repositoryWebUrl(remote.fetchUrl);
+    if (url) void openInBrowser(url);
+    else A.notify(tt("{name} has no web page: {url}", { name: remote.name, url: remote.fetchUrl }), "warn");
   };
   /** Forgets the changes a branch remembers, or turns them into a stash. */
   const wipAction = async (action: "discardWip" | "wipStash", branch: string) => {
@@ -1130,22 +1181,24 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (action === "applyPatch") { void applyClipboardPatch(); return; }
     if (action === "worktreeTry") { void scratchWorktree(selection); return; }
     if (action === "worktreeHere" || action === "worktreeNewBranch") { void quickWorktree(selection, action === "worktreeNewBranch"); return; }
-    if (action === "createPullRequest") { void createPullRequest(); return; }
-    if (action === "pullRequests") { void showPullRequests(); return; }
+    if (action === "createPullRequest") { openTools("pulls:new"); return; }
+    if (action === "pullRequests") { openTools("pulls"); return; }
+    if (action === "openRepository") { openRemoteWebsite(defaultRemote()); return; }
+    if (action === "openRemote") { if (selection?.kind === "remote") openRemoteWebsite(selection.remote); return; }
     void actions.perform(action, selection).then(() => {
       if (action === "refresh" || action === "fetch") setRemoteTagRefresh((value) => value + 1);
     });
   };
   const operationMenu = (selection = target): MenuItem[] => repository?.operation ? ["continue", "skip", "abort"].map((action) => ({ label: action === "continue" && repository.operation === "merge" ? tt("Commit merge with Git’s message") : `${action[0].toUpperCase() + action.slice(1)} ${repository.operation}…`, danger: action !== "continue", disabled: busy || !canRun(action, selection), run: () => run(action, selection) })) : [];
   /** Repository-wide actions (the toolbar Actions button); the object menus never repeat them. */
-  const repositoryActions = ["showStashes", "reflog", "palette", "undo", "redo", "journal", "fetch", "pull", "push", "forcePush", "createPullRequest", "pullRequests", "refresh", "search", "operation", "tools"];
+  const repositoryActions = ["showStashes", "reflog", "palette", "undo", "redo", "journal", "fetch", "pull", "push", "forcePush", "createPullRequest", "pullRequests", "openRepository", "refresh", "search", "operation", "tools"];
   const openRepositoryMenu = () => {
     const entry = (action: string, label: string, danger?: boolean): MenuItem => ({ label, keyCap: capOf([...gitSharedCommands(shortcuts), ...gitCommands("history", shortcuts), ...gitCommands("files", shortcuts)].find((command) => command.action === action)), disabled: busy || loading || !canRun(action) || (!!compareFile && !["refresh", "search"].includes(action)), danger, run: () => run(action) });
     const operation = operationMenu();
     const menu: MenuItem[] = [
       ...(operation.length ? [...operation, { separator: true } as MenuItem] : []),
       entry("fetch", tt("Fetch remote")), entry("pull", tt("Pull (fast-forward only)")), entry("push", tt("Push branch")), entry("forcePush", tt("Force push with explicit lease…"), true),
-      entry("pullRequests", tt("Pull requests of this branch…")), entry("createPullRequest", tt("Create pull request…")),
+      ...(/gitlab/i.test(defaultRemote()?.fetchUrl ?? "") ? [entry("pullRequests", tt("View merge requests…")), entry("createPullRequest", tt("Create merge request…"))] : [entry("pullRequests", tt("View pull requests…")), entry("createPullRequest", tt("Create pull request…"))]), entry("openRepository", tt("Open repository on website")),
       { separator: true },
       entry("stashSave", tt("Stash working changes…")), entry("refresh", tt("Refresh workspace")), entry("search", tt("Search commits")), entry("tools", tt("Repository tools…")), entry("palette", tt("Find a Git command…")),
       { separator: true },
@@ -1194,6 +1247,10 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
       const commitId = targetCommit(selection);
       if (!compareFile && selection?.kind === "commit" && commitId) for (const ref of repository?.refs ?? []) if (ref.kind === "branch" && ref.id === commitId && ref.name !== repository?.branch) top.push({ label: tt("Checkout branch {name}…", { name: ref.name }), disabled: busy || loading, run: () => run("checkout", { kind: "reference" as const, ref }) });
       if (!compareFile && selection?.kind === "commit" && commitId) for (const ref of repository?.refs ?? []) if (ref.kind === "remote" && ref.id === commitId) top.push({ label: tt("Checkout remote branch {name}…", { name: ref.name }), disabled: busy || loading, run: () => run("checkoutRemote", { kind: "reference" as const, ref }) });
+      const forwarded = !compareFile && selection?.kind === "commit" && commitId
+        ? (repository?.refs ?? []).filter((ref) => forwardable(ref) && repository?.refs.some((up) => up.kind !== "tag" && up.name === ref.upstream && up.id === commitId))
+        : !compareFile && selection?.kind === "reference" && forwardable(selection.ref) ? [selection.ref] : [];
+      for (const ref of forwarded) top.push({ label: tt("Switch to {branch} and fast-forward to {upstream}…", { branch: ref.name, upstream: ref.upstream ?? "" }), disabled: busy || loading, run: () => void switchFastForward(ref) });
       if (selection?.kind === "reference" && selection.ref.kind === "tag") top.push({ label: tt("Delete local tag…"), danger: true, disabled: busy, run: () => run("deleteTag", selection) });
       for (const command of gitCommands(scope, shortcuts)) if (!repositoryActions.includes(command.action) && command.action !== "pickRange" && (command.action !== "setUpstream" || canRun(command.action, selection))) place(gitMenuGroup(command.action), item(command.action, command.label, capOf(command), command.danger));
       if (!compareFile) {
@@ -1248,8 +1305,8 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   const captureKey = (e: React.KeyboardEvent) => {
     const element = e.target as HTMLElement, pressed = gitKeyOf(e), chord = isGitChord(pressed);
     if (e.key === "Escape" && help) { e.preventDefault(); e.stopPropagation(); setHelp(false); return; }
-    // `q` (Vim keys) works like Escape: out of a lower panel to the commit list first, then out of the window.
-    if (vim && pressed === "q" && !busy && !element.closest("input,textarea,select,.gm")) {
+    // `q` works like Escape: out of a lower panel to the commit list first, then out of the window.
+    if (pressed === "q" && !busy && !element.closest("input,textarea,select,.gm")) {
       e.preventDefault(); e.stopPropagation();
       if (help) setHelp(false); else if (!leavePanel(element)) void askClose();
       return;
@@ -1257,8 +1314,8 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (element.closest(".gp,.gj")) return;
     // The palette opens from every panel, with its chord from a field too.
     const shared = !busy ? gitSharedCommands(shortcuts).find((item) => item.action === "palette" && item.keys.includes(pressed)) : undefined;
-    if (shared && (chord || (vim && !element.closest("input,textarea,select")))) { e.preventDefault(); e.stopPropagation(); openPalette(); return; }
-    if (element.closest("input,textarea,select,.gm,.git-advanced,.git-rebase") || (!vim && !chord)) return;
+    if (shared && (chord || !element.closest("input,textarea,select"))) { e.preventDefault(); e.stopPropagation(); openPalette(); return; }
+    if (element.closest("input,textarea,select,.gm,.git-advanced,.git-rebase")) return;
     if (pressed === "?") { e.preventDefault(); e.stopPropagation(); setHelp((value) => !value); return; }
     if (busy) return;
     const local = element.closest(".git-changes,.git-commit-details");
@@ -1278,20 +1335,21 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (element.closest(".gc-patch") && gitCommandForKey("diff", pressed, shortcuts)) return;
     // n and N go through the matches while a search is shown.
     const match = searching && scope === "history" && !local ? gitCommandForKey("search", pressed, shortcuts) : undefined;
-    if (match && (vim || match.custom)) { e.preventDefault(); e.stopPropagation(); run(match.action); return; }
+    if (match) { e.preventDefault(); e.stopPropagation(); run(match.action); return; }
     const command = stashCommand && stashEntryActions.includes(stashCommand.action) ? stashCommand : gitCommandForKey(scope, pressed, shortcuts);
-    // Without Vim keys only a chord the user chose runs a command.
-    if (!command || (!vim && !command.custom && !command.always)) return;
+    if (!command) return;
     if (command.action === "pick" && target?.kind === "working" && !compareFile) { e.preventDefault(); e.stopPropagation(); working(); return; }
     // The panel carries out its own commands; only the shared ones and saving a stash are done here.
     if (/^(file|detail|panel|diff):/.test(command.action) || (local && !command.shared && command.action !== "stashSave")) return;
     e.preventDefault(); e.stopPropagation(); run(command.action);
   };
+  /** Remotes are listed below the tabs, whichever tab is open. */
+  const sideContext = (selection: GitTarget): Sidebar => selection.kind === "remote" ? "remotes" : sidebar;
   const sideSelect = (selection: GitTarget, details = true) => {
     // Choosing a local or remote branch focuses it visually (not while a reference or file scope, or a comparison, is shown).
     if (selection.kind === "reference" && (selection.ref.kind === "tag" || isRemoteTag(selection.ref, repository?.refs ?? []))) setFocusRef(null);
     if (selection.kind === "reference" && (selection.ref.kind === "branch" || (selection.ref.kind === "remote" && !isRemoteTag(selection.ref, repository?.refs ?? []))) && !reference && !scoped && !compareFile) setFocusRef(selection.ref.fullName);
-    setTarget(selection); setContext(sidebar); setShowChanges(false); setShowAdvanced(false); setShowRebase(false); setRangeBase(null); if (details) setInspected(targetCommit(selection));
+    setTarget(selection); setContext(sideContext(selection)); setShowChanges(false); setShowAdvanced(false); setShowRebase(false); setRangeBase(null); if (details) setInspected(targetCommit(selection));
   };
   const isCurrent = (ref: { kind: string; name: string }) => ref.kind === "branch" && repository?.branch === ref.name;
   const currentRef = repository?.refs.find((ref) => ref.kind === "branch" && ref.name === repository.branch);
@@ -1308,9 +1366,9 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   };
   /** The merge of the selected branch as a row above the history, as it would be. */
   const ghost = target?.kind === "reference" && target.ref.kind === "branch" && repository?.branch && target.ref.name !== repository.branch ? forecasts.get(target.ref.id) : undefined;
-  const sideButton = (key: string, selection: GitTarget, label: string, subtitle?: string, current = false, ahead = 0, behind = 0, gone = false, group = "", remoteState = "") => <button key={key} aria-current={selection.kind === "reference" && focusedRef?.fullName === selection.ref.fullName ? "true" : undefined} className={`gg-side-row ${group ? `gg-row-${group}` : ""} ${current ? "current" : ""} ${selection.kind === "reference" && focusedRef?.fullName === selection.ref.fullName ? "gg-focused" : ""} ${selection.kind === "reference" && dragOver === selection.ref.fullName ? "gg-drop-target" : ""}${JSON.stringify(target) === JSON.stringify(selection) ? "selected" : ""}`} disabled={busy} draggable={selection.kind === "reference"} data-drag-ref={selection.kind === "reference" ? selection.ref.fullName : undefined} data-drop-ref={selection.kind === "reference" && selection.ref.kind === "branch" ? selection.ref.fullName : undefined} onFocus={() => sideSelect(selection)} onClick={() => sideSelect(selection)} onContextMenu={(e) => { e.preventDefault(); sideSelect(selection, false); openMenu(sidebar, selection, eventAnchor(e)); }}><span>
+  const sideButton = (key: string, selection: GitTarget, label: string, subtitle?: string, current = false, ahead = 0, behind = 0, gone = false, group = "", remoteState = "") => <button key={key} aria-current={selection.kind === "reference" && focusedRef?.fullName === selection.ref.fullName ? "true" : undefined} className={`gg-side-row ${group ? `gg-row-${group}` : ""} ${current ? "current" : ""} ${selection.kind === "reference" && focusedRef?.fullName === selection.ref.fullName ? "gg-focused" : ""} ${selection.kind === "reference" && dragOver === selection.ref.fullName ? "gg-drop-target" : ""} ${JSON.stringify(target) === JSON.stringify(selection) ? "selected" : ""}`} disabled={busy} draggable={selection.kind === "reference"} data-drag-ref={selection.kind === "reference" ? selection.ref.fullName : undefined} data-drop-ref={selection.kind === "reference" && selection.ref.kind === "branch" ? selection.ref.fullName : undefined} onFocus={() => sideSelect(selection)} onClick={() => sideSelect(selection)} onContextMenu={(e) => { e.preventDefault(); sideSelect(selection, false); openMenu(sideContext(selection), selection, eventAnchor(e)); }}><span>
     {selection.kind === "reference" && focusedRef?.fullName === selection.ref.fullName && (
-      <span className="gg-ref-status gg-ref-highlighted" role="img" aria-label={tt("Highlighted")} title={tt("The graph highlights what this branch contains. Choose All references to stop.")}>
+      <span className="gg-ref-status gg-ref-highlighted" role="img" aria-label={tt("Highlighted")} title={tt("Stop highlighting {name}", { name: selection.ref.name })}>
         <Icon name="eye" size={14} />
       </span>
     )}
@@ -1324,7 +1382,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     {remoteState === "untracked" && <span className="gg-local-only" title={tt("A branch with this name exists on a remote, but this one does not track it")}>{tt("not tracking")}</span>}
     {remoteState === "differs" && <span className="gg-gone" title={tt("A tag with this name exists on the remote but points to a different commit")}>{tt("differs from remote")}</span>}
     {remoteState === "local" && <span className="gg-ref-status gg-ref-local" role="img" aria-label={tt("Local only")} title={tt("Local only")}><CloudOffIcon size={15} /></span>}
-  </span>{subtitle && <small>{subtitle}</small>}<span aria-hidden="true" title={tt("Actions (right-click or Shift+F10)")} className="gg-row-more" onClick={(e) => { e.stopPropagation(); sideSelect(selection, false); openMenu(sidebar, selection, eventAnchor(e)); }}>⋯</span></button>;
+  </span>{subtitle && <small>{subtitle}</small>}<span aria-hidden="true" title={tt("Actions (right-click or Shift+F10)")} className="gg-row-more" onClick={(e) => { e.stopPropagation(); sideSelect(selection, false); openMenu(sideContext(selection), selection, eventAnchor(e)); }}>⋯</span></button>;
   // The unresolved files of a stopped operation: where they are shown, and what the control opens.
   const active = activeConflicts(repository);
   const openActiveConflicts = async () => {
@@ -1349,15 +1407,16 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     return conflicts || forecast ? <div key={key} className="gg-side-item">{button}{conflicts}{forecast}</div> : button;
   };
   // The panel that has keyboard focus: outlined, named in the footer, and the other panels show their selection muted.
-  const panel = gitPanelOf(context), panelLabel = panel === "sidebar" ? tt(sideLabels[sidebar]) : panel === "history" ? tt("Commits") : panel === "changes" ? tt("Working Changes") : panel === "tools" ? tt("Repository tools") : tt("Commit details");
+  const panel = gitPanelOf(context), panelLabel = panel === "sidebar" ? tt(sideLabels[context === "remotes" ? "remotes" : sidebar]) : panel === "history" ? tt("Commits") : panel === "changes" ? tt("Working Changes") : panel === "tools" ? tt("Repository tools") : tt("Commit details");
   // A stash row of the history: the live stash it stands for (by its commit, which a renumbering does not change).
   const stashOfRow = (row: { id: string; stash?: string }) => row.stash ? repository?.stashes.find((stash) => stash.id === row.id) : undefined;
   const rowTarget = (row: { id: string; stash?: string }): GitTarget => { const stash = stashOfRow(row); return stash ? { kind: "stash", stash } : { kind: "commit", id: row.id }; };
   const rowSelected = (row: { id: string; stash?: string }) => row.stash ? target?.kind === "stash" && target.stash.id === row.id : targetCommit(target) === row.id && target?.kind !== "stash";
   const activeCommit = targetCommit(target), shownStash = !compareFile && target?.kind === "stash" ? repository?.stashes.find((stash) => stash.id === target.stash.id) : undefined, hasDetails = showChanges || !!inspected || !!shownStash || target?.kind === "conflict" || showAdvanced || showRebase;
   return <div className="backdrop glass center" onMouseDown={() => { if (!busy) void askClose(); }}>
-    <div ref={root} className={`git-graph gg-workspace gg-focus-${panel} ${showRebase ? "gg-rebasing" : ""} ${target?.kind === "conflict" && !compareFile ? "gg-conflicting" : ""} ${hasDetails ? "gg-with-details" : ""} ${showChanges ? "gg-with-changes" : ""}`} role="dialog" aria-label={tt("Git graph")} tabIndex={-1} onMouseDown={(e) => { e.stopPropagation(); if (getState().menu) setState({ menu: null }); }} onKeyDownCapture={captureKey} onFocusCapture={(e) => {
-      const el = e.target as HTMLElement; if (el.closest(".gp,.gj")) return; lastFocus.current = el; lastSideRow.current = el.classList.contains("gg-side-row") && el.closest(".gg-sidebar") ? [...(root.current?.querySelectorAll(".gg-sidebar .gg-side-row") ?? [])].indexOf(el) : -1; if (el === e.currentTarget) setContext("history"); else if (el.closest(".git-changes")) setContext("files"); else if (el.closest(".git-commit-details")) setContext("details"); else if (el.closest(".git-advanced")) setContext("tools"); else if (el.closest(".gg-sidebar")) setContext(sidebar); else if (el.closest(".git-graph-lines")) setContext("history");
+    <div ref={root} className={`git-graph gg-workspace gg-focus-${panel} ${showRebase ? "gg-rebasing" : ""} ${target?.kind === "conflict" && !compareFile ? "gg-conflicting" : ""} ${hasDetails ? "gg-with-details" : ""} ${showChanges ? "gg-with-changes" : ""}`} role="dialog" aria-label={tt("Git graph")} tabIndex={-1} onMouseDownCapture={(e) => { if (e.button === 0) startPress(); }} onMouseDown={(e) => { e.stopPropagation(); if (getState().menu) setState({ menu: null }); }} onKeyDownCapture={captureKey} onFocusCapture={(e) => {
+      const el = e.target as HTMLElement; if (el.closest(".gp,.gj")) return; lastFocus.current = el; lastSideRow.current = el.classList.contains("gg-side-row") && el.closest(".gg-sidebar") ? [...(root.current?.querySelectorAll(".gg-sidebar .gg-side-row") ?? [])].indexOf(el) : -1;
+      focusContext(el);
     }} onKeyDown={(e) => {
       const el = e.target as HTMLElement;
       // A panel that handled Escape itself (and went back to the commit list) has already prevented it.
@@ -1383,8 +1442,8 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
         return;
       }
       if (el.closest("input,select,textarea,button:not(.gg-row),.gg-sidebar,.git-advanced,.git-rebase") || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === "ArrowDown" || (vim && e.key === "j")) { e.preventDefault(); move(1); }
-      if (e.key === "ArrowUp" || (vim && e.key === "k")) { e.preventDefault(); move(-1); }
+      if (e.key === "ArrowDown" || e.key === "j") { e.preventDefault(); move(1); }
+      if (e.key === "ArrowUp" || e.key === "k") { e.preventDefault(); move(-1); }
       if (e.key === "Enter" && !busy && !loading) { e.preventDefault(); if (target?.kind === "working" && !compareFile) working(); else { const item = items.find((row) => row?.id === targetCommit(target)) ?? items[selected]; if (item) choose(item.id); } }
     }}>
       <header><div><h2>{compareFile ? tt("Compare with Git commit") : tt("Git workspace")}<span className="gg-repo" title={repository?.root ?? path}>{basename(repository?.root ?? path)}</span></h2><span className="gg-subtitle">{repository?.branch ?? (graph?.head ? tt("Detached HEAD") : tt("Repository history"))}{currentRef && (currentRef.ahead || currentRef.behind) ? <b className="gg-track" title={tt("{ahead} ahead, {behind} behind {upstream}", { ahead: currentRef.ahead, behind: currentRef.behind, upstream: currentRef.upstream ?? "" })}>{currentRef.ahead ? ` ↑${currentRef.ahead}` : ""}{currentRef.behind ? ` ↓${currentRef.behind}` : ""}</b> : null}{autoFetch.label && <button className={`gg-autofetch gg-autofetch-${autoFetch.state.kind}`} role="status" title={autoFetch.title} disabled={busy || autoFetch.state.kind === "checking"} onClick={autoFetch.activate}>{autoFetch.state.kind === "checking" && <span className="spinner" />}{autoFetch.label}</button>} · {wanted ? <span className="gg-found" role="status">{found.running && <span className="spinner" />}{found.truncated ? tt("first {count} matches in the whole history", { count: rows.length }) : tt(rows.length === 1 ? "{count} match in the whole history" : "{count} matches in the whole history", { count: rows.length })}</span> : <>{rows.length}{searching ? ` of ${allRows.length}` : ""} {tt("commits")}</>}{compareBase && tt(" · Comparison base {id}", { id: compareBase.slice(0, 8) })}{picked.size > 0 && <span className="gg-picked" role="status">{rangeFrom ? tt("{count} chosen · range", { count: picked.size }) : tt("{count} chosen", { count: picked.size })}<button title={tt("Clear the choice (Esc)")} aria-label={tt("Clear the choice")} onClick={clearPicked}>✕</button></span>}</span></div><div className="gg-header-actions"><button onClick={() => setHelp((value) => !value)} aria-label={tt("Git keyboard shortcuts")} title={tt("Git keyboard shortcuts (?)")}>?</button><button disabled={busy} onClick={() => void askClose()} aria-label={tt("Close Git graph")} title={tt("Close Git workspace (Esc)")}>✕</button></div></header>
@@ -1402,8 +1461,8 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
           choose(rows[0].id);
           if (!compareFile) later(focusHistory, 20);
         }} />
-        {!compareFile && submodules.length > 0 && <RepoPicker value={path} mainPath={initialPath} mainName={basename(mainRoot)} entries={submodules} disabled={busy} vim={vim} onSelect={(next) => void switchRepository(next)} />}
-        {focusedRef && <button type="button" className="btn gg-unfocus" title={tt("Stop highlighting {name}", { name: focusedRef.name })} onClick={() => setFocusRef(null)}>{tt("All references")}</button>}<ThemedSelect aria-label={tt("Filter Git reference")} title={tt("Show only commits of one reference")} value={reference} disabled={busy || scoped} onChange={(e) => setReference(e.target.value)}><option value="">{tt("All references")}</option>{reference && !repository?.refs.some((ref) => ref.fullName === reference && refGroups.branches.some(([, , filter]) => filter(ref, repository.refs))) && <option value={reference}>{repository?.refs.find((ref) => ref.fullName === reference)?.name ?? reference}</option>}{refGroups.branches.map(([kind, title, filter]) => <optgroup key={kind} label={tt(title)}>{repository?.refs.filter((ref) => filter(ref, repository.refs)).map((ref) => <option key={ref.fullName} value={ref.fullName}>{ref.name}</option>)}</optgroup>)}</ThemedSelect>
+        {!compareFile && submodules.length > 0 && <RepoPicker value={path} mainPath={initialPath} mainName={basename(mainRoot)} entries={submodules} disabled={busy} onSelect={(next) => void switchRepository(next)} />}
+        {focusedRef && <button type="button" className="btn gg-unfocus" title={tt("Stop highlighting {name}", { name: focusedRef.name })} aria-label={tt("Stop highlighting {name}", { name: focusedRef.name })} onClick={() => setFocusRef(null)}><span>{focusedRef.name}</span> <span aria-hidden="true">✕</span></button>}<ThemedSelect aria-label={tt("Filter Git reference")} title={tt("Show only commits of one reference")} value={reference} disabled={busy || scoped} onChange={(e) => setReference(e.target.value)}><option value="">{tt("All references")}</option>{reference && !repository?.refs.some((ref) => ref.fullName === reference && refGroups.branches.some(([, , filter]) => filter(ref, repository.refs))) && <option value={reference}>{repository?.refs.find((ref) => ref.fullName === reference)?.name ?? reference}</option>}{refGroups.branches.map(([kind, title, filter]) => <optgroup key={kind} label={tt(title)}>{repository?.refs.filter((ref) => filter(ref, repository.refs)).map((ref) => <option key={ref.fullName} value={ref.fullName}>{ref.name}</option>)}</optgroup>)}</ThemedSelect>
         <label className="gg-reflog" title={tt("Include commits reachable only through reflog entries")}><input type="checkbox" checked={reflog} disabled={busy || scoped || !!reference} onChange={(e) => { setError(""); setReflog(e.target.checked); }} />{tt("Reflog")}</label>
         <button disabled={busy || loading} onClick={() => { setError(""); actions.setError(""); void reload(); }} aria-label={tt("Refresh Git workspace")} title={tt("Refresh the Git workspace")}>↻</button>
         {!compareFile && <button className="gg-checkout" title={tt("Check out the selected commit")} disabled={busy || loading || !activeCommit} onClick={() => run("checkout")}>{tt("Checkout")}<GitKeyCap scope="history" k="c" /></button>}
@@ -1416,22 +1475,35 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
         <button disabled={busy || !!repository.conflicts.length} onClick={() => run("continue")}>{repository.operation === "merge" && !repository.conflicts.length ? tt("Commit merge with Git’s message") : tt("Continue")}</button><button disabled={busy || !canRun("skip")} onClick={() => run("skip")}>{tt("Skip…")}</button><button disabled={busy} onClick={() => run("abort")}>{tt("Abort…")}</button></div>}
       <div className="gg-workspace-body" {...dragHandlers}>
         {showSidebar && !compareFile && <aside className="gg-sidebar" aria-label={tt("Repository panels")} onKeyDown={(e) => {
-          if (["ArrowDown", "ArrowUp"].includes(e.key) || (vim && ["j", "k"].includes(e.key))) { e.preventDefault(); e.stopPropagation(); const list = [...e.currentTarget.querySelectorAll<HTMLButtonElement>(".gg-side-row")]; const at = list.indexOf(document.activeElement as HTMLButtonElement); const next = Math.max(0, Math.min(list.length - 1, at + (["ArrowDown", "j"].includes(e.key) ? 1 : -1))); list[next]?.focus(); list[next]?.click(); }
+          if (["ArrowDown", "ArrowUp"].includes(e.key) || ["j", "k"].includes(e.key)) { e.preventDefault(); e.stopPropagation(); const list = [...e.currentTarget.querySelectorAll<HTMLButtonElement>(".gg-side-row")]; const at = list.indexOf(document.activeElement as HTMLButtonElement); const next = Math.max(0, Math.min(list.length - 1, at + (["ArrowDown", "j"].includes(e.key) ? 1 : -1))); list[next]?.focus(); list[next]?.click(); }
         }}>
-          <nav className="gg-side-tabs">{sideTabs.map((name) => <button key={name} className={name === "conflicts" ? "gg-conflicts-tab" : name === "worktrees" && dropTab ? "gg-drop" : undefined} onDragOver={(e) => { if (name === "worktrees" && draggedFrom.current?.ref && !e.dataTransfer.types.includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDropTab(true); } }} onDragLeave={() => setDropTab(false)} onDrop={(e) => {
+          <nav className="gg-side-tabs">{sideTabs.map((name) => <button key={name} className={[name === "conflicts" ? "gg-conflicts-tab" : name === "worktrees" || name === "submodules" ? "gg-tab-place" : "", name === "worktrees" && dropTab ? "gg-drop" : ""].filter(Boolean).join(" ") || undefined} onDragOver={(e) => { if (name === "worktrees" && draggedFrom.current?.ref && !e.dataTransfer.types.includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDropTab(true); } }} onDragLeave={() => setDropTab(false)} onDrop={(e) => {
             setDropTab(false);
             const ref = name === "worktrees" ? repository?.refs.find((r) => r.fullName === draggedFrom.current?.ref) : undefined;
             if (ref) { e.preventDefault(); void quickWorktree({ kind: "reference", ref }); }
-          }} aria-pressed={sidebar === name} title={tt(sideLabels[name])} onClick={() => { setSidebar(name); setContext(name); }}>{name === "branches" ? tt("Refs") : name === "conflicts" ? `⚠ ${tt(conflictCount === 1 ? "{count} conflicted file" : "{count} conflicted files", { count: conflictCount })}` : tt(sideLabels[name])}</button>)}</nav>
-          <div className="gg-side-tools"><strong>{sidebar === "branches" ? tt("References") : tt(sideLabels[sidebar])}</strong>{sidebar !== "conflicts" && <button disabled={busy || !repository} aria-label={tt("Add {value}", { value: tt(sideNoun[sidebar]) })} title={tt("Add {value}", { value: tt(sideNoun[sidebar]) })} onClick={() => sidebar === "worktrees" ? openTools("worktrees") : run(sidebar === "branches" ? "createBranch" : sidebar === "tags" ? "createTag" : sidebar === "remotes" ? "addRemote" : "stashSave", sidebar === "tags" && repository?.head ? { kind: "commit", id: repository.head } : target)}>+</button>}</div>
+          }} aria-pressed={sidebar === name} title={tt(sideLabels[name])} onClick={() => { setSidebar(name); setContext(name); }}>{name === "conflicts" ? `⚠ ${tt(conflictCount === 1 ? "{count} conflicted file" : "{count} conflicted files", { count: conflictCount })}` : tt(sideLabels[name])}</button>)}</nav>
+          <div className="gg-side-tools"><strong>{tt(sideLabels[sidebar])}</strong>{sidebar === "submodules" && <button disabled={busy} aria-label={tt("Submodules in Repository tools")} title={tt("Submodules in Repository tools")} onClick={() => openTools("submodules")}>⋯</button>}{sidebar !== "conflicts" && sidebar !== "submodules" && <button disabled={busy || !repository} aria-label={tt("Add {value}", { value: tt(sideNoun[sidebar]) })} title={tt("Add {value}", { value: tt(sideNoun[sidebar]) })} onClick={() => sidebar === "worktrees" ? openTools("worktrees") : run(sidebar === "branches" ? "createBranch" : sidebar === "tags" ? "createTag" : "stashSave", sidebar === "tags" && repository?.head ? { kind: "commit", id: repository.head } : target)}>+</button>}</div>
           <div className="gg-side-list">
             {sidebar === "branches" && active && !active.onCurrentRow && <div className="gg-side-item gg-side-active">{activeControl(tt("Conflicts"))}</div>}
             {(sidebar === "branches" || sidebar === "tags") && refGroups[sidebar].map(([key, title, filter]) => { const everything = repository?.refs.filter((ref) => filter(ref, repository.refs)).sort((a, b) => Number(isCurrent(b)) - Number(isCurrent(a))) ?? []; const expanded = showAllGroups.has(key); const list = expanded ? everything : everything.filter((ref) => !hasLocalCounterpart(ref, repository?.refs ?? [])); const hidden = everything.length - list.length, duplicates = everything.filter((ref) => hasLocalCounterpart(ref, repository?.refs ?? [])).length; const toggleGroup = () => setShowAllGroups((current) => { const next = new Set(current); if (!next.delete(key)) next.add(key); return next; }); return <section key={key} className={`gg-ref-group gg-group-${key}`}><h3>{tt(title)}<span>{list.length}</span></h3>{list.map((ref) => sideRow(ref.fullName, { kind: "reference", ref }, ref.name, ref.upstream ?? ref.id.slice(0, 8), isCurrent(ref), ref.ahead, ref.behind, ref.upstreamGone, key, ref.kind === "tag" ? tagRemoteState(ref, remoteTags) : ref.kind !== "branch" || ref.upstreamGone ? "" : ref.upstream ? (ref.ahead || ref.behind ? "" : "synced") : repository?.refs.some((r) => r.kind === "remote" && r.name.endsWith(`/${ref.name}`)) ? "untracked" : "local"))}{!list.length && !duplicates && <p className="gg-empty">{tt("None")}</p>}{duplicates > 0 && <p className="gg-empty gg-hidden-note">{expanded ? tt("Including {duplicates} already local", { duplicates }) : list.length ? tt("{hidden} more already local", { hidden }) : tt("Nothing remote-only ({hidden} already local)", { hidden })} · <button className="gg-link" title={tt("Entries that already have a local copy are hidden here; the local entry shows whether it is in sync.")} onClick={toggleGroup}>{expanded ? tt("hide them") : tt("show anyway")}</button></p>}</section>; })}
             {sidebar === "stashes" && <GitStashList path={path} stashes={repository?.stashes ?? []} row={(stash, label, subtitle) => sideRow(stash.id + stash.selector, { kind: "stash", stash }, label, subtitle)} onFirst={focusFirstStash} onLeave={focusFirstStash} />}
-            {sidebar === "remotes" && (repository?.remotes.length ? repository.remotes.map((remote) => sideRow(remote.name, { kind: "remote", remote }, remote.name, remote.fetchUrl)) : <p className="gg-empty">{tt("No remotes. Use + to add one.")}</p>)}
-            {sidebar === "worktrees" && <GitWorktreeList path={path} reloadKey={repository} busy={busy} vim={vim} onBusy={setChildBusy} onChanged={() => void reload()} onCreate={() => openTools("worktrees")} />}
+            {sidebar === "worktrees" && <GitWorktreeList path={path} reloadKey={repository} busy={busy} onBusy={setChildBusy} onChanged={() => void reload()} onCreate={() => openTools("worktrees")} />}
+            {sidebar === "submodules" && <GitSubmoduleList mainPath={initialPath} entries={submodules} shown={path} reloadKey={repository} busy={busy} onBusy={setChildBusy} onChanged={() => void reload()} onShow={(next) => void switchRepository(next)} onTools={() => openTools("submodules")} />}
             {sidebar === "conflicts" && (repository?.conflicts.length ? repository.conflicts.map((file) => sideRow(file, { kind: "conflict", file }, file)) : <p className="gg-empty">{tt("No conflicts")}</p>)}
           </div>
+          {/* The remotes stay in view below every tab: a short list that Fetch, Push and the remote branches refer to. */}
+          <section className={`gg-remotes ${remotesOpen ? "open" : ""}`} aria-label={tt("Remotes")}>
+            <div className="gg-side-tools gg-remotes-head">
+              <button className="gg-remotes-toggle" aria-expanded={remotesOpen} title={remotesOpen ? tt("Collapse") : tt("Show")} onClick={() => toggleRemotes()}>
+                <Icon name="chevronRight" size={11} /><strong>{tt("Remotes")}</strong><span className="gg-remotes-count">{repository?.remotes.length ?? 0}</span>
+                {!remotesOpen && <small>{repository?.remotes.map((remote) => remote.name).join(", ")}</small>}
+              </button>
+              <button disabled={busy || !repository} aria-label={tt("Add {value}", { value: tt(sideNoun.remotes) })} title={tt("Add {value}", { value: tt(sideNoun.remotes) })} onClick={() => run("addRemote", target)}>+</button>
+            </div>
+            {remotesOpen && <div className="gg-remotes-list">
+              {repository?.remotes.length ? repository.remotes.map((remote) => sideRow(remote.name, { kind: "remote", remote }, remote.name, remote.fetchUrl)) : <p className="gg-empty">{tt("No remotes. Use + to add one.")}</p>}
+            </div>}
+          </section>
         </aside>}
         <main ref={mainRef} className="gg-main">
           {!graph ? <div className="gg-empty" role="status">{loadProgress ? <GitProgressBar progress={loadProgress} /> : <><p>{tt("History could not be loaded.")}</p><button onClick={() => { setShowAdvanced(true); setError(""); }}>{tt("Repository setup…")}</button></>}</div> : <div className="git-graph-lines" tabIndex={-1} onFocus={() => setContext("history")}>
@@ -1440,7 +1512,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
             <div className="gg-columns" style={{ gridTemplateColumns: grid }}><span>{tt("Graph")}</span><span>{tt("Commit")}</span><span>{tt("Author")}</span><span>{tt("Date")}</span><span>{tt("Hash")}</span><span /></div>
             {items.map((row, index) => row === null ? <button key="working" disabled={busy || loading || !!graph.readOnlyReason || (!!repository?.operation && !workingDuringOperation) || !!repository?.bisectActive} className={`gg-row gg-working ${target?.kind === "working" ? "selected" : ""} ${showChanges ? "expanded" : ""}`} style={{ gridTemplateColumns: grid }} onFocus={() => { setSelected(index); setContext("history"); setTarget({ kind: "working" }); }} onClick={working} aria-expanded={showChanges}>
               <svg width={graphWidth} height={ROW_HEIGHT} aria-hidden="true" className="gg-lanes">{[...new Set([...(headRow?.edges.map((edge) => edge.from) ?? []), headRow?.lane ?? 0])].filter((lane) => lane !== headRow?.lane || !headRow.tip).map((lane) => <path key={lane} className={`gg-color-${(lane === headRow?.lane ? headRow.color : headRow?.edges.find((e) => e.from === lane)?.color ?? 0) % 6}`} d={`M ${18 + lane * 18} 0 V ${ROW_HEIGHT}`} />)}<path className={`gg-color-${(headRow?.color ?? 0) % 6}`} d={`M ${18 + workingLane * 18} ${ROW_MID} V ${ROW_HEIGHT}`} /><circle className={`gg-color-${(headRow?.color ?? 0) % 6} gg-working-dot`} cx={18 + workingLane * 18} cy={ROW_MID} r="6" /></svg>
-              <span className="gg-message"><b>{tt("Working Changes")}</b><span className="gg-badge">{graph.changes ? tt("{count} changed", { count: graph.changes.trimEnd().split("\n").length }) : tt("Clean")}</span></span><span className="gg-muted">{tt("Local")}</span><span /><span className="gg-muted">{showChanges ? tt("Collapse") : tt("Review")}</span><span />
+              <span className="gg-message"><b>{tt("Working Changes")}</b><span className="gg-badge" title={movedLabels.length ? tt("Submodules at another commit: {list}", { list: movedLabels.join(", ") }) : undefined}>{workingSummary(graph)}</span></span><span className="gg-muted">{tt("Local")}</span><span /><span className="gg-muted">{showChanges ? tt("Collapse") : tt("Review")}</span><span />
             </button> : <button key={row.key} data-commit={row.id} data-stash={row.stash} disabled={busy || loading} draggable={!compareFile && !row.stash} className={`gg-row ${row.stash ? "gg-stash-row" : ""} ${reached && !inFocus(reached, row.key) ? "gg-dim" : ""} ${dragOver === row.id ? "gg-drop-target" : ""} ${rowSelected(row) ? "selected" : ""} ${picked.has(row.id) ? "picked" : ""}`} aria-selected={picked.has(row.id) || undefined} style={{ gridTemplateColumns: grid }} onFocus={() => { setSelected(index); setContext("history"); setTarget(rowTarget(row)); }} onClick={(e) => {
               if (compareFile) { choose(row.id); return; }
               // A stash row shows the stash preview, not commit details.
@@ -1500,9 +1572,9 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
             {!scoped && !wanted && allRows.length >= limit && limit < 20000 && <button className="gg-load-more" disabled={busy || loading} onClick={() => { if (focusFile) rememberScope(); setLimit((value) => Math.min(20000, value + 200)); }}>{tt("Load 200 more commits")}</button>}
           </div>}
           {graph?.readOnlyReason && <p className="gg-read-only">{graph.readOnlyReason}</p>}
-          {showChanges && !compareFile && <section className="gg-working-details" aria-label={tt("Working Changes")}><div className="gg-working-title"><b>{tt("Working Changes")}</b><button disabled={busy} onClick={() => { setShowChanges(false); setContext("history"); focusHistory(); }}>{tt("Collapse")}</button></div><GitChanges path={path} onCustom={(id, file) => void runCustom(id, null, file)} onBusy={setChildBusy} onChanged={() => void reload()} onBack={focusHistory} onClose={() => { setShowChanges(false); setContext("history"); focusHistory(); }} /></section>}
+          {showChanges && !compareFile && <section className="gg-working-details" aria-label={tt("Working Changes")}><div className="gg-working-title"><b>{tt("Working Changes")}</b><button disabled={busy} onClick={() => { setShowChanges(false); setContext("history"); focusHistory(); }}>{tt("Collapse")}</button></div><GitChanges path={path} nestedMoved={nestedMoved} onOpenRepository={(next) => void switchRepository(next)} onCustom={(id, file) => void runCustom(id, null, file)} onBusy={setChildBusy} onChanged={() => void reload()} onBack={focusHistory} onClose={() => { setShowChanges(false); setContext("history"); focusHistory(); }} /></section>}
           {shownStash && <GitStashPreview path={path} stash={shownStash} onClose={() => { setTarget(null); setContext("stashes"); focusFirstStash(); }} onBack={focusFirstStash} actions={<>{gitCommands("stashes", shortcuts).filter((command) => stashEntryActions.includes(command.action)).map((command) => <button key={command.action} className={command.danger ? "danger" : undefined} disabled={busy || loading} onClick={() => run(command.action, { kind: "stash", stash: shownStash })}>{tt(command.label)}</button>)}</>} />}
-          {inspected && !shownStash && !compareFile && <GitCommitDetails path={path} commit={inspected} base={rangeBase ?? undefined} onClose={() => { setInspected(null); setRangeBase(null); setContext("history"); focusHistory(); }} onBack={focusHistory} onCheckout={reload} onNavigate={(id) => { setRangeBase(null); inspect(id); }} onAction={(action) => action === "menu" ? openMenu("history", { kind: "commit", id: inspected }, belowAnchor(root.current?.querySelector(".gcd-actions"))) : run(action)} />}
+          {inspected && !shownStash && !compareFile && <GitCommitDetails path={path} commit={inspected} base={rangeBase ?? undefined} onClose={() => { setInspected(null); setRangeBase(null); if (pullReturn !== null) { openTools(`pulls:${pullReturn}`); setPullReturn(null); return; } setContext("history"); focusHistory(); }} onBack={focusHistory} onCheckout={reload} onNavigate={(id) => { setRangeBase(null); inspect(id); }} onAction={(action) => action === "menu" ? openMenu("history", { kind: "commit", id: inspected }, belowAnchor(root.current?.querySelector(".gcd-actions"))) : run(action)} />}
           {target?.kind === "conflict" && !compareFile && <section className="gg-conflict" tabIndex={-1} aria-label={tt("Conflict resolution")}>{repository?.operationCommit && <div className="gg-conflict-commit" role="note"><span>{repository.operation === "merge" ? tt("Merging") : repository.operation === "rebase" ? tt("Replaying") : repository.operation === "revert" ? tt("Reverting") : tt("Applying")}{repository.operationCommit.step ? ` ${repository.operationCommit.step[0]}/${repository.operationCommit.step[1]}` : ""}</span><code>{repository.operationCommit.id.slice(0, 8)}</code><strong title={repository.operationCommit.subject}>{repository.operationCommit.subject}</strong></div>}<div className="gg-working-title">
             <strong>{target.file}</strong>
             <div>
@@ -1513,8 +1585,8 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
               <button disabled={busy} onClick={() => run("editConflict")}>{tt("Edit file")}<GitKeyCap scope="conflicts" k="e" /></button>
               <button disabled={busy} onClick={() => run("resolveMark")} title={tt("Stage the working file exactly as it is on disk")}>{tt("Mark resolved…")}<GitKeyCap scope="conflicts" k=" " /></button>
             </div>
-          </div>{conflictError ? <p role="alert">{conflictError}</p> : !conflict ? <p>{tt("Loading conflict…")}</p> : conflict.binary ? <p>{tt("Binary conflict")}</p> : <GitMergeEditor gitOperation={repository?.operation ?? null} conflict={conflict} vim={vim} busy={busy} onDirty={markMerge} onOpenExternal={() => run("editConflict")} onConfirm={resolveWith} />}</section>}
-          {showAdvanced && !compareFile && <GitAdvanced key={advancedTab ?? "tools"} path={path} commit={activeCommit ?? undefined} reference={target?.kind === "reference" ? target.ref : undefined} repository={repository ?? undefined} initialTab={advancedTab} onBusy={setChildBusy} onChanged={() => void reload()} onBack={focusHistory} onClose={() => { setShowAdvanced(false); setContext("history"); focusHistory(); }} />}
+          </div>{conflictError ? <p role="alert">{conflictError}</p> : !conflict ? <p>{tt("Loading conflict…")}</p> : conflict.binary ? <p>{tt("Binary conflict")}</p> : <GitMergeEditor gitOperation={repository?.operation ?? null} conflict={conflict} busy={busy} onDirty={markMerge} onOpenExternal={() => run("editConflict")} onConfirm={resolveWith} />}</section>}
+          {showAdvanced && !compareFile && <GitAdvanced key={advancedTab ?? "tools"} path={path} commit={activeCommit ?? undefined} reference={target?.kind === "reference" ? target.ref : undefined} repository={repository ?? undefined} initialTab={advancedTab} onBusy={setChildBusy} onChanged={() => void reload()} onCompare={(base, head, number) => { setRangeBase(base); inspect(head); setPullReturn(number); }} onRun={(action, ref) => actions.perform(action, ref ? { kind: "reference", ref } : null)} onBack={focusHistory} onClose={() => { setShowAdvanced(false); setContext("history"); focusHistory(); }} />}
           {showRebase && !compareFile && <GitRebase path={path} commit={activeCommit ?? undefined} onto={rebaseOnto} onDirty={markRebase} onBusy={setChildBusy} onChanged={() => void reload()} onClose={() => { setShowRebase(false); root.current?.focus(); }} />}
         </main>
       </div>
@@ -1532,13 +1604,13 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
           const cancelLabel = customRun ? tt("Stop command") : actions.job ? tt("Cancel remote operation") : tt("Cancel");
           return <GitProgressBar progress={activeProgress} inline onCancel={onCancel} cancelLabel={cancelLabel} />;
         }
-        return <><span>{busy ? tt("Running Git operation…") : compareFile ? tt("Read-only revision selection") : graph?.changes ? `● ${tt("Local changes")}` : `✓ ${tt("Working tree clean")}`}</span>{customRun ? <button onClick={() => void invoke("git_custom_cancel", { id: customRun })}>{tt("Stop command")}</button> : actions.job ? <button onClick={actions.cancel}>{tt("Cancel remote operation")}</button> : <span><b className="gg-panel-name" title={tt("Panel with keyboard focus")}>{panelLabel}</b>{vim ? <>{gitKeys.hints(context).map((hint) => <button key={hint.key} className="gg-hint" tabIndex={-1} disabled={busy} title={tt("Run this command")} onMouseDown={(e) => e.preventDefault()} onClick={() => pressOnPanel(hint.key)}><b>{hint.name === "Space" ? tt("Space") : hint.name}</b> {tt(hint.label)}</button>)}{tt(gitNavigationHint(context))} · <button className="gg-hint" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => setHelp((value) => !value)}>{tt("? keys")}</button></> : tt("Select to inspect · right-click or Shift+F10 for actions · Tab moves between panels")}</span>}</>;
+        return <><span>{busy ? tt("Running Git operation…") : compareFile ? tt("Read-only revision selection") : graph?.changes ? `● ${tt("Local changes")}` : movedLabels.length ? `● ${tt("Submodules at another commit")}` : `✓ ${tt("Working tree clean")}`}</span>{customRun ? <button onClick={() => void invoke("git_custom_cancel", { id: customRun })}>{tt("Stop command")}</button> : actions.job ? <button onClick={actions.cancel}>{tt("Cancel remote operation")}</button> : <span><b className="gg-panel-name" title={tt("Panel with keyboard focus")}>{panelLabel}</b><>{gitKeys.hints(context).map((hint) => <button key={hint.key} className="gg-hint" tabIndex={-1} disabled={busy} title={tt("Run this command")} onMouseDown={(e) => e.preventDefault()} onClick={() => pressOnPanel(hint.key)}><b>{hint.name === "Space" ? tt("Space") : hint.name}</b> {tt(hint.label)}</button>)}{tt(gitNavigationHint(context))} · <button className="gg-hint" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => setHelp((value) => !value)}>{tt("? keys")}</button></></span>}</>;
       })()}</footer>
       {hints && <HintLabels root={root.current} onDone={stopHints} />}
       <GitPaletteHost handle={palette} scope={context} source={paletteSource} current={{ branch: repository?.branch ?? null, head: repository?.head ?? "" }} canRun={paletteCanRun} onRun={runFromPalette} onClose={closePalette} />
       {showJournal && !compareFile && <GitJournal path={path} revision={graph} busy={busy || loading} onJump={(journal, applied) => void jumpTo(journal, applied)} onClose={closeJournal} />}
       {showReflog && !compareFile && <GitReflog path={path} revision={graph} busy={busy || loading} onShow={(id) => { closeJournal(); choose(id); }} onRestore={(action, id) => { run(action, { kind: "commit", id }); }} onTimeline={() => { setShowReflog(false); setShowJournal(true); }} onClose={closeJournal} />}
-      {help && <section className="gg-key-help" aria-label={tt("Git keyboard shortcuts")}><div><strong>{tt(GIT_SCOPE_LABELS[context])} · {tt("actions")}</strong><button aria-label={tt("Close Git shortcuts")} title={tt("Close shortcuts")} onClick={() => setHelp(false)}>✕</button></div><p>{vim ? tt("Lazygit keys apply to the focused panel. No prefix needed. Move between panels with h and l (sidebar, commit list, details; Working Changes is the first commit row), switch sidebar tabs with [ and ], and press Esc to close details and return to the commit list.") : tt("Vim shortcuts are disabled. Use the buttons or Tab and Enter.")} {tt("Settings › Shortcuts changes the keys.")}</p>{[...gitCommands(context, shortcuts), ...(context === "files" ? gitCommands("diff", shortcuts) : []), ...(context === "history" && searching ? gitCommands("search", shortcuts) : [])].map((command) => <button key={command.id} disabled={busy || loading || !canRun(command.action)} onClick={() => run(command.action)}>{capOf(command) && <kbd>{capOf(command) === "Space" ? tt("Space") : capOf(command)}</kbd>}{tt(command.label)}</button>)}</section>}
+      {help && <section className="gg-key-help" aria-label={tt("Git keyboard shortcuts")}><div><strong>{tt(GIT_SCOPE_LABELS[context])} · {tt("actions")}</strong><button aria-label={tt("Close Git shortcuts")} title={tt("Close shortcuts")} onClick={() => setHelp(false)}>✕</button></div><p>{tt("Lazygit keys apply to the focused panel. No prefix needed. Move between panels with h and l (sidebar, commit list, details; Working Changes is the first commit row), switch sidebar tabs with [ and ], and press Esc to close details and return to the commit list.")} {tt("Settings › Shortcuts changes the keys.")}</p>{[...gitCommands(context, shortcuts), ...(context === "files" ? gitCommands("diff", shortcuts) : []), ...(context === "history" && searching ? gitCommands("search", shortcuts) : [])].map((command) => <button key={command.id} disabled={busy || loading || !canRun(command.action)} onClick={() => run(command.action)}>{capOf(command) && <kbd>{capOf(command) === "Space" ? tt("Space") : capOf(command)}</kbd>}{tt(command.label)}</button>)}</section>}
     </div>
   </div>;
 }

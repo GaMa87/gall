@@ -37,6 +37,11 @@ pub fn note_file_name(text: &str) -> String {
     if name.is_empty() || name.starts_with('.') {
         name = format!("Note{name}");
     }
+    // A device name ("Con", "Aux") cannot be a file name on Windows, and notes travel between
+    // systems, so it is avoided everywhere.
+    if crate::fs::ops::windows_reserved(&name) {
+        name = format!("Note {name}");
+    }
     format!("{name}.{OPEN_EXT}")
 }
 
@@ -110,6 +115,8 @@ mod tests {
             "Buy milk eggs.2do"
         );
         assert_eq!(note_file_name(""), "Note.2do");
+        assert_eq!(note_file_name("con"), "Note con.2do");
+        assert_eq!(note_file_name("Lpt1 cable"), "Lpt1 cable.2do");
         assert_eq!(note_file_name(".env"), "Note.env.2do");
     }
 

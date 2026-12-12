@@ -460,6 +460,7 @@ fn read_capped(
     mut from: impl Read,
     cap: usize,
     exceeded: &std::sync::atomic::AtomicBool,
+    drain_after_cap: bool,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
@@ -472,7 +473,10 @@ fn read_capped(
                 if out.len() + n > cap {
                     out.extend_from_slice(&buf[..cap.saturating_sub(out.len())]);
                     exceeded.store(true, std::sync::atomic::Ordering::SeqCst);
-                    break;
+                    if !drain_after_cap {
+                        break;
+                    }
+                    continue;
                 }
                 out.extend_from_slice(&buf[..n]);
             }
@@ -566,14 +570,14 @@ fn run_program(
     if let Some(s) = child.stdout.take() {
         let flag = exceeded.clone();
         std::thread::spawn(move || {
-            let _ = out_tx.send(read_capped(s, MAX_ANSWER_BYTES, &flag));
+            let _ = out_tx.send(read_capped(s, MAX_ANSWER_BYTES, &flag, false));
         });
     }
     let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
     if let Some(s) = child.stderr.take() {
         let flag = Arc::new(AtomicBool::new(false));
         std::thread::spawn(move || {
-            let _ = err_tx.send(read_capped(s, MAX_STDERR_BYTES, &flag));
+            let _ = err_tx.send(read_capped(s, MAX_STDERR_BYTES, &flag, true));
         });
     }
 
@@ -1099,5 +1103,25 @@ pub fn propose_merge(
         proposal,
         model: config.model.clone(),
         cached: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_capped_drains_stderr_past_cap_without_closing_early() {
+        let payload = vec![b'x'; MAX_STDERR_BYTES * 4 + 123];
+        let mut cursor = std::io::Cursor::new(payload.as_slice());
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let kept = read_capped(&mut cursor, MAX_STDERR_BYTES, &flag, true);
+        assert_eq!(kept.len(), MAX_STDERR_BYTES);
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            cursor.position() as usize,
+            payload.len(),
+            "reader must drain to EOF so the child is not killed by SIGPIPE"
+        );
     }
 }

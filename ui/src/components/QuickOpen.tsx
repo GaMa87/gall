@@ -10,6 +10,7 @@ import { ACTION_LABELS, buildKeymap, keyboardProfile, primaryMod, type Action } 
 import { basename, isInside, parent, tildify } from "../core/path";
 import { listBindings, treeForSettings, showKeys } from "../core/vim";
 import { archiveOf } from "../core/archive";
+import { sendToSet } from "../state/resultSetActions";
 import { actionLabel, actionPaths, actionsForEntries, mergeZoxide, zoxideName } from "../core/actionsMenu";
 import * as A from "../state/actions";
 import { controller } from "../state/controllers";
@@ -338,13 +339,22 @@ export function QuickOpen({ initial }: { initial?: string }) {
     setIdx(0);
   };
 
+  /** Every match (not just the page shown) goes into a new collection, opened as a tab. */
+  const collectAll = () => {
+    if (cmdMode || !q.trim()) return;
+    const req = everything
+      ? api.indexQuery(q, scopeHere ? here : null, 20_000, true, !scopeHere && !inArchive ? here : undefined, true)
+      : api.indexQuery(q, scopeHere ? here : null, 20_000, undefined, undefined, true);
+    req.then((r) => sendToSet(q.trim(), r.hits.map((h) => h.path))).catch(A.fail);
+  };
+
   const onKey = (e: React.KeyboardEvent) => {
     e.stopPropagation();
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const n = rows.length;
     const move = (d: number) => {
       e.preventDefault();
-      if (n) setIdx((i) => (Math.min(i, n - 1) + d + n) % n);
+      if (n) setIdx((i) => (((Math.min(i, n - 1) + d) % n) + n) % n);
     };
     if (e.key === "Escape") return close();
     if (e.key === "ArrowDown" || (e.ctrlKey && (e.key === "j" || e.key === "n"))) return move(1);
@@ -362,6 +372,11 @@ export function QuickOpen({ initial }: { initial?: string }) {
     if (e.key === "Tab" && !cmdMode && !inArchive) {
       e.preventDefault();
       setScopeHere((v) => !v);
+      return;
+    }
+    if (!cmdMode && e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      collectAll();
       return;
     }
     // Alt+I toggles searching everything (filters disabled) in-place in Quick Open.
@@ -507,6 +522,7 @@ export function QuickOpen({ initial }: { initial?: string }) {
           </span>
           <span className="qo-hints">
             {!cmdMode && !inArchive && <><kbd>{tt("Tab")}</kbd> {scopeHere ? tt("search everywhere") : tt("search {name}", { name: shortName })} </>}<kbd>↵</kbd> {tt("open")} <kbd>{platformLabel(tt("Ctrl ↵"))}</kbd> {tt("reveal")} <kbd>⇧ ↵</kbd> {tt("other side")} {!cmdMode && <><kbd>&gt;</kbd> {tt("commands")}</>}
+            {!cmdMode && !!q.trim() && <> <button className="qo-collect" title={tt("Put every match into a collection you can sort, filter, rename, move and delete")} onClick={collectAll}><kbd>{platformLabel("Alt+A")}</kbd> {tt("collect all")}</button></>}
           </span>
         </div>
       </div>
