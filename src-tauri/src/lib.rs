@@ -722,27 +722,8 @@ pub(crate) fn route_fm_to_window(
     Ok(())
 }
 
-/// True when the proprietary NVIDIA kernel driver is loaded (its userspace GL stack is the
-/// one that crashes in the WebKitGTK/GDK paint path, see `avoid_nvidia_gl_crash`).
-#[cfg(target_os = "linux")]
-fn proprietary_nvidia_loaded() -> bool {
-    std::path::Path::new("/proc/driver/nvidia/version").exists()
-}
-
-/// Linux + proprietary NVIDIA: the driver's EGL core segfaults in `glClearColor` while GDK
-/// begins painting the window (WebKitGTK's DMA-BUF renderer path). Fall back to WebKit's
-/// shared-memory renderer unless the user already chose a renderer themselves.
-#[cfg(target_os = "linux")]
-fn avoid_nvidia_gl_crash() {
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() && proprietary_nvidia_loaded() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-}
-
 pub fn run() {
     startup_ms();
-    #[cfg(target_os = "linux")]
-    avoid_nvidia_gl_crash();
     #[cfg(target_os = "macos")]
     gall_core::util::macpath::fix_path();
     let args = cli::parse(std::env::args());

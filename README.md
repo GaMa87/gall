@@ -334,6 +334,16 @@ Installed WSL distributions appear under **Drives** in the sidebar (stopped dist
 
 `xdg-desktop-portal-gall` provides a Freedesktop FileChooser backend so browsers and desktop apps can use Gall for Open, Select folder, and Save As dialogs (`Enter` chooses a file, `Ctrl+Enter` chooses selection/folder, `Escape` cancels). Enable with `org.freedesktop.impl.portal.FileChooser=gall;gtk` in `portals.conf` (`packaging/omarchy/hyprland-portals.conf.example`, installed by `packaging/arch/gall`; verify via `./scripts/portal-smoke.sh`).
 
+### Linux with the proprietary NVIDIA driver
+
+Gall draws through WebKitGTK, which uses the GPU's DMA-BUF renderer for smooth scrolling. Some NVIDIA driver versions crash in it while the window first paints (a segmentation fault in `glClearColor`). Update the NVIDIA driver first; that fixes it. If the crash stays, start Gall with WebKit's shared-memory renderer, which avoids the crash but makes scrolling noticeably slower:
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 gall
+```
+
+To keep it for the app launcher, copy `gall.desktop` to `~/.local/share/applications/` and change its line to `Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 gall %U`. To cover every start, also *Show in folder* from other apps, put `WEBKIT_DISABLE_DMABUF_RENDERER=1` in `~/.config/environment.d/gall.conf` and log in again (this applies to all WebKitGTK apps). Gall itself never sets this variable.
+
 ### Settings, data and themes
 
 - **Paths:** On Linux, settings live in `~/.config/gall/` and data in `~/.local/share/gall/`; **Settings › About** shows exact paths on every OS. Place an empty `portable` file beside the binary to redirect all storage to `./UserData`.
