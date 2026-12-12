@@ -1459,7 +1459,7 @@ kbd.vim { color: var(--readable-accent-text, var(--accent-text)); border-color: 
 .vertical .pm-swap.spin svg { animation-name: pm-spin-v; }
 @keyframes pm-spin { from { transform: rotate(-180deg); } }
 @keyframes pm-spin-v { from { transform: rotate(-90deg); } to { transform: rotate(90deg); } }
-.tb-btn { width: 44px; display: grid; place-items: center; background: transparent; border: none; border-radius: 0; color: var(--readable-fg-dim, var(--fg-dim)); cursor: default; transition: background var(--anim), color var(--anim); }
+.tb-btn { width: 44px; padding: 0; display: grid; place-items: center; background: transparent; border: none; border-radius: 0; color: var(--readable-fg-dim, var(--fg-dim)); cursor: default; transition: background var(--anim), color var(--anim); }
 .tb-btn svg { fill: none; stroke: currentColor; stroke-width: 1.1; }
 .tb-btn:hover { background: var(--bg-hover); color: var(--readable-fg, var(--fg)); }
 .tb-btn.close:hover { background: #e5484d; color: #000; }
@@ -1577,20 +1577,21 @@ kbd.vim { color: var(--readable-accent-text, var(--accent-text)); border-color: 
 :root[data-theme="light"] .browser.active .fp-pill { background: rgba(255, 255, 255, 0.55); }
 .fp-heading { flex: 1; min-width: 0; display: flex; align-items: center; }
 .fp-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.fp-title { flex: 0 1 auto; font-size: 1.22em; font-weight: 700; color: var(--readable-fg-dim, var(--fg-dim)); letter-spacing: -0.01em; transition: color var(--anim); }
+.fp-title { flex: 0 1 auto; font-size: 1.22em; line-height: 1.35; padding-block: 1px; font-weight: 700; color: var(--readable-fg-dim, var(--fg-dim)); letter-spacing: -0.01em; transition: color var(--anim); }
 .browser.active .fp-title { color: var(--readable-fg, var(--fg)); }
 .fp-title:hover { color: var(--readable-accent-text, var(--accent-text)); }
-.pin-btn { flex-shrink: 0; display: grid; place-items: center; width: 22px; height: 22px; border: none; background: transparent; color: var(--readable-fg-faint, var(--fg-faint)); border-radius: var(--radius-sm); cursor: pointer; opacity: 0; transition: opacity var(--anim), color var(--anim), background var(--anim); }
+.pin-btn { flex-shrink: 0; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: none; background: transparent; color: var(--readable-fg-faint, var(--fg-faint)); border-radius: var(--radius-sm); cursor: pointer; opacity: 0; transition: opacity var(--anim), color var(--anim), background var(--anim); }
 .pin-btn { opacity: 1; } /* always visible: outline when not pinned, filled when pinned */
 .pin-btn:hover { color: var(--readable-fg, var(--fg)); background: var(--hover); }
-.pin-btn.on { color: #f9c74f; }
-.pin-btn.on svg { fill: currentColor; }
+/* Gold fill with an outline mixed toward the text colour: readable on every accent-tinted header, light or dark. */
+.pin-btn.on, .pin-btn.on:hover { color: color-mix(in srgb, #f5b700 55%, var(--readable-fg, var(--fg))); }
+.pin-btn.on svg { fill: #f5b700; }
 .fp-pill { display: flex; align-items: center; flex-shrink: 0; background: var(--bg-3); border-radius: var(--radius-lg); padding: var(--sp-2, 2px); }
 .fp-pill button { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; color: var(--readable-fg-dim, var(--fg-dim)); font: inherit; font-size: 0.82em; padding: 3px 9px; border-radius: var(--radius); cursor: pointer; transition: background var(--anim), color var(--anim); }
 .fp-pill button:hover { background: var(--bg-hover); color: var(--readable-fg, var(--fg)); }
 .fp-pill .dir { color: var(--readable-accent-text, var(--accent-text)); font-weight: 700; }
 .fp-pill .sep { width: 1px; height: 14px; background: var(--border); }
-.fp-undo, .fp-more { flex-shrink: 0; display: grid; place-items: center; width: 26px; height: 22px; border: none; background: transparent; color: var(--readable-fg-dim, var(--fg-dim)); border-radius: var(--radius); cursor: pointer; }
+.fp-undo, .fp-more { flex-shrink: 0; display: grid; place-items: center; width: 26px; height: 22px; padding: 0; border: none; background: transparent; color: var(--readable-fg-dim, var(--fg-dim)); border-radius: var(--radius); cursor: pointer; }
 .fp-undo:hover:not(:disabled), .fp-more:hover { background: var(--bg-3); color: var(--readable-fg, var(--fg)); }
 .fp-undo:disabled { opacity: 0.35; cursor: default; }
 .browser.active .fp-undo:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); }
@@ -1905,7 +1906,7 @@ mark.dv-word { color: inherit; border-radius: var(--radius-xs); padding: 0; }
 .dc-glyph { min-width: 3ch; text-align: center; color: var(--readable-fg-faint, var(--fg-faint)); }
 .dc-row.different .dc-glyph { color: var(--readable-warn, var(--warn)); font-weight: 700; }
 .dc-row.leftOnly .dc-glyph, .dc-row.rightOnly .dc-glyph { color: var(--readable-ok, var(--ok)); }
-.dc-copy { width: 20px; height: 20px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--readable-accent-text, var(--accent-text)); font: inherit; font-weight: 700; cursor: pointer; opacity: 0; }
+.dc-copy { width: 20px; height: 20px; padding: 0; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--readable-accent-text, var(--accent-text)); font: inherit; font-weight: 700; cursor: pointer; opacity: 0; }
 .dc-row:hover .dc-copy:not(:disabled) { opacity: 1; }
 .dc-copy:hover { background: var(--accent-soft); }
 .dc-copy:disabled { visibility: hidden; }
@@ -1917,7 +1918,7 @@ mark.dv-word { color: inherit; border-radius: var(--radius-xs); padding: 0; }
 .dv-merge { position: absolute; inset: 0; margin: auto; width: max-content; height: max-content; display: flex; gap: 2px; z-index: 2; opacity: 0; transition: opacity var(--anim); }
 .dv-row.unified .dv-merge { left: auto; right: 12px; margin: auto 0; }
 .dv-row:hover .dv-merge, .dv-row.cur .dv-merge { opacity: 1; }
-.dv-merge button { width: 22px; height: 18px; display: grid; place-items: center; border: 1px solid var(--accent-ring); border-radius: var(--radius-sm); background: var(--bg-2); color: var(--readable-accent-text, var(--accent-text)); font: inherit; font-weight: 700; line-height: 1; cursor: pointer; box-shadow: var(--shadow-sm); }
+.dv-merge button { width: 22px; height: 18px; padding: 0; display: grid; place-items: center; border: 1px solid var(--accent-ring); border-radius: var(--radius-sm); background: var(--bg-2); color: var(--readable-accent-text, var(--accent-text)); font: inherit; font-weight: 700; line-height: 1; cursor: pointer; box-shadow: var(--shadow-sm); }
 .dv-merge button:hover { background: var(--primary-gradient); color: var(--primary-fg); }
 .dv-dirty { font-size: 0.78em; color: var(--readable-warn, var(--warn)); white-space: nowrap; }
 /* image compare */
@@ -2570,6 +2571,8 @@ html.omarchy-glassy, body.omarchy-glassy, .omarchy-glassy #root { background: tr
 :root.omarchy-controls .wc-steps li.on button { border-bottom-color: var(--om-control-accent); color: var(--om-control-text); }
 :root.omarchy-controls .wc-steps li.on button:hover { color: var(--om-control-hover-text); }
 :root.omarchy-controls button:disabled { opacity: 1; filter: none; outline: 1px dashed var(--om-control-border); outline-offset: 1px; }
+/* Icon-only buttons have no frame: a dashed outline around them reads as a misplaced highlight, so they just dim. */
+:root.omarchy-controls :is(.fp-undo, .fp-more, .pin-btn, .icon-btn, .dc-copy, .dv-merge button, .tb-btn):disabled { outline: none; opacity: 0.35; }
 :root.omarchy-controls input.switch:disabled { opacity: 1; filter: none; }
 :root.omarchy-controls .ssearch { border-color: var(--om-control-border); }
 :root.omarchy-controls .ssearch:focus-within {

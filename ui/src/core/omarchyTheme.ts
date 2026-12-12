@@ -154,10 +154,11 @@ export function fontStack(family: string): string {
   return css ? `${css}, system-ui, sans-serif` : "";
 }
 
-/** Whether the interface defaults to the system font: on Windows, where Segoe UI is drawn for
- *  ClearType and a monospaced interface font looks foreign. Code, paths and previews keep `--mono`. */
-export function systemUiFontDefault(platform: string | undefined): boolean {
-  return platform === "windows";
+/** Whether the interface defaults to the system font instead of JetBrains Mono. Off on every
+ *  platform since 0.3.6: Segoe UI as the default (0.3.5) clipped titles and shifted icon buttons
+ *  on Windows; it stays available in Settings › Font. */
+export function systemUiFontDefault(_platform: string | undefined): boolean {
+  return false;
 }
 
 /** The `--font` value with no font picked: the system font on Windows, else Gall's JetBrains Mono. */
