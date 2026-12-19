@@ -179,12 +179,11 @@ pub async fn start_native_drag(
         let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
         let tx2 = tx.clone();
         app.run_on_main_thread(move || {
-            const ICON: &[u8] = include_bytes!("../icons/32x32.png");
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                 drag::start_drag(
                     &win,
                     drag::DragItem::Files(paths),
-                    drag::Image::Raw(ICON.to_vec()),
+                    drag::Image::Raw(MACOS_DRAG_ICON.to_vec()),
                     move |result, _| {
                         let _ = tx2.send(Ok(match result {
                             drag::DragResult::Dropped => "dropped".into(),
@@ -358,4 +357,15 @@ pub async fn font_families() -> Vec<gall_core::util::fonts::FontFamily> {
     tauri::async_runtime::spawn_blocking(gall_core::util::fonts::families)
         .await
         .unwrap_or_default()
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_DRAG_ICON: &[u8] = include_bytes!("../../icons/32x32.png");
+
+#[cfg(test)]
+mod macos_drag_icon_tests {
+    #[test]
+    fn drag_icon_asset_is_a_valid_png() {
+        assert!(super::MACOS_DRAG_ICON.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
 }
