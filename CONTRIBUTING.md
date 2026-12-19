@@ -42,11 +42,14 @@ on macOS and Linux) first to embed it.
 ## Before opening a PR
 
 ```sh
-npm run lint              # cargo fmt --check, clippy -D warnings, TypeScript
+npm run lint              # cargo fmt --check, clippy -D warnings, TypeScript, oxlint
 npm test                  # Rust + UI unit tests
 ./scripts/selftest.sh     # UI changes: end-to-end self-test (Linux desktop or headless compositor)
 cargo test -p gall-core --release --test undo_fuzz -- --ignored   # file operation or undo changes
 ```
+
+Changes to archive reading, the Drop Portal protocol or the opening of files with other
+applications should also run the matching target in [`fuzz/`](fuzz/README.md) for a few minutes.
 
 Run only the updater integration scenarios with `./scripts/selftest.sh --updates` after
 building the bundled debug application. This starts a local loopback signed update

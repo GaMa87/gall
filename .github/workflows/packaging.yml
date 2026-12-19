@@ -29,7 +29,7 @@ jobs:
       - name: Install build tools
         run: pacman -Syu --noconfirm --needed base-devel namcap git sudo xorg-server-xvfb
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Prepare non-root build user
         run: |
@@ -93,7 +93,7 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Release info
         shell: pwsh
@@ -151,7 +151,7 @@ jobs:
     env:
       MANIFEST: packaging\winget\manifests\g\GaMa87\Gall\0.1.2
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Ensure winget
         shell: pwsh
@@ -226,7 +226,7 @@ jobs:
       - name: Install build tools
         run: dnf -y install rpm-build rpmlint cpio curl gawk git xorg-x11-server-Xvfb
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Build the SRPM and rebuild it from the release
         run: scripts/copr-build.sh --rebuild

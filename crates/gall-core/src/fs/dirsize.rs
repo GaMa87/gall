@@ -7,6 +7,8 @@
 //! its length (sparse files, cloud placeholders, compressed files), like `du`: otherwise
 //! `~/Library` on macOS adds up to more than the whole disk.
 
+#[cfg(unix)]
+use crate::util::sync::LockExt;
 use serde::Serialize;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -127,8 +129,10 @@ fn is_kernel_filesystem(path: &Path) -> bool {
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
+    // SAFETY: statfs is plain old data, for which all zero bytes are a valid value.
     let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
     // On failure the normal walker reports unreadable entries; do not invent a type.
+    // SAFETY: `path` is NUL-terminated and `stats` is a writable statfs for the call.
     if unsafe { libc::statfs(path.as_ptr(), &mut stats) } != 0 {
         return false;
     }
@@ -180,7 +184,7 @@ fn counted_once(
     {
         use std::os::unix::fs::MetadataExt;
         if m.nlink() > 1 {
-            return linked.lock().unwrap().insert((m.dev(), m.ino()));
+            return linked.locked().insert((m.dev(), m.ino()));
         }
     }
     #[cfg(not(unix))]

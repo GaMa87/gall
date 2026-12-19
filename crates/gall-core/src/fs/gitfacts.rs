@@ -7,6 +7,7 @@
 //! Git keeps, and answers Git gave are kept for as long as the files they came from are
 //! unchanged.
 
+use crate::util::sync::LockExt;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -24,7 +25,8 @@ static ROOTS: Mutex<Option<Roots>> = Mutex::new(None);
 /// (resolved symlinks) is kept that way.
 pub(super) fn root(dir: &Path, ask: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     let tree = super::gitstatus::work_tree(dir)?;
-    if let Ok(cache) = ROOTS.lock() {
+    {
+        let cache = ROOTS.locked();
         if let Some((known, root)) = cache.as_ref().and_then(|c| c.get(dir)) {
             if *known == tree && same_folder(&tree, root) {
                 super::gitstatus::accept(root);
@@ -35,7 +37,8 @@ pub(super) fn root(dir: &Path, ask: impl FnOnce() -> Option<PathBuf>) -> Option<
     let root = ask()?;
     // Git answered: it does not refuse this repository.
     super::gitstatus::accept(&root);
-    if let Ok(mut cache) = ROOTS.lock() {
+    {
+        let mut cache = ROOTS.locked();
         let cache = cache.get_or_insert_with(HashMap::new);
         if cache.len() >= CAPACITY {
             cache.clear();
@@ -175,6 +178,20 @@ fn ref_files(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let dir = git_dir(root)?;
     let common = common_dir(root)?;
     (dir.join("HEAD").is_file() && !common.join("reftable").exists()).then_some((dir, common))
+}
+
+/// Whether a reference may exist below one of `prefixes` (each ends with a slash). False only
+/// when Git's files show that there is none.
+pub(super) fn may_have_refs(root: &Path, prefixes: &[&str]) -> bool {
+    let Some((_, common)) = ref_files(root) else {
+        return true;
+    };
+    // Loose files before `packed-refs`, see `ref_map`.
+    prefixes.iter().any(|prefix| common.join(prefix).is_dir())
+        || match std::fs::read_to_string(common.join("packed-refs")) {
+            Ok(packed) => prefixes.iter().any(|prefix| packed.contains(prefix)),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
 }
 
 /// References that belong to one work tree and live in its own Git directory.
@@ -472,7 +489,8 @@ fn loose_ref(entry: &std::fs::DirEntry) -> Option<String> {
     let key = (meta.len(), meta.modified().ok()?);
     let settled = key.1.elapsed().is_ok_and(|age| age >= REF_SETTLE);
     if settled {
-        if let Ok(cache) = LOOSE_REFS.lock() {
+        {
+            let cache = LOOSE_REFS.locked();
             if let Some((len, time, text)) = cache.as_ref().and_then(|c| c.get(&path)) {
                 if (*len, *time) == key {
                     return Some(text.clone());
@@ -482,7 +500,8 @@ fn loose_ref(entry: &std::fs::DirEntry) -> Option<String> {
     }
     let text = std::fs::read_to_string(&path).ok()?.trim_end().to_owned();
     if settled {
-        if let Ok(mut cache) = LOOSE_REFS.lock() {
+        {
+            let mut cache = LOOSE_REFS.locked();
             let cache = cache.get_or_insert_with(HashMap::new);
             if cache.len() >= 64 * CAPACITY {
                 cache.clear();
@@ -611,9 +630,7 @@ static GRAPHS: Mutex<Option<HashMap<PathBuf, Instant>>> = Mutex::new(None);
 /// Notes that the commit-graph of `root` is being looked after now; false when it was
 /// looked at less than [`GRAPH_LOOK_EVERY`] ago.
 fn mark_graph_looked_at(root: &Path) -> bool {
-    let Ok(mut looked) = GRAPHS.lock() else {
-        return false;
-    };
+    let mut looked = GRAPHS.locked();
     let looked = looked.get_or_insert_with(HashMap::new);
     if looked
         .get(root)
@@ -755,7 +772,8 @@ pub(super) fn sets_ssh_command(root: &Path) -> bool {
 
 fn checkout_settings(root: &Path) -> Checkout {
     let print = config_fingerprint(root);
-    if let Ok(cache) = FILTERS.lock() {
+    {
+        let cache = FILTERS.locked();
         if let Some((known, at, found)) = cache.as_ref().and_then(|c| c.get(root)) {
             if *known == print && at.elapsed() < FILTERS_FOR {
                 return found.clone();
@@ -774,7 +792,8 @@ fn checkout_settings(root: &Path) -> Checkout {
     );
     let found = parse_checkout_settings(&out.unwrap_or_default());
     if super::gitstatus::accepted(root) {
-        if let Ok(mut cache) = FILTERS.lock() {
+        {
+            let mut cache = FILTERS.locked();
             let cache = cache.get_or_insert_with(HashMap::new);
             if cache.len() >= CAPACITY {
                 cache.clear();
@@ -863,6 +882,7 @@ fn parse_filters(out: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::sync::LockExt;
 
     #[test]
     fn a_loose_reference_wins_over_the_packed_one() {
@@ -998,8 +1018,7 @@ mod tests {
 
     fn kept(root: &Path) -> bool {
         FILTERS
-            .lock()
-            .unwrap()
+            .locked()
             .as_ref()
             .is_some_and(|cache| cache.contains_key(root))
     }

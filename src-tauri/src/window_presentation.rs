@@ -12,6 +12,7 @@ pub(super) fn discover_on_main_thread() {
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
         let available = gdk::Display::default().is_some_and(|display| {
             // The C bridge checks the GDK backend before accessing Wayland.
+            // SAFETY: `display` is a live GdkDisplay; the C bridge checks the backend before using Wayland.
             unsafe { install_feedback(display.as_ptr().cast()) != 0 }
         });
         PRESENTATION_AVAILABLE.store(available, Ordering::Release);
@@ -34,11 +35,13 @@ pub(super) fn frame_trace(window: &tauri::WebviewWindow, start: bool) -> Option<
     let ptr = native.as_ptr().cast();
     if start {
         // The C bridge rejects native windows without Wayland presentation support.
+        // SAFETY: `ptr` is a live GdkWindow on its GTK thread; the bridge rejects windows without presentation support.
         return (unsafe { start_frame_trace(ptr) } != 0).then(Vec::new);
     }
 
     let mut frames = vec![[0, 0]; 256];
     // The bridge copies at most the supplied capacity on this GTK thread.
+    // SAFETY: `ptr` is a live GdkWindow and `frames` is writable for `frames.len()` entries.
     let count = unsafe { stop_frame_trace(ptr, frames.as_mut_ptr(), frames.len()) };
     frames.truncate(count);
     Some(frames)
@@ -228,6 +231,7 @@ fn finish_after_staged_paint(
     }
 
     unsafe extern "C" fn presented(timestamp: u64, _refresh: u32, _flags: u32, data: *mut c_void) {
+        // SAFETY: `data` is the Box that `submit` leaked for this request; the bridge calls back once.
         let request = *unsafe { Box::from_raw(data.cast::<Request>()) };
         let presented = u8::from(timestamp != 0);
         log::info!(
@@ -262,7 +266,9 @@ fn finish_after_staged_paint(
         let view = request.view.clone();
         request.attempts += 1;
         let data = Box::into_raw(Box::new(request));
+        // SAFETY: `gdk_window` is live; on success the bridge owns `data` until it calls `presented`.
         if unsafe { request_feedback(gdk_window.as_ptr().cast(), presented, data.cast()) } == 0 {
+            // SAFETY: the bridge refused the request, so `data` was never handed over and is still ours.
             let request = unsafe { Box::from_raw(data) };
             finish_staged_window(&request.window);
             return;

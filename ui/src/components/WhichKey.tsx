@@ -26,6 +26,7 @@ export function WhichKey({ tree }: { tree: KeyNode }) {
     if (!seq.length) return;
     const t = setTimeout(() => setShown(true), DELAY_MS);
     return () => clearTimeout(t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the typed keys' text, not by the array
   }, [seq.join(" ")]);
 
   if (!seq.length) return null;

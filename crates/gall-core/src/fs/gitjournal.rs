@@ -2,8 +2,7 @@
 //!
 //! Recording starts no Git process: where HEAD and its branch are is read from Git's files
 //! before and after an operation, and the journal is a file in the Git directory of the work
-//! tree. What an operation left behind is kept reachable by the references the operations
-//! write anyway (`refs/gall/recovery`, and `refs/gall/journal` for what a rewrite replaced).
+//! tree. What an operation left behind is kept by the reflogs of `gitkeep`.
 //!
 //! Undo never forces: it refuses when HEAD or its branch is not where the operation left it,
 //! commits and soft resets are taken back without touching files, and everything else goes
@@ -352,33 +351,34 @@ fn prune(journal: &mut Journal) -> Vec<Entry> {
     journal.entries.drain(..count).collect()
 }
 
-/// Deletes the journal references of entries that left, unless another entry needs them.
+/// Lets go of the commits only entries that left needed. Other worktrees have journals of their own
+/// in the same log, so nothing younger than an entry may be there is forgotten.
 fn release(root: &Path, journal: &Journal, dropped: &[Entry]) {
-    let ids = |entries: &[Entry]| -> std::collections::BTreeSet<String> {
-        entries
-            .iter()
-            .flat_map(|e| [e.before.id.clone(), e.after.id.clone()])
-            .filter(|id| !id.is_empty())
-            .collect()
-    };
-    let needed = ids(&journal.entries);
-    let lines: String = ids(dropped)
-        .difference(&needed)
-        .map(|id| format!("delete refs/gall/journal/{id}\n"))
-        .collect();
-    if !lines.is_empty() {
-        let _ = update_refs(root, &lines);
+    const DAY: i64 = 24 * 60 * 60;
+    if dropped.is_empty() {
+        return;
     }
+    let horizon = chrono::Utc::now().timestamp() - MAX_AGE_SECS;
+    let oldest = journal.entries.iter().map(|e| e.time).min();
+    super::gitkeep::trim_undo(root, oldest.unwrap_or(horizon).min(horizon) - 2 * DAY);
 }
 
 /// `git update-ref --stdin`: several references with one process, all or none.
 pub(super) fn update_refs(root: &Path, commands: &str) -> Result<()> {
+    update_refs_logged(root, commands, None)
+}
+
+/// [`update_refs`], with `message` in the reflogs, which are created where there are none.
+pub(super) fn update_refs_logged(root: &Path, commands: &str, message: Option<&str>) -> Result<()> {
     let mut command = super::gitexec::command(root, super::gitstatus::program());
     command
-        .args(["-c", "core.hooksPath="])
+        .args(super::githooks::off(root))
         .arg("-C")
         .arg(super::gitexec::dir_arg(root))
+        .args(["-c", super::gitkeep::LOCK_WAIT])
         .args(["update-ref", "--no-deref", "--stdin"])
+        .args(message.map(|_| "--create-reflog"))
+        .args(message.into_iter().flat_map(|text| ["-m", text]))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -398,13 +398,9 @@ pub(super) fn update_refs(root: &Path, commands: &str) -> Result<()> {
     }
 }
 
-/// Replaces the recovery reference of a finished rewrite by one of the journal, which is out of
-/// every graph: the replaced commits stay for an undo.
-pub(super) fn keep_for_undo(root: &Path, id: &str) {
-    let _ = update_refs(
-        root,
-        &format!("update refs/gall/journal/{id} {id}\ndelete refs/gall/recovery/{id}\n"),
-    );
+/// Keeps what an operation is about to replace, for an undo.
+pub(super) fn keep_for_undo(root: &Path, id: &str) -> Result<()> {
+    super::gitkeep::keep(root, super::gitkeep::Log::Undo, &[id], "Gall undo")
 }
 
 /// Why `expected` is not where HEAD is, for the user.
@@ -569,10 +565,7 @@ fn go(root: &Path, entry: &Entry, redo: bool) -> Result<Option<String>> {
     };
     // What is left behind stays reachable, so that it can be done again.
     if !from.id.is_empty() {
-        update_refs(
-            root,
-            &format!("update refs/gall/journal/{0} {0}\n", from.id),
-        )?;
+        keep_for_undo(root, &from.id)?;
     }
     if from.reference != target.reference {
         snapshot_changes(root, "Gall recovery before undo of a checkout")?;
@@ -860,9 +853,14 @@ mod tests {
         assert_eq!(head(p), amended);
         assert_eq!(status(p), " M file.txt\n?? local.txt\n");
         assert!(redo(p).is_err());
-        // The replaced commit survives a garbage collection.
-        git(p, &["reflog", "expire", "--expire=now", "--all"]).unwrap();
-        git(p, &["gc", "-q", "--prune=now"]).unwrap();
+        // The replaced commit survives a garbage collection after every other reflog has expired.
+        let expire = [
+            "-c",
+            "gc.reflogExpire=now",
+            "-c",
+            "gc.reflogExpireUnreachable=now",
+        ];
+        git(p, &[&expire[..], &["gc", "-q", "--prune=now"]].concat()).unwrap();
         undo(p).unwrap();
         assert_eq!(head(p), two);
     }
@@ -1165,11 +1163,11 @@ mod tests {
     }
 
     #[test]
-    fn old_entries_leave_with_their_references() {
+    fn old_entries_leave_and_what_others_may_need_stays() {
         let d = repository();
         let p = d.path();
         let id = head(p);
-        update_refs(p, &format!("update refs/gall/journal/{id} {id}\n")).unwrap();
+        keep_for_undo(p, &id).unwrap();
         let point = |id: &str| Point {
             reference: Some("refs/heads/main".into()),
             id: id.into(),
@@ -1194,17 +1192,13 @@ mod tests {
         );
         // Still needed by the entries that stay.
         release(p, &journal, &dropped);
-        let exists = || {
-            git(
-                p,
-                &["rev-parse", "--verify", &format!("refs/gall/journal/{id}")],
-            )
-            .is_ok()
-        };
+        let exists =
+            || super::super::gitkeep::kept(p, super::super::gitkeep::Log::Undo) == [id.clone()];
         assert!(exists());
         journal.entries.clear();
+        // Young enough for the journal of another worktree.
         release(p, &journal, &dropped);
-        assert!(!exists());
+        assert!(exists());
         // Entries that could be redone are never pruned from under the user.
         let mut undone = Journal {
             entries: dropped

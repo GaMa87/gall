@@ -93,6 +93,7 @@ mod mac {
         let path = CString::new(path.as_os_str().as_bytes()).ok()?;
         // SAFETY: `statfs` fills the zeroed struct it is given for a NUL-terminated path.
         let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` is NUL-terminated and `fs` is a writable statfs for the call.
         if unsafe { libc::statfs(path.as_ptr(), &mut fs) } != 0 {
             return None;
         }

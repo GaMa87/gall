@@ -12,7 +12,8 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gall_core::preview::video::{
@@ -43,7 +44,12 @@ pub fn start(peer_media: crate::drop_portal::media::MediaStore) -> std::io::Resu
         .spawn({
             let prefix = prefix.clone();
             move || {
+                let open = Arc::new(AtomicUsize::new(0));
                 for stream in listener.incoming().flatten() {
+                    // Dropping the stream closes it: a player retries, a flood ends here.
+                    let Some(slot) = Slot::take(&open) else {
+                        continue;
+                    };
                     let prefix = prefix.clone();
                     let host = expected_host.clone();
                     let peer_media = peer_media.clone();
@@ -51,6 +57,7 @@ pub fn start(peer_media: crate::drop_portal::media::MediaStore) -> std::io::Resu
                         std::thread::Builder::new()
                             .name("media-conn".into())
                             .spawn(move || {
+                                let _slot = slot;
                                 let _ = serve(stream, &prefix, &host, &peer_media);
                             });
                 }
@@ -572,8 +579,62 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
+/// Connections served at once. A video element opens a few range requests; a local
+/// program that opens thousands and never finishes them must not exhaust the threads.
+const MAX_CONNECTIONS: usize = 64;
+
+/// How long a client may take to send the whole request head (each read also has its own
+/// timeout, so one byte every few seconds cannot hold a connection open for minutes).
+const HEAD_DEADLINE: Duration = Duration::from_secs(15);
+
+/// One of the [`MAX_CONNECTIONS`] places, given back when dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(open: &Arc<AtomicUsize>) -> Option<Slot> {
+        let slot = Slot(open.clone());
+        // Over the limit, dropping `slot` gives the place back.
+        (open.fetch_add(1, Ordering::AcqRel) < MAX_CONNECTIONS).then_some(slot)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Reads from the socket until `deadline`, then fails with `TimedOut`.
+struct UntilDeadline {
+    stream: TcpStream,
+    deadline: Instant,
+    per_read: Option<Duration>,
+}
+
+impl Read for UntilDeadline {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self
+            .deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(std::io::ErrorKind::TimedOut)?;
+        let timeout = self.per_read.map_or(left, |t| t.min(left));
+        self.stream.set_read_timeout(Some(timeout))?;
+        self.stream.read(buf)
+    }
+}
+
 fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<String>> {
-    let mut reader = BufReader::new(stream.try_clone()?);
+    read_head_within(stream, HEAD_DEADLINE)
+}
+
+fn read_head_within(stream: &mut TcpStream, limit: Duration) -> std::io::Result<Option<String>> {
+    let per_read = stream.read_timeout()?;
+    let mut reader = BufReader::new(UntilDeadline {
+        stream: stream.try_clone()?,
+        deadline: Instant::now() + limit,
+        per_read,
+    });
     let mut head = String::new();
     loop {
         let remaining = MAX_HEAD.saturating_sub(head.len());
@@ -592,6 +653,7 @@ fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<String>> {
         }
         head.push_str(&normalized);
         if blank {
+            stream.set_read_timeout(per_read)?;
             return Ok(Some(head));
         }
     }
@@ -667,7 +729,7 @@ fn serve(
     if req.host.as_deref() != Some(expected_host) {
         return reply(&mut stream, "403 Forbidden", "");
     }
-    let Some(rest) = req.target.strip_prefix(prefix) else {
+    let Some(rest) = strip_token(&req.target, prefix) else {
         return reply(&mut stream, "403 Forbidden", "");
     };
     let cors = cors_headers(req.origin.as_deref());
@@ -712,9 +774,11 @@ fn serve(
         let q = parse_ff_query(query);
         return serve_ffmpeg(&mut stream, mode, path, q, req.head_only, &cors);
     }
-    let Ok(mut file) = File::open(path) else {
+    let Some(mut file) = open_regular(path) else {
         return reply(&mut stream, "404 Not Found", &cors);
     };
+    // The size of the file as opened, not as it was before: it may have been replaced since.
+    let len = file.metadata().map_or(len, |m| m.len());
     let (status, start, end) = match &req.range {
         None => ("200 OK", 0, len.saturating_sub(1)),
         Some(r) => match parse_range(r, len) {
@@ -747,7 +811,12 @@ fn serve(
     while left > 0 {
         let n = file.read(&mut buf[..left.min(CHUNK as u64) as usize])?;
         if n == 0 {
-            break;
+            // The file shrank while it was sent. An error drops the connection, so the
+            // player sees a cut response rather than a complete one with missing bytes.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the file got shorter while it was sent",
+            ));
         }
         // The player closes the connection when it seeks; that is not an error.
         stream.write_all(&buf[..n])?;
@@ -756,9 +825,61 @@ fn serve(
     Ok(())
 }
 
+/// `target` after `prefix` (`/<token>/`), compared in constant time so the answer's timing says
+/// nothing about how much of a guessed token was right.
+fn strip_token<'a>(target: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = target.as_bytes().get(..prefix.len())?;
+    let differ = head
+        .iter()
+        .zip(prefix.as_bytes())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+    // The prefix is ASCII, so equal bytes end on a character boundary.
+    (differ == 0).then(|| &target[prefix.len()..])
+}
+
+/// Opens `path` only if it is a regular file. On Unix it opens without waiting, so a file
+/// replaced by a FIFO after the first check cannot hold this thread, and checks the type of
+/// what was opened.
+fn open_regular(path: &Path) -> Option<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_must_match_whole() {
+        assert_eq!(strip_token("/abc/x.mp4", "/abc/"), Some("x.mp4"));
+        assert_eq!(strip_token("/abd/x.mp4", "/abc/"), None);
+        assert_eq!(strip_token("/ab", "/abc/"), None);
+        assert_eq!(strip_token("/abc/", "/abc/"), Some(""));
+        assert_eq!(strip_token("/é/", "/ab/"), None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_fifo_is_refused_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let started = std::time::Instant::now();
+        assert!(open_regular(&fifo).is_none());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let file = dir.path().join("f.bin");
+        std::fs::write(&file, b"data").unwrap();
+        assert!(open_regular(&file).is_some());
+    }
 
     #[test]
     fn ranges() {
@@ -1081,6 +1202,93 @@ mod tests {
         assert!(get(&base, &dir_enc, None).0.starts_with("HTTP/1.1 404"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Sends `head` as it is and returns the response head.
+    fn raw_head(base: &str, head: &str) -> String {
+        let host = base
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let mut s = TcpStream::connect(host).unwrap();
+        s.write_all(head.as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).unwrap();
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    #[test]
+    fn a_web_page_gets_nothing_without_the_token_or_through_another_host_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("private.mp4");
+        std::fs::write(&file, b"secret").unwrap();
+        let base = start(crate::drop_portal::media::MediaStore::default()).unwrap();
+        let url = base.strip_prefix("http://").unwrap();
+        let (host, prefix) = url.split_once('/').unwrap();
+        let token = prefix.trim_end_matches('/');
+        let path = file.to_string_lossy().trim_start_matches('/').to_string();
+        // The right token works, and only then does a cross-origin page get CORS headers.
+        let ok = raw_head(&base, &format!("GET /{prefix}{path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://evil.example\r\n\r\n"));
+        assert!(
+            ok.starts_with("HTTP/1.1 200") && ok.contains("Access-Control-Allow-Origin: *"),
+            "{ok}"
+        );
+        // A page that guesses the path but not the token.
+        let guessed = raw_head(
+            &base,
+            &format!(
+                "GET /{}x/{path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://evil.example\r\n\r\n",
+                &token[..token.len() - 1]
+            ),
+        );
+        assert!(guessed.starts_with("HTTP/1.1 403"), "{guessed}");
+        assert!(!guessed.contains("Access-Control-Allow-Origin") && !guessed.contains("secret"));
+        // A page that rebinds its own name to 127.0.0.1 sends its own Host, even with the token.
+        let rebound = raw_head(&base, &format!("GET /{prefix}{path} HTTP/1.1\r\nHost: evil.example:{}\r\nOrigin: http://evil.example\r\n\r\n", host.rsplit(':').next().unwrap()));
+        assert!(rebound.starts_with("HTTP/1.1 403"), "{rebound}");
+        assert!(!rebound.contains("secret"));
+    }
+
+    #[test]
+    fn connection_slots_are_limited_and_given_back() {
+        let open = Arc::new(AtomicUsize::new(0));
+        let slots: Vec<Slot> = (0..MAX_CONNECTIONS)
+            .map(|_| Slot::take(&open).unwrap())
+            .collect();
+        assert!(Slot::take(&open).is_none());
+        drop(slots);
+        assert_eq!(open.load(Ordering::Acquire), 0);
+        assert!(Slot::take(&open).is_some());
+    }
+
+    #[test]
+    fn read_head_gives_up_on_a_client_that_trickles_past_the_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _client = std::thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            // One header byte at a time, never a blank line.
+            for _ in 0..200 {
+                if client.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let start = Instant::now();
+        let head = read_head_within(&mut stream, Duration::from_millis(800));
+        assert!(!matches!(head, Ok(Some(_))), "{head:?}");
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

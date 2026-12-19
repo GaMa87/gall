@@ -204,7 +204,7 @@ export function DropPortal() {
     setState({ dropPortalRequest: null });
     openDraft(request);
     // openDraft reads the current render's mode, while these values gate request delivery.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- openDraft reads the current mode; the request, pick and busy state gate delivery
   }, [request, pick, busy]);
 
   if (!isTauri() || (pick && "result" in pick)) return null;
@@ -499,6 +499,7 @@ export function DropPortal() {
 
   function download(offer: DropPortalManifest, file: DropPortalManifest["entries"][number]) {
     // Remote names are display data. Suggest a name only for a plain local filename.
+    // oxlint-disable-next-line no-control-regex -- a suggested name must not hold control characters
     const suggested = /^[^<>:"/\\|?*\x00-\x1f]+$/u.test(file.name)
       && !/[. ]$/u.test(file.name) ? file.name : "";
     chooseDestination("save", suggested, (target) => ({

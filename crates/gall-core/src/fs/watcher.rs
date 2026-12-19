@@ -1,5 +1,6 @@
 //! Debounced folder watching (F-11) with an event-storm guard.
 
+use crate::util::sync::LockExt;
 use crate::Result;
 use notify::{
     event::{AccessKind, AccessMode},
@@ -66,7 +67,7 @@ impl FolderWatcher {
         if super::gvfs::is_slow_or_gvfs_mount(dir) {
             return Ok(());
         }
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.inner.locked();
         if let Some(n) = st.early_unwatch.get_mut(dir) {
             // Already unwatched: this watch is over before it started.
             *n -= 1;
@@ -104,7 +105,7 @@ impl FolderWatcher {
                 }
                 let now = Instant::now();
                 let storm = {
-                    let mut w = window.lock().unwrap();
+                    let mut w = window.locked();
                     w.retain(|t| now.duration_since(*t) < Duration::from_secs(1));
                     w.push(now);
                     w.len() > STORM_BATCHES_PER_SEC
@@ -124,7 +125,7 @@ impl FolderWatcher {
     }
 
     pub fn unwatch(&self, dir: &Path) {
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.inner.locked();
         match st.watched.get_mut(dir) {
             Some(w) => {
                 w.refs -= 1;
@@ -146,7 +147,7 @@ impl FolderWatcher {
     /// it ("Access is denied"), e.g. a folder whose subfolder the other browser shows.
     pub fn release_under(&self, root: &Path) -> Vec<PathBuf> {
         let released: Vec<PathBuf> = {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.inner.locked();
             st.watched
                 .iter_mut()
                 .filter(|(p, w)| p.starts_with(root) && w.debouncer.is_some())
@@ -170,7 +171,7 @@ impl FolderWatcher {
     pub fn resume(&self, dirs: &[PathBuf]) {
         let mut gone = Vec::new();
         {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.inner.locked();
             for d in dirs {
                 if let Some(w) = st.watched.get_mut(d) {
                     if w.debouncer.is_some() {
@@ -191,7 +192,7 @@ impl FolderWatcher {
 
     /// Folders being watched now (failed watches not included).
     pub fn watched(&self) -> Vec<PathBuf> {
-        let st = self.inner.lock().unwrap();
+        let st = self.inner.locked();
         st.watched
             .iter()
             .filter(|(_, w)| w.debouncer.is_some())
@@ -400,6 +401,6 @@ mod tests {
         w.watch(gvfs).unwrap();
         assert!(w.watched().is_empty());
         w.unwatch(gvfs);
-        assert!(w.inner.lock().unwrap().early_unwatch.is_empty());
+        assert!(w.inner.locked().early_unwatch.is_empty());
     }
 }

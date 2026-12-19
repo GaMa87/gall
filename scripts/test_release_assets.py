@@ -1,5 +1,6 @@
 """Regression tests for the release artifact contract."""
 
+import base64
 import hashlib
 import json
 import tempfile
@@ -25,6 +26,17 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.metadata = self.root / "candidate-metadata"
         self.metadata.mkdir()
         self.status = self.root / "draft.json"
+
+    def test_signed_version_reads_the_trusted_comment(self):
+        def sig(comment):
+            text = f"untrusted comment: x\nRUQ=\ntrusted comment: {comment}\nAA==\n"
+            return base64.b64encode(text.encode()).decode()
+
+        self.assertEqual(
+            release_assets.signed_version(sig("timestamp:1\tfile:Gall.AppImage\tversion:0.3.6")),
+            "0.3.6",
+        )
+        self.assertIsNone(release_assets.signed_version(sig("timestamp:1\tfile:Gall.AppImage")))
 
     def test_draft_requires_the_packages_from_the_verified_candidate(self):
         packages, targets = release_assets.collect_packages(VERSION, self.root)

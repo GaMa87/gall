@@ -82,4 +82,14 @@ describe("AboutInfo installation and update paths", () => {
     expect(html).toContain("Updated in place");
     expect(html).not.toContain("updated over");
   });
+
+  it("renders the Star Gall on GitHub card in both compact and full About views", () => {
+    for (const full of [false, true]) {
+      const html = renderToStaticMarkup(createElement(AboutInfo, { full }));
+      expect(html).toContain("Star Gall on GitHub");
+      expect(html).toContain("Gall is free and open source. A star helps more people find it.");
+      expect(html).toContain("https://github.com/GaMa87/gall");
+      expect(html).toContain("about-star-btn");
+    }
+  });
 });

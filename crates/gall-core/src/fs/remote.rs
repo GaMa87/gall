@@ -11,6 +11,7 @@
 //! networking, and tests use a fetcher that serves bytes from memory.
 
 use crate::error::{CoreError, IoContext, Result};
+use crate::util::sync::LockExt;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -61,7 +62,7 @@ fn root_cell() -> &'static Mutex<Option<PathBuf>> {
 
 /// The folder that holds stub files.
 pub fn stub_root() -> Option<PathBuf> {
-    root_cell().lock().unwrap().clone()
+    root_cell().locked().clone()
 }
 
 /// One stub folder for the whole test process (tests run in parallel).
@@ -70,7 +71,7 @@ pub(crate) fn test_stub_root() -> &'static Path {
     static T: OnceLock<PathBuf> = OnceLock::new();
     T.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap().keep();
-        *root_cell().lock().unwrap() = Some(dir.clone());
+        *root_cell().locked() = Some(dir.clone());
         dir
     })
 }
@@ -206,14 +207,14 @@ fn block_cache() -> &'static Mutex<BlockCache> {
 }
 
 fn evict_url(url: &str) {
-    let mut c = block_cache().lock().unwrap();
+    let mut c = block_cache().locked();
     c.blocks.retain(|(u, _, _), _| u != url);
     c.order.retain(|(u, _, _)| u != url);
 }
 
 fn block(url: &str, n: u64, len: u64) -> io::Result<Arc<Vec<u8>>> {
     let key = (url.to_string(), len, n);
-    if let Some(b) = block_cache().lock().unwrap().blocks.get(&key) {
+    if let Some(b) = block_cache().locked().blocks.get(&key) {
         return Ok(b.clone());
     }
     let start = n * BLOCK;
@@ -225,7 +226,7 @@ fn block(url: &str, n: u64, len: u64) -> io::Result<Arc<Vec<u8>>> {
             "the server sent fewer bytes than asked for",
         ));
     }
-    let mut c = block_cache().lock().unwrap();
+    let mut c = block_cache().locked();
     if c.blocks.insert(key.clone(), data.clone()).is_none() {
         c.order.push_back(key);
     }
@@ -295,13 +296,13 @@ pub(crate) mod tests {
 
     impl RangeFetcher for &'static MemoryFetcher {
         fn probe(&self, url: &str) -> io::Result<(u64, bool)> {
-            let f = self.files.lock().unwrap();
+            let f = self.files.locked();
             let data = f.get(url).ok_or(io::ErrorKind::NotFound)?;
             Ok((data.len() as u64, true))
         }
         fn fetch(&self, url: &str, start: u64, len: u64) -> io::Result<Vec<u8>> {
             self.requests.fetch_add(1, Ordering::Relaxed);
-            let f = self.files.lock().unwrap();
+            let f = self.files.locked();
             let data = f.get(url).ok_or(io::ErrorKind::NotFound)?;
             let s = (start as usize).min(data.len());
             let e = (s + len as usize).min(data.len());
@@ -348,8 +349,7 @@ pub(crate) mod tests {
             .map(|i| (i % 251) as u8)
             .collect();
         m.files
-            .lock()
-            .unwrap()
+            .locked()
             .insert("https://t/reader.bin".into(), data.clone());
         let mut r = RangeReader::open(&Remote {
             url: "https://t/reader.bin".into(),
@@ -388,7 +388,7 @@ pub(crate) mod tests {
         let m = memory();
         let url = "https://t/growing-archive.zip";
         let v1 = vec![0x11u8; 1000];
-        m.files.lock().unwrap().insert(url.into(), v1.clone());
+        m.files.locked().insert(url.into(), v1.clone());
         let mut r1 = RangeReader::open(&Remote {
             url: url.into(),
             len: v1.len() as u64,
@@ -399,7 +399,7 @@ pub(crate) mod tests {
         assert_eq!(got1, v1);
 
         let v2: Vec<u8> = (0..5000).map(|i| (i % 251) as u8).collect();
-        m.files.lock().unwrap().insert(url.into(), v2.clone());
+        m.files.locked().insert(url.into(), v2.clone());
         let mut r2 = RangeReader::open(&Remote {
             url: url.into(),
             len: v2.len() as u64,

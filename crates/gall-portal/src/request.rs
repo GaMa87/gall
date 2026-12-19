@@ -251,10 +251,17 @@ pub fn parse_answer(json: &str, kind: Kind, names: &[String]) -> Answer {
         return other;
     }
     let uris = if kind == Kind::SaveFiles {
-        // Only the last part of each name: an absolute name or `..` must not leave the chosen folder.
-        names
+        // Only the last part of each name: an absolute name or `..` must not leave the chosen
+        // folder. The caller pairs the answer with its names by position, so a name with no last
+        // part fails the request rather than shifting every later one.
+        let Some(last) = names
             .iter()
-            .filter_map(|n| Path::new(n).file_name())
+            .map(|n| Path::new(n).file_name())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return other;
+        };
+        last.into_iter()
             .map(|n| file_uri(&paths[0].join(n)))
             .collect()
     } else {
@@ -461,17 +468,11 @@ mod tests {
 
     #[test]
     fn save_files_names_cannot_leave_the_chosen_folder() {
-        let names: Vec<String> = [
-            "/home/u/.bashrc",
-            "../../x",
-            "a b.txt",
-            "",
-            "..",
-            "sub/c.txt",
-        ]
-        .map(String::from)
-        .to_vec();
+        let names: Vec<String> = ["/home/u/.bashrc", "../../x", "a b.txt", "sub/c.txt"]
+            .map(String::from)
+            .to_vec();
         let a = parse_answer(r#"{"status":0,"paths":["/d"]}"#, Kind::SaveFiles, &names);
+        assert_eq!(a.response, RESPONSE_OK);
         assert_eq!(
             a.uris,
             [
@@ -481,6 +482,13 @@ mod tests {
                 "file:///d/c.txt"
             ]
         );
+        // A name with no file part would shift every later answer out of line: the request fails.
+        for bad in ["", "..", "/"] {
+            let names = vec!["a.txt".to_string(), bad.to_string(), "b.txt".to_string()];
+            let a = parse_answer(r#"{"status":0,"paths":["/d"]}"#, Kind::SaveFiles, &names);
+            assert_eq!(a.response, RESPONSE_OTHER, "{bad:?}");
+            assert!(a.uris.is_empty());
+        }
     }
 
     #[test]

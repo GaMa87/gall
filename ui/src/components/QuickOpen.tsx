@@ -120,6 +120,7 @@ export function QuickOpen({ initial }: { initial?: string }) {
       void un.then((f) => f());
       void unFs.then((f) => f());
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- set up once per opening; the folder does not change while Quick Open is open
   }, []);
 
   useEffect(() => {
@@ -137,12 +138,18 @@ export function QuickOpen({ initial }: { initial?: string }) {
   const selectedPath = useRef<string | null>(null);
   const querySeq = useRef(0);
   const runQuery = useRef((_keep?: boolean) => {});
+  /** What the shown hits answer; Enter typed before the newest answer waits for it. */
+  const queryKey = JSON.stringify([q, scopeHere, here, everything]);
+  const [hitsFor, setHitsFor] = useState<string | null>(null);
+  const pendingEnter = useRef<"open" | "reveal" | "other" | null>(null);
   /** `keep`: the index changed under the same query (it is refreshed when Quick Open
    *  opens): the highlighted file stays highlighted, so Enter opens what was chosen. */
   runQuery.current = (keep = false) => {
     const id = ++querySeq.current;
+    const key = queryKey;
     if (cmdMode || !q.trim()) {
       setHits([]);
+      setHitsFor(key);
       setStats(null);
       return;
     }
@@ -153,14 +160,20 @@ export function QuickOpen({ initial }: { initial?: string }) {
       .then((r) => {
         if (id !== querySeq.current) return;
         setHits(r.hits);
+        setHitsFor(key);
         setStats({ total: r.total, ms: r.elapsedMs, scanning: r.scanning });
         const at = keep && selectedPath.current ? r.hits.findIndex((h) => h.path === selectedPath.current) : -1;
         setIdx(at >= 0 ? at : 0);
       })
-      .catch((e) => { if (id === querySeq.current) A.fail(e); });
+      .catch((e) => {
+        if (id !== querySeq.current) return;
+        pendingEnter.current = null;
+        A.fail(e);
+      });
   };
   useEffect(() => {
     const t = setTimeout(() => runQuery.current(), 25);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
     return () => { clearTimeout(t); ++querySeq.current; };
   }, [q, scopeHere, here, everything]);
 
@@ -182,6 +195,7 @@ export function QuickOpen({ initial }: { initial?: string }) {
     }, 150);
     return () => {
       clearTimeout(t);
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
       ++hiddenSeq.current;
       api.indexHiddenCancel?.().catch(() => {});
     };
@@ -333,6 +347,15 @@ export function QuickOpen({ initial }: { initial?: string }) {
     else A.openEntries(b, [pseudoEntry(path, false)]);
   };
 
+  // Enter that waited for the answer to what was typed: the best hit, once it is shown.
+  useEffect(() => {
+    const how = pendingEnter.current;
+    if (!how || hitsFor !== queryKey) return;
+    pendingEnter.current = null;
+    accept(cur, how);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `accept` is a new function each render; this runs when the hits for the typed query arrive
+  }, [hitsFor, queryKey, cur]);
+
   const toggleEverything = () => {
     if (cmdMode || inArchive) return;
     setEverything((prev) => !prev);
@@ -387,7 +410,15 @@ export function QuickOpen({ initial }: { initial?: string }) {
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      accept(cur, primaryMod(e) || e.altKey ? "reveal" : e.shiftKey ? "other" : "open");
+      const how = primaryMod(e) || e.altKey ? "reveal" : e.shiftKey ? "other" : "open";
+      // Typed faster than the index answers: open the best hit of what was typed, not of
+      // an earlier prefix still on screen.
+      if (!cmdMode && q.trim() && hitsFor !== queryKey) {
+        pendingEnter.current = how;
+        runQuery.current();
+        return;
+      }
+      accept(cur, how);
     }
   };
 
@@ -456,7 +487,7 @@ export function QuickOpen({ initial }: { initial?: string }) {
                 ),
               )}
               {scopeHere && !cmdMode && !pathMode && q.trim() && rows.length > 0 && (
-                <div className="qo-row qo-wider" onClick={() => { setScopeHere(false); inputRef.current?.focus(); }}>
+                <div className="qo-row qo-wider" role="button" aria-keyshortcuts="Tab" onClick={() => { setScopeHere(false); inputRef.current?.focus(); }}>
                   <Icon name="drive" size={14} />
                   <span className="qo-name">{tt("Search everywhere for “")}{q.trim()}”</span>
                   <span className="qo-keys"><kbd>{tt("Tab")}</kbd></span>

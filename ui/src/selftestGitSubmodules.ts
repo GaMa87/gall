@@ -54,6 +54,19 @@ export async function runGitSubmodulesSelfTest(h: typeof import("./selftest").gi
     press("Enter", "Application"); await confirm("Switch");
     log(!!await until(() => row("Application")?.classList.contains("current") && row("tools")), "Enter shows a submodule and keeps the whole tree"); await settle();
     await shot("submodules-shown");
+    // The references of the opened repository must not stay beside a submodule that still loads (or cannot be loaded).
+    A.openOverlay(null); await sleep(200); A.openOverlay({ type: "gitGraph", path }); await until(() => $(".git-graph-lines .gg-row"));
+    const parentBranch = () => $$(".gg-side-list .gg-side-row").some((item) => item.textContent?.includes("only-in-parent"));
+    const branchesTab = () => $$<HTMLButtonElement>(".gg-side-tabs button").find((item) => item.title === "Branches")!;
+    log(!!await until(parentBranch), "the sidebar lists the branches of the opened repository");
+    await until(tab); click(tab()!); await until(() => row("tools")); await settle();
+    press("Enter", "tools"); await until(() => $(".modal")); click(branchesTab()); await until(parentBranch);
+    let empty = false, stale = false;
+    const watch = new MutationObserver(() => { if ($(".git-graph-lines")) return; empty = true; stale ||= parentBranch(); });
+    watch.observe(document.body, { childList: true, subtree: true });
+    await confirm("Switch"); await until(() => empty && $(".git-graph-lines .gg-row")); await settle(); watch.disconnect();
+    log(empty && !stale && !parentBranch(), "switching to a submodule clears the branches of the repository before", `empty=${empty} stale=${stale}`);
+    await shot("submodules-branches-after-switch");
     await h.updateSettings({ theme: "light" }); await setWindowSize(760, 680); await sleep(400); await shot("submodules-narrow-light");
   } catch (e) { log(false, "Git submodules scenario", String(e)); await shot("submodules-failure"); }
   await h.finish();

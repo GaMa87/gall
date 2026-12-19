@@ -18,6 +18,7 @@
 .ga-badge { border: 1px solid var(--border); border-radius: var(--radius-pill); padding: 1px 7px; color: var(--readable-fg-dim, var(--fg-dim)); font-size: 10px; }
 .ga-form { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; max-width: 800px; box-sizing: border-box; }
 .ga-form h3 { margin: 0; font-size: 12px; }.ga-form label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; color: var(--readable-fg-dim, var(--fg-dim)); }
+.ga-form .ga-check { flex-direction: row; align-items: center; } .ga-form .ga-check input { width: auto; flex: none; }
 .ga-form input, .ga-form textarea { width: 100%; box-sizing: border-box; min-width: 0; padding: 7px 9px; font-size: 12px; color: var(--readable-fg, var(--fg)); }
 .ga-preview { margin: 0; font-size: 11px; color: var(--readable-fg-dim, var(--fg-dim)); overflow-wrap: anywhere; }.ga-preview-error { color: var(--readable-danger, var(--danger, #e16e6e)); }
 .ga-form textarea { min-height: 110px; resize: vertical; }.ga-form > button { align-self: flex-start; font-size: 11px; }

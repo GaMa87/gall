@@ -383,6 +383,8 @@ export interface Settings {
   worktreeLocations: Record<string, string>;
   gitBranchWip: boolean;
   gitAutoFetch: boolean;
+  /** Repository (its common Git directory) → whether its hooks run; missing until the user chose. */
+  gitHooks: Record<string, boolean>;
   gitCommands: import("../core/gitCustom").GitCommandDef[];
   worktreeCommands: Record<string, string[]>;
   worktreeLinks: Record<string, boolean>;

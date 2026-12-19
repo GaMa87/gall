@@ -221,6 +221,7 @@ mod windows_network {
         use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 
         // Both calls use local drive mappings, without opening a remote root.
+        // SAFETY: GetLogicalDrives takes no arguments.
         let mask = unsafe { GetLogicalDrives() };
         if mask == 0 {
             log::warn!(
@@ -232,6 +233,7 @@ mod windows_network {
         append_with(out, mask, |root| {
             let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
             // DRIVE_REMOTE (4), as defined by GetDriveTypeW.
+            // SAFETY: `wide` is a NUL-terminated root path that outlives the call.
             unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) == 4 }
         });
     }
@@ -537,6 +539,7 @@ fn phone_drives(
 #[cfg(target_os = "linux")]
 fn statvfs(path: &str) -> Option<(u64, u64)> {
     let c = std::ffi::CString::new(path).ok()?;
+    // SAFETY: statvfs is plain old data, for which all zero bytes are a valid value.
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: valid NUL-terminated path and an out-struct of the right type.
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
@@ -1220,6 +1223,7 @@ mod win_pnp {
                 continue;
             }
             // The NUL-terminated path starts after the 4-byte cbSize.
+            // SAFETY: the call above filled `buf` with `need` bytes: cbSize, then the UTF-16 path.
             let words: &[u16] = unsafe {
                 std::slice::from_raw_parts(
                     (buf.as_ptr() as *const u16).add(2),
@@ -1717,6 +1721,7 @@ mod tests {
         extern "system" {
             fn GetLogicalDrives() -> u32;
         }
+        // SAFETY: GetLogicalDrives takes no arguments.
         let used = unsafe { GetLogicalDrives() };
         let free = (b'D'..=b'Z')
             .find(|c| used & (1 << (c - b'A')) == 0)

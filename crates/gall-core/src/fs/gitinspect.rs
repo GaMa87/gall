@@ -1,5 +1,6 @@
 //! Read-only inspection of commits, changed files and line provenance.
 use super::gitgraph::root;
+use crate::util::sync::LockExt;
 use crate::{CoreError, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -164,9 +165,8 @@ fn read_git_until(
         .take(limit as u64 + 1);
     let child = std::sync::Mutex::new(child);
     let kill = || {
-        if let Ok(mut child) = child.lock() {
-            let _ = child.kill();
-        }
+        let mut child = child.locked();
+        let _ = child.kill();
     };
     let done = std::sync::atomic::AtomicBool::new(false);
     let result = std::thread::scope(|scope| {
@@ -357,13 +357,15 @@ pub fn details(path: &Path, commit: &str, base: Option<&str>) -> Result<Details>
         commit.to_ascii_lowercase(),
         base.map(str::to_ascii_lowercase),
     );
-    if let Ok(known) = KNOWN_DETAILS.lock() {
+    {
+        let known = KNOWN_DETAILS.locked();
         if let Some((_, details)) = known.iter().find(|(k, _)| *k == key) {
             return Ok(details.clone());
         }
     }
     let details = read_details(&root, commit, base)?;
-    if let Ok(mut known) = KNOWN_DETAILS.lock() {
+    {
+        let mut known = KNOWN_DETAILS.locked();
         if known.len() >= 16 {
             known.remove(0);
         }

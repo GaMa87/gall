@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { hookUse } from "../core/gitHooks";
+import { askGitHooks, gitHooksNote } from "../state/gitHooks";
 import * as A from "../state/actions";
 import { api } from "../api/ipc";
 import { tt } from "../i18n";
@@ -93,6 +95,9 @@ export function useGitRepositoryActions(path: string, repository: Repository | n
     let retryForced = false;
     active.current = true; setBusy(true); setError("");
     try {
+      // Before the dialogs of the action, so that a typed message is never lost to a cancelled question.
+      const use = hookUse(action, reference?.kind === "remote");
+      if (use && !await askGitHooks(path, use)) return;
       let request: GitRequest | null = null;
       let tagPush: { name: string; target: string; origin: GitRemote } | undefined;
       if (action.startsWith("quick:") && commit) {
@@ -179,6 +184,7 @@ export function useGitRepositoryActions(path: string, repository: Repository | n
           if (choice?.button !== "ok") return;
           const target = commit ?? repository.head;
           request = { action, name: newTag, target, message: choice.value };
+          if (choice.checked && origin && !await askGitHooks(path, "push")) return;
           if (choice.checked && origin) tagPush = { name: newTag, target, origin };
         }
       } else if (action === "deleteTag" && reference?.kind === "tag") {
@@ -231,7 +237,7 @@ export function useGitRepositoryActions(path: string, repository: Repository | n
         }
         const verb = action[0].toUpperCase() + action.slice(1);
         const forecast = action === "revert" ? "" : await forecastText(path, repository.head, id);
-        if (!request && await A.confirm(`${verb} commit?`, `${forecast ? `${forecast}\n\n` : ""}${verb} ${id.slice(0, 12)} ${action === "rebase" ? "as the new base of" : "into"} ${repository.branch ?? "detached HEAD"}.\n\nCommit or stash local changes first. Conflicts remain available in the Conflicts panel. Recovery references preserve rewritten commits. Commits are unsigned and hooks are disabled.`, verb, action === "rebase")) request = { action, target: id };
+        if (!request && await A.confirm(`${verb} commit?`, `${forecast ? `${forecast}\n\n` : ""}${verb} ${id.slice(0, 12)} ${action === "rebase" ? "as the new base of" : "into"} ${repository.branch ?? "detached HEAD"}.\n\nCommit or stash local changes first. Conflicts remain available in the Conflicts panel. Recovery references preserve rewritten commits. Commits are unsigned.${await gitHooksNote(path, action === "rebase" ? "rebase" : "pick")}`, verb, action === "rebase")) request = { action, target: id };
       } else if (action === "reset" && commit) {
         const result = await A.dialog({ title: `Reset ${repository.branch ?? "HEAD"} to ${targetLabel}`, message: "s  Soft: keeps the index and working files.\nm  Mixed: also unstages changes.\nh  Hard: replaces tracked working files after saving recovery data; untracked files that the target would overwrite are refused.\nEsc  Cancel", buttons: [{ id: "cancel", label: "Cancel" }, { id: "soft", label: "Soft", key: "s" }, { id: "mixed", label: "Mixed", key: "m" }, { id: "hard", label: "Hard…", danger: true, key: "h" }] });
         if (result && result.button !== "cancel") {
@@ -279,8 +285,8 @@ export function useGitRepositoryActions(path: string, repository: Repository | n
         }
         if (!owner) throw new Error(action === "deleteBranch" ? "The remote of this branch is not configured." : "Add a remote first.");
         const branchName = action === "deleteBranch" ? name.slice(owner.name.length + 1) : tagAction ? name : null;
-        if (action === "deleteBranch" && (branchName === "HEAD" || /^tags\//.test(branchName ?? ""))) throw new Error("Select a remote branch to delete.");
-        if (action === "deleteBranch" && !await A.confirm("Delete remote branch?", `Delete branch ${branchName} on ${owner.name}?\n${owner.pushUrl}\n\nThis removes the branch from the remote repository for everyone. Local branches are unchanged. Hooks are disabled.`, "Delete remote branch", true)) return;
+        if (action === "deleteBranch" && (branchName === "HEAD" || (branchName ?? "").startsWith("tags/"))) throw new Error("Select a remote branch to delete.");
+        if (action === "deleteBranch" && !await A.confirm("Delete remote branch?", `Delete branch ${branchName} on ${owner.name}?\n${owner.pushUrl}\n\nThis removes the branch from the remote repository for everyone. Local branches are unchanged.${await gitHooksNote(path, "push")}`, "Delete remote branch", true)) return;
         let lease: string | null = null;
         let networkAction = deletingTag ? "deleteTag" : action;
         if (action === "pull") {
@@ -304,7 +310,7 @@ export function useGitRepositoryActions(path: string, repository: Repository | n
         }
         if (action === "forcePush") {
           if (!await A.confirm("Force push with lease", `Your branch has diverged from the remote branch. Press Esc to cancel, or Enter to force push with lease.\n\n${owner.name} · ${owner.pushUrl}\nThe lease expects the remote branch at ${lease}; the push fails if someone else has pushed since.`, "Force push with lease", true)) return;
-        } else if (action === "push" && !await A.confirm(`Push ${repository.branch ?? "detached HEAD"}?`, `Publish to ${owner.name}\n${owner.pushUrl}\n\nThis changes the remote branch. Hooks are disabled.`, "Push")) return;
+        } else if (action === "push" && !await A.confirm(`Push ${repository.branch ?? "detached HEAD"}?`, `Publish to ${owner.name}\n${owner.pushUrl}\n\nThis changes the remote branch.${await gitHooksNote(path, "push")}`, "Push")) return;
         await runNetwork(networkAction, owner.name, repository.token, branchName, lease);
         await reload(); return;
       }

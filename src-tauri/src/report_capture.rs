@@ -1,5 +1,7 @@
 //! Capture only Gall's own webview and export explicitly selected local media.
 
+#[cfg(target_os = "macos")]
+use gall_core::util::sync::LockExt;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -208,14 +210,17 @@ pub(crate) fn snapshot_webview(
         let result = (|| {
             let mut error = std::ptr::null_mut();
             let surface =
+                // SAFETY: `webview` and `result` come from WebKit for this callback; `error` is a valid out-slot.
                 unsafe { webkit_web_view_get_snapshot_finish(webview, result, &mut error) };
             if !error.is_null() {
+                // SAFETY: a non-null GError from the call above is owned by us and taken over exactly once.
                 let error: glib::Error = unsafe { glib::translate::from_glib_full(error) };
                 return Err(format!("Gall webview capture failed: {error}"));
             }
             if surface.is_null() {
                 return Err("Gall webview capture returned no image.".into());
             }
+            // SAFETY: the non-null surface is a new reference whose ownership the call handed to us.
             unsafe { cairo::Surface::from_raw_full(surface) }
                 .map_err(|e| format!("Cannot read Gall capture: {e}"))
         })();
@@ -260,14 +265,14 @@ fn start_capture(
         .with_webview(move |webview| {
             let wk_ptr = webview.inner().cast::<WKWebView>();
             if wk_ptr.is_null() {
-                if let Some((tx, _permit)) = state_err.lock().unwrap().take() {
+                if let Some((tx, _permit)) = state_err.locked().take() {
                     let _ = tx.send(Err("Gall's WKWebView handle is unavailable.".into()));
                 }
                 return;
             }
             let completion_state = state_err.clone();
             let block = RcBlock::new(move |img_ptr: *mut NSImage, err_ptr: *mut NSError| {
-                let Some((tx, _permit)) = completion_state.lock().unwrap().take() else {
+                let Some((tx, _permit)) = completion_state.locked().take() else {
                     return;
                 };
                 let result: CaptureResult = (|| {

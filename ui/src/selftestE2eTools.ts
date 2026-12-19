@@ -296,7 +296,7 @@ async function actionsMatch(t: T) {
     const r = await report(`${files.length} files`, files);
     t.log(!r.defs.some((d) => d.single), `actions: single=true actions are excluded for ${files.length} selected files`);
     const plural = r.defs.filter((d) => d.pluralLabel);
-    t.log(plural.every(() => r.labels.some((l) => !l.includes("{count}") && l.includes(String(files.length)))) || plural.length === 0,
+    t.log(plural.every(() => r.labels.some((l) => !l.includes("{count}") && l.includes(String(files.length)))),
       `actions: pluralLabel {count} substituted with ${files.length}`);
     if (plural.length) t.note(`actions: pluralLabel examples: ${r.labels.filter((l) => l.includes(String(files.length))).join(" | ")}`);
     const media2 = files.filter((f) => /^(png|jpe?g|mp4|mov|mkv)$/i.test(f.ext));

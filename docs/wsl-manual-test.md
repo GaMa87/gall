@@ -6,7 +6,7 @@ details and manual checks, not a guarantee that every listed scenario has been v
 
 Code: `crates/gall-core/src/fs/wsl.rs` (all WSL logic), plus small
 hooks in `fs/drives.rs`, `fs/ops.rs`, `fs/listing.rs`, `util/terminal.rs`,
-`src-tauri/src/commands.rs` and `ui/src/components/Sidebar.tsx`.
+`src-tauri/src/commands/` and `ui/src/components/Sidebar.tsx`.
 
 ## What works
 

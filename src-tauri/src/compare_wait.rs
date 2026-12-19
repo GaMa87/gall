@@ -147,7 +147,9 @@ fn run(operands: &[OsString]) -> io::Result<Outcome> {
     let watch_interrupt = {
         // A VCS or terminal can supply a console to the bundled Windows GUI binary.
         use windows::Win32::System::Console::{AttachConsole, GetConsoleCP, ATTACH_PARENT_PROCESS};
+        // SAFETY: AttachConsole takes no pointers; failing (no parent console) is fine.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        // SAFETY: GetConsoleCP takes no arguments.
         unsafe { GetConsoleCP() != 0 }
     };
     #[cfg(not(windows))]

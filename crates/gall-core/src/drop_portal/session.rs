@@ -1,5 +1,6 @@
 //! Coordinates authorized offers and resumable transfers over real sockets.
 
+use crate::util::sync::LockExt;
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -620,7 +621,7 @@ impl RemoteOffer {
                     thread::Builder::new()
                         .name("gall-drop-publish".into())
                         .spawn_scoped(scope, move || loop {
-                            let next = queue.lock().unwrap().recv();
+                            let next = queue.locked().recv();
                             let Ok((incoming, digest, size)) = next else {
                                 break;
                             };

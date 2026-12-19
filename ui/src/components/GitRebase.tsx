@@ -9,6 +9,7 @@ import "./GitRebase.css";
 import { platformLabel } from "../core/keymap";
 import { tt } from "../i18n";
 import { EXEC_PREFIX, ROOT_BASE, amendMessage, autosquash, execProblem, listWindow, type RebaseAction } from "../core/gitRebase";
+import { askGitHooks } from "../state/gitHooks";
 import { commitMessages } from "../state/gitMessages";
 import { createProgressId } from "../core/gitProgress";
 import { GitProgressBar, useGitProgress, useLocalProgress } from "./GitProgressBar";
@@ -64,6 +65,7 @@ export function GitRebase({ path, commit, onto = false, onDirty, onBusy, onChang
     if (commit) {
       const current = ++ticket.current;
       setLoading(true); setPlan(null); setEntries([]); setError("");
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
       if (onto) { setBase(commit); void load(commit); return () => { active = false; ticket.current++; }; }
       invoke<{ parents: string[] }>("git_commit_details", { path, commit, base: null }).then((details) => {
         if (!active || current !== ticket.current) return;
@@ -74,6 +76,7 @@ export function GitRebase({ path, commit, onto = false, onDirty, onBusy, onChang
       }).catch((error) => { if (active && current === ticket.current) { setError(String(error)); setLoading(false); } });
     }
     root.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
     return () => { active = false; ticket.current++; };
   }, [commit, load, onto, path]);
   // Unsaved work: a plan that differs from the untouched list (an action other than pick, or a new order).
@@ -98,7 +101,7 @@ export function GitRebase({ path, commit, onto = false, onDirty, onBusy, onChang
     if (card) card.scrollIntoView({ block: "nearest" });
     else if (el) el.scrollTop = Math.max(0, (entries.length - 1 - selected) * itemHeight - el.clientHeight / 2);
     // Only a new selection scrolls, not a new length.
-  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps -- only a new selection scrolls, not a new length
   const updateAction = (index: number, action: Action) => {
     const changed = entries[index];
     if (!changed) return;
@@ -138,6 +141,7 @@ export function GitRebase({ path, commit, onto = false, onDirty, onBusy, onChang
     }, 120);
     return () => { window.clearTimeout(timer); invoke("git_rebase_conflicts_cancel", { ticket: current }).catch(() => {}); };
     // The messages do not matter for conflicts, so typing one does not trigger a new check.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the plan and the entries' contents, not by the array
   }, [plan, orderKey, path]);
   const run = async () => {
     if (gate.current || !plan || !entries.length) return;
@@ -145,9 +149,10 @@ export function GitRebase({ path, commit, onto = false, onDirty, onBusy, onChang
     try {
       const problem = entries.filter((entry) => entry.action === "exec").map((entry) => execProblem(entry.message)).find(Boolean);
       if (problem) { setError(tt(problem === "empty" ? "An exec line needs a command." : problem === "line" ? "An exec command must be a single line." : "An exec command is too long.")); return; }
+      if (!await askGitHooks(path, "rebase")) return;
       const commands = entries.filter((entry) => entry.action === "exec").map((entry) => entry.message.trim());
       const counts = actions.map((action) => `${entries.filter((entry) => entry.action === action).length} ${action}`).filter((value) => !value.startsWith("0 "));
-      if (!await A.confirm(tt("Rewrite this commit range?"), tt("Replay {length} commits after {value} through {value2}.{value3}\n\n{counts}\n\nThis changes commit IDs and may conflict. Avoid rewriting shared history. Gall retains the original HEAD as a recovery reference. Working files must be clean; commits are unsigned and repository hooks are disabled.", { length: entries.length, value: plan.base.slice(0, 12), value2: plan.head.slice(0, 12), value3: (plan.skippedMerges ? tt(plan.skippedMerges === 1 ? "\n\n{count} merge commit is flattened: its commits are replayed linearly and conflict resolutions made in the merge are not kept." : "\n\n{count} merge commits are flattened: their commits are replayed linearly and conflict resolutions made in the merges are not kept.", { count: plan.skippedMerges }) : "") + (commands.length ? `\n\n${tt("These commands run in a shell, in this order, after the commits before them:")}\n${commands.join("\n")}` : ""), counts: counts.join(" · ") }), tt("Start interactive rebase"), true)) return;
+      if (!await A.confirm(tt("Rewrite this commit range?"), tt("Replay {length} commits after {value} through {value2}.{value3}\n\n{counts}\n\nThis changes commit IDs and may conflict. Avoid rewriting shared history. Gall retains the original HEAD as a recovery reference. Working files must be clean; commits are unsigned.", { length: entries.length, value: plan.base.slice(0, 12), value2: plan.head.slice(0, 12), value3: (plan.skippedMerges ? tt(plan.skippedMerges === 1 ? "\n\n{count} merge commit is flattened: its commits are replayed linearly and conflict resolutions made in the merge are not kept." : "\n\n{count} merge commits are flattened: their commits are replayed linearly and conflict resolutions made in the merges are not kept.", { count: plan.skippedMerges }) : "") + (commands.length ? `\n\n${tt("These commands run in a shell, in this order, after the commits before them:")}\n${commands.join("\n")}` : ""), counts: counts.join(" · ") }), tt("Start interactive rebase"), true)) return;
       const progressId = createProgressId("rebase-run");
       setRunProgressId(progressId);
       const output = await invoke<string>("git_rebase_execute", { path, base: plan.base, expected: plan.token, entries: entries.map(wire), progressId });

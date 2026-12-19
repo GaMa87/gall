@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import * as A from "../state/actions";
+import { setGitHooks, useGitHooks } from "../state/gitHooks";
 import { tt } from "../i18n";
 import { formatAge, formatBytes, maintenanceChecks, recommendedChanges, STALE_LOCK_SECONDS, type Check, type CheckFix, type CheckGroup, type ConfigChange, type LatestGit, type LostObjects, type MaintenanceOverview } from "../core/gitMaintenance";
 
@@ -20,6 +21,7 @@ export function GitMaintenance({ path, disabled, act, openPath, onOutput, prunab
   const [error, setError] = useState("");
   const [lost, setLost] = useState<LostObjects | null>(null);
   const ticket = useRef(0);
+  const { hooks, mode: hooksMode } = useGitHooks(path, overview);
   const load = useCallback(async (again = false) => {
     const own = ++ticket.current;
     // `again` also finds Git anew: an update may have installed it in another folder.
@@ -32,6 +34,7 @@ export function GitMaintenance({ path, disabled, act, openPath, onOutput, prunab
     catch (e) { setLatestError(String(e)); }
     finally { setChecking(false); }
   }, [path]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
   useEffect(() => { setOverview(null); setLost(null); setLatest(null); void load(); void check(false); return () => { ticket.current++; }; }, [load, check]);
   const checkAgain = useCallback(async (force: boolean) => { await load(true); await check(force); }, [load, check]);
   const refreshed = useRef(refresh);
@@ -122,6 +125,10 @@ export function GitMaintenance({ path, disabled, act, openPath, onOutput, prunab
       <p className="ga-preview">{tt("Finds dropped stashes, commits lost by a reset or rebase and file contents that were staged but never committed.")}</p>
       <div className="ga-buttons"><button disabled={disabled} onClick={() => void recover()}>{tt("Recover lost objects…")}</button>{lost && <button onClick={() => openPath(lost.folder)}>{tt("Open lost-found folder")}</button>}</div>
       {lost && (lost.commits.length === 0 ? <p className="ga-preview">{tt("No lost commits.")}</p> : <div className="ga-list">{lost.commits.map((commit) => <div className="ga-item" key={commit.id}><div><b>{commit.subject || commit.id.slice(0, 12)}</b><code>{commit.id.slice(0, 12)}</code>{commit.stash && <span className="ga-badge">{tt("Dropped stash")}</span>}<small>{commit.author} · {new Date(commit.time * 1000).toLocaleString()}</small></div><button disabled={disabled} onClick={() => void recoverCommit(commit.id, commit.stash)}>{tt("Create branch…")}</button></div>)}{lost.more > 0 && <p className="ga-preview">{tt("And {count} more in the lost-found folder.", { count: lost.more })}</p>}</div>)}
+    </div>
+    <div className="ga-form"><h3>{tt("Repository hooks")}</h3>
+      <p className="ga-preview">{hooksMode === "none" ? tt("This repository has no hooks.") : tt("Hooks are programs that Git runs at a commit, merge, push and similar steps. Allow them only in a repository you trust. Its worktrees share the choice; a submodule has its own.")}</p>
+      {hooksMode !== "none" && hooks && <><small className="ga-preview">{hooks.events.join(", ")}</small><label className="ga-check"><input type="checkbox" checked={hooksMode === "on"} disabled={disabled} onChange={(e) => void setGitHooks(hooks, e.target.checked).catch((error) => setError(String(error)))} />{tt("Run repository hooks")}</label></>}
     </div>
     <div className="ga-form"><h3>{tt("Configuration")}</h3>
       <div className="ga-buttons"><button onClick={() => A.editPaths([overview.config])}>{tt("Edit .git/config")}</button><button onClick={() => A.editPaths([overview.exclude])}>{tt("Edit local ignore rules")}</button>{overview.globalConfig && <button onClick={() => A.editPaths([overview.globalConfig!])}>{tt("Edit global Git config")}</button>}<button onClick={() => openPath(overview.gitDir)}>{tt("Open Git folder")}</button></div>

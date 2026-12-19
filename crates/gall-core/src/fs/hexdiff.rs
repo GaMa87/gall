@@ -42,6 +42,7 @@ fn skip_shared_hole(a: &mut std::fs::File, b: &mut std::fs::File, pos: u64, shor
         return pos;
     };
     let next_data = |f: &std::fs::File| -> Option<u64> {
+        // SAFETY: lseek takes no pointers; the descriptor belongs to the borrowed open file.
         let r = unsafe { libc::lseek(f.as_raw_fd(), off, SEEK_DATA) };
         if r >= 0 {
             Some((r as u64).min(short))

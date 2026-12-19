@@ -163,7 +163,6 @@ function MenuList({ items, anchor, onClose, depth = 0, active = true, onBack, st
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, kb, depth, onClose, active, subKb, onBack]);
 
   return (

@@ -1434,7 +1434,8 @@ export async function compareFolderWithOther(b: number, dir: FileEntry) {
   const same = join(activePath(o), dir.name);
   const r = await api.pathResolve(same).catch(() => null);
   const other = r?.exists && r.isDir && r.path !== dir.path ? r.path : activePath(o);
-  b === 0 ? compareFolders(dir.path, other) : compareFolders(other, dir.path);
+  if (b === 0) compareFolders(dir.path, other);
+  else compareFolders(other, dir.path);
 }
 
 /** The "Compare" command: two selected files, or the focused file vs. the other browser. */
@@ -1450,7 +1451,8 @@ export async function compareSelection(b: number) {
   if (!one) return notify(tt("Select two files to compare (or one, to compare with the other panel)"), "warn");
   const partner = (await otherPanelPartner(b, one)) ?? (await pickCompareFile(b, one));
   if (!partner) return;
-  b === 0 ? compare(fileSrc(one.path), fileSrc(partner)) : compare(fileSrc(partner), fileSrc(one.path));
+  if (b === 0) compare(fileSrc(one.path), fileSrc(partner));
+  else compare(fileSrc(partner), fileSrc(one.path));
 }
 
 /** No partner in the other panel: let the user choose one, starting in the other panel's folder. */
@@ -1525,7 +1527,8 @@ export function compareMenu(b: number, entry: FileEntry, inRepo: boolean): MenuI
       { label: other ? tt("Other panel: {other}", { other }) : tt("Other panel (same name)"), shortcut: "Ctrl+Shift+D", run: async () => {
           const partner = (await otherPanelPartner(b, entry)) ?? (await pickCompareFile(b, entry));
           if (!partner) return;
-          b === 0 ? compare(fileSrc(entry.path), fileSrc(partner)) : compare(fileSrc(partner), fileSrc(entry.path));
+          if (b === 0) compare(fileSrc(entry.path), fileSrc(partner));
+          else compare(fileSrc(partner), fileSrc(entry.path));
         } },
       { label: "Clipboard", run: () => compareWithClipboard(entry.path) },
       { label: inRepo ? tt("Git HEAD (my changes)") : tt("Git HEAD (not in a repository)"), disabled: !inRepo, run: () => compareGitFile(entry.path) },

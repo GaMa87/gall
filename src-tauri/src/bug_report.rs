@@ -1,5 +1,6 @@
 //! Local report preparation; publication remains an explicit browser action.
 use gall_core::diagnostics::{sanitize, Diagnostics};
+use gall_core::util::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
@@ -244,11 +245,13 @@ pub fn record(kind: &str, message: &str) {
     }
 }
 pub fn clean() {
-    if let Ok(mut clipboard) = REPORT_CLIPBOARD.lock() {
+    {
+        let mut clipboard = REPORT_CLIPBOARD.locked();
         clipboard.take();
     }
     if let Some(d) = DIAGNOSTICS.get() {
-        if let Ok(mut d) = d.lock() {
+        {
+            let mut d = d.locked();
             d.clean();
         }
     }
@@ -256,7 +259,8 @@ pub fn clean() {
 /// Undoes [`clean`] when the process was not actually left (a failed update install).
 pub fn reopen() {
     if let Some(d) = DIAGNOSTICS.get() {
-        if let Ok(mut d) = d.lock() {
+        {
+            let mut d = d.locked();
             d.reopen();
         }
     }
@@ -301,13 +305,14 @@ pub fn bug_report_record_many(entries: Vec<(String, String)>) {
 pub fn bug_report_status() -> bool {
     DIAGNOSTICS
         .get()
-        .and_then(|d| d.lock().ok())
+        .map(|d| d.locked())
         .is_some_and(|d| d.previous.unclean)
 }
 #[tauri::command]
 pub fn bug_report_dismiss() {
     if let Some(d) = DIAGNOSTICS.get() {
-        if let Ok(mut d) = d.lock() {
+        {
+            let mut d = d.locked();
             d.previous.unclean = false;
         }
     }
@@ -322,11 +327,7 @@ pub fn bug_report_prepare(
     snapshot: Snapshot,
     previous: bool,
 ) -> Result<Report, String> {
-    let d = DIAGNOSTICS
-        .get()
-        .ok_or("Diagnostics unavailable")?
-        .lock()
-        .map_err(|_| "Diagnostics unavailable")?;
+    let d = DIAGNOSTICS.get().ok_or("Diagnostics unavailable")?.locked();
     let session = if previous { &d.previous } else { &d.current };
     let previous_unclean = d.previous.unclean;
     let metadata = session.identity.clone();
@@ -578,9 +579,7 @@ pub async fn bug_report_copy_text(text: String) -> Result<(), String> {
         return Err("Report exceeds clipboard limit".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let mut clipboard = REPORT_CLIPBOARD
-            .lock()
-            .map_err(|_| "Report clipboard unavailable")?;
+        let mut clipboard = REPORT_CLIPBOARD.locked();
         if clipboard.is_none() {
             *clipboard =
                 Some(arboard::Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?);
@@ -604,9 +603,7 @@ pub async fn bug_report_copy_screenshot(png: Vec<u8>) -> Result<ScreenshotSize, 
             width: image.width(),
             height: image.height(),
         };
-        let mut clipboard = REPORT_CLIPBOARD
-            .lock()
-            .map_err(|_| "Report clipboard unavailable")?;
+        let mut clipboard = REPORT_CLIPBOARD.locked();
         if clipboard.is_none() {
             *clipboard =
                 Some(arboard::Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?);

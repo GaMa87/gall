@@ -78,7 +78,9 @@ unsafe fn on_message(
         .and_then(|a| a.AdditionalObjects())
     {
         let mut n = 0u32;
-        let _ = objects.Count(&mut n);
+        if let Err(e) = objects.Count(&mut n) {
+            log::warn!("dropped files could not be counted: {e}");
+        }
         for i in 0..n {
             let Ok(obj) = objects.GetValueAtIndex(i) else {
                 continue;

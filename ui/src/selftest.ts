@@ -664,6 +664,7 @@ export async function runSelfTest() {
     return;
   }
   if (mode === "themed-select") return (await import("./selftestThemedSelect")).runThemedSelectSelfTest(gitSelftest);
+  if (mode === "git-hooks") return (await import("./selftestGitHooks")).runGitHooksSelfTest(gitSelftest);
   if (mode === "git-submodules") return (await import("./selftestGitSubmodules")).runGitSubmodulesSelfTest(gitSelftest);
   if (mode === "git-rebase-submodules") return (await import("./selftestGitWorkspace")).runGitRebaseSubmodulesSelfTest(gitSelftest);
   if (mode === "git-compare") return runGitCompareSelfTest();
@@ -2745,7 +2746,8 @@ async function runGitCompareSelfTest() {
     const reflog = ".gg-reflog:last-of-type input";
     const graphRows = () => $$(".git-graph-lines .gg-row");
     key("g", {}, pane(0));
-    log(!!await until(() => graphRows().length === 4 && $(scope) && !($(scope) as HTMLInputElement).checked), "commit picker starts with repository history");
+    // The first Git call of a cold start on Windows can take longer than the default wait.
+    log(!!await until(() => graphRows().length === 4 && $(scope) && !($(scope) as HTMLInputElement).checked, 12000), "commit picker starts with repository history");
     const head = graphRows()[0]?.getAttribute("data-commit");
     log(!$(".git-graph-lines")?.textContent?.includes("reflog-only commit"), "reflog commits are hidden by default");
     click($(reflog)!);
@@ -2801,8 +2803,9 @@ async function runGitCompareSelfTest() {
     key("r", {}, $(".git-graph"));
     log(!($(reflog) as HTMLInputElement)?.checked, "r does not toggle reflog with Vim disabled");
     key("j", {}, $(".git-graph"));
-    await sleep(100);
-    log(graphRows()[0]?.classList.contains("selected"), "j does not navigate with Vim disabled");
+    log(!!await until(() => graphRows()[1]?.classList.contains("selected")), "j selects the next commit in the Explorer profile too");
+    key("k", {}, $(".git-graph"));
+    log(!!await until(() => graphRows()[0]?.classList.contains("selected")), "k selects the previous commit in the Explorer profile too");
     const search = $(".git-graph .gg-search");
     search?.focus();
     key("ArrowDown", {}, search);
@@ -3391,6 +3394,18 @@ export async function runDesignShots() {
       `${style.backgroundSize}, ${style.backgroundPosition}, shadow: ${style.boxShadow}`,
     );
   };
+  const checkStarCard = (rootSelector: string, name: string) => {
+    const card = $(`${rootSelector} .about-star`);
+    const btn = $(`${rootSelector} .about-star-btn`);
+    if (!card || !btn) {
+      log(false, `${name} GitHub star card and button are visible`);
+      return;
+    }
+    const cardRect = card.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    const fits = cardRect.width > 120 && btnRect.width > 40 && btnRect.right <= cardRect.right + 1 && btnRect.left >= cardRect.left - 1;
+    log(fits, `${name} GitHub star card and button fit without clipping`, `card=${Math.round(cardRect.width)}px, btn=${Math.round(btnRect.width)}px`);
+  };
   await win.unmaximize().catch(() => {});
   await setWindowSize(1280, 820);
   await win.center().catch(() => {});
@@ -3404,12 +3419,16 @@ export async function runDesignShots() {
       A.openOverlay({ type: "settings", section });
       await until(() => $(".settings"), 2000);
       await sleep(350);
-      if (section === "about") checkSupportQr(".settings .settings-support .about-support-qr", `Settings (${theme})`);
+      if (section === "about") {
+        checkSupportQr(".settings .settings-support .about-support-qr", `Settings (${theme})`);
+        checkStarCard(".settings", `Settings (${theme})`);
+      }
       await shot(`settings-${theme}-${section}`);
     }
     A.openOverlay({ type: "about" });
     await sleep(400);
     checkSupportQr(".about-win .about-support-qr", `About (${theme})`);
+    checkStarCard(".about-win", `About (${theme})`);
     await shot(`about-${theme}`);
     A.openOverlay({ type: "welcome" });
     for (let i = 0; i < 5; i++) {
@@ -4055,6 +4074,19 @@ async function runKeyboardSelfTest() {
     log(rowNames(0).join(",") === "Documents", "ordinary typing still filters rather than invoking vim keys");
     key("Escape");
     await until(() => rowNames(0).length > 1);
+    // Mouse users: the filter button in the header opens the same filter, from the other browser too.
+    key("Tab");
+    await until(() => getState().session!.activeBrowser === 1);
+    const filterBtn = $(".fp-heading .fp-filter", browserEl(0)!);
+    await shot("keyboard-filter-folded");
+    if (filterBtn) mouse(filterBtn, "click");
+    const typing = await until(() => $(".quick-filter.typing", browserEl(0)!) && getState().session!.activeBrowser === 0);
+    log(!!filterBtn && !!typing && !$(".fp-filter", browserEl(0)!), "header filter button opens into the quick filter in its browser", `active=${getState().session!.activeBrowser} focus=${document.activeElement?.className}`);
+    for (const letter of "Doc") { key(letter, {}, document.activeElement as HTMLElement); await sleep(60); }
+    log(rowNames(0).join(",") === "Documents", "typing after the filter button filters that folder", rowNames(0).join(","));
+    await shot("keyboard-filter-button");
+    key("Escape");
+    log(!!(await until(() => !$(".quick-filter", browserEl(0)!) && rowNames(0).length > 1 && $(".fp-heading .fp-filter", browserEl(0)!))), "Esc folds the filter back into the button");
     await selectRow(0, "Documents");
     key("Insert");
     await sleep(120);
@@ -4933,7 +4965,8 @@ async function runBugReportSelfTest(textOnly = false, entryOnly = false) {
     if (!stopRecording) throw new Error("Missing Stop recording control");
     key("Enter", { ctrlKey: true, shiftKey: true }, document.body);
     const video = await until(() => $(".report-attachment video") as HTMLVideoElement, 12000);
-    log(!!video, "global keyboard stop works outside the controls with Vim keys disabled and creates a local clip");
+    log(!!video, "global keyboard stop works outside the controls with Vim keys disabled and creates a local clip",
+      video ? undefined : `capture: ${$(".report-capture")?.textContent ?? "closed"}; report: ${$(".bug-report [role='alert']")?.textContent ?? $(".bug-report")?.textContent?.slice(0, 300) ?? "closed"}`);
     if (video) {
       await until(() => video.src.startsWith("blob:"));
       await video.play();

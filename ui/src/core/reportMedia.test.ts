@@ -31,6 +31,7 @@ describe("Gall-only recorder lifecycle", () => {
     ondataavailable?: (event: { data: Blob }) => void;
     onstop?: () => void;
     onerror?: () => void;
+    // oxlint-disable-next-line typescript/no-this-alias -- the test keeps the recorder the code under test creates
     constructor() { latest = this; }
     start() { this.state = "recording"; }
     stop() {

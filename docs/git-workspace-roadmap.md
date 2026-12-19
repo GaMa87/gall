@@ -44,7 +44,7 @@ or a hosting/editor integration; there is no inactive placeholder claiming suppo
 | Commit inspection | Implemented | Full message, author/committer/dates, parents, changed files and line counts; colored per-file patch; merge-parent selection; arbitrary two-revision comparison | No rich Markdown/issue links, annotated-tag detail sheet, signature verification or persistent reviewed-file markers |
 | File archaeology | Limited | Historical text, rename-aware file history, line blame and navigation from a blamed line to its commit | History UI loads 200 entries; file previews are bounded, blame is text-only and limited to 1 MiB/10,000 displayed lines; no in-editor CodeLens, hover or heatmap |
 | Comparison picker | Implemented | `= g` and file menu use the same graph; `= h` compares HEAD; comparison selection never switches files | Working-file lookup uses its current path; absence at that path reports an error |
-| Working Changes | Implemented | Staged/unstaged groups, file/all stage/unstage, index-only and initial commits, amend, recoverable unstaged-file discard, untracked ignore/exclude | No commit-template/signoff/trailer/spellcheck settings or arbitrary commit option editor; hooks and signing disabled |
+| Working Changes | Implemented | Staged/unstaged groups, file/all stage/unstage, index-only and initial commits, amend, recoverable unstaged-file discard, untracked ignore/exclude | No commit-template/signoff/trailer/spellcheck settings or arbitrary commit option editor; signing disabled, hooks run when allowed for the repository |
 | Partial staging | Limited | Select individual changes or whole hunks and stage/unstage against a checked snapshot, preserving working contents | Ordinary tracked text only; whole-file fallback for added/deleted/renamed/binary/mode/no-final-newline or large patches; no selected-line discard |
 | Checkout | Implemented | Explicit branch/detached checkout; dirty preparation with stash/commit/discard; retained detached commits/recovery stash | No keep-dirty/three-way checkout mode; filters/submodules and active operations restrict switching |
 | Branches and tags | Limited | Local branch create/rename/delete-merged, upstream setting, local lightweight/annotated tag create/delete | No orphan-branch UI, forced unmerged deletion, arbitrary remote-ref deletion, signed tags or tag push; tag descriptions are entered at creation |
@@ -82,7 +82,7 @@ Working Changes diff (WN-35): in the diff, `]` and `[` jump to the next or previ
 (moving extends it over the changed lines, `Esc` ends it), `x` toggles one line, and Space or Enter stages the chosen lines
 (unstages in the Staged list); with nothing chosen Space acts on the hunk under the cursor. `d` discards the chosen lines
 (or the hunk) from an unstaged file after a confirmation; the whole file is first saved as a hidden recovery reference
-under `refs/gall/recovery`, and the same stale-diff token checks as staging apply. With the mouse: the checkbox of a line
+under `refs/gall/recovery-log`, and the same stale-diff token checks as staging apply. With the mouse: the checkbox of a line
 toggles it, Shift+click extends from the last click, the hunk header button selects the hunk, and a file row can be dragged
 between the Staged and Unstaged lists. The keystroke count of benchmark scenario 1 on this flow is in the baseline below; there is no
 automated check of the line discard from the UI (the backend has a test; the keys and the dialog are untested).

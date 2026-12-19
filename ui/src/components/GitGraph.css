@@ -209,9 +209,13 @@
 .gg-worktree-item { position: relative; }
 .gg-worktree-item.compare-first { outline: 1px dashed var(--accent); outline-offset: -1px; }
 .gg-worktree-main { text-align: left; }
-.gg-worktree-actions { position: absolute; top: 6px; right: 8px; display: none; gap: 4px; }
+/* Open and Remove are two icons in the top corner; the name line keeps their width free and wraps instead of running under them. */
+.gg-side-row.gg-worktree-main > span:first-child { padding-inline-end: 54px; }
+.gg-worktree-actions { position: absolute; top: 7px; right: 12px; display: none; gap: 2px; padding: 1px; border-radius: var(--radius-sm); background: var(--bg-2); }
 .gg-worktree-item:hover .gg-worktree-actions, .gg-worktree-item:focus-within .gg-worktree-actions { display: flex; }
-.gg-worktree-actions button { padding: 2px 8px; font-size: 10px; }
+.gg-worktree-actions button { display: grid; place-items: center; width: 22px; height: 20px; padding: 0; border: 0; line-height: 1; background: transparent; box-shadow: none; color: var(--readable-fg-dim, var(--fg-dim)); }
+.gg-worktree-actions button:hover:not(:disabled), .gg-worktree-actions button:focus-visible { background: var(--accent-soft); color: var(--readable-fg, var(--fg)); }
+.gg-worktree-actions button:disabled { opacity: .35; }
 /* Submodules tab: rows like the Worktrees tab. The name has the first line to itself; below it the changes
    sit in one corner and the branch, tag or commit in the other. */
 .gg-repo-item { position: relative; }

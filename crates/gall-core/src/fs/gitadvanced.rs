@@ -7,8 +7,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::process::Command;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -83,7 +81,7 @@ pub enum Request {
         destination: String,
     },
     /// Like `RemoveWorktree` for one with local changes: they are first kept under
-    /// `refs/gall/recovery`. `ignored` also deletes ignored files.
+    /// `refs/gall/recovery-log`. `ignored` also deletes ignored files.
     RemoveWorktreeWithSnapshot {
         destination: String,
         ignored: bool,
@@ -892,6 +890,7 @@ fn snapshot_once(path: &Path, commit: Option<&str>) -> Result<AdvancedSnapshot> 
     // processes in a row. A work tree change during the load still changes the token of
     // the repository snapshot, so an action that starts from this snapshot is refused.
     let repo = &repository;
+    super::gitkeep::settle(repo);
     let before = super::gitrepository::light_token(repo)?;
     let (state, worktrees, submodules, bisect, notes) = std::thread::scope(|scope| {
         let worktrees = scope.spawn(|| worktrees(repo));
@@ -946,19 +945,7 @@ fn snapshot_once(path: &Path, commit: Option<&str>) -> Result<AdvancedSnapshot> 
 }
 
 fn stop(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .creation_flags(0x08000000)
-            .output();
-    }
-    let _ = child.kill();
+    crate::util::process::kill_tree(child);
     let _ = child.wait();
 }
 
@@ -989,11 +976,8 @@ pub(super) fn run_idle(
     }
     let mut command = super::gitexec::command(path, super::gitstatus::program());
     command
-        .args(["--no-pager", "-c", "core.fsmonitor=false", "-c"])
-        .arg(format!(
-            "core.hooksPath={}",
-            super::gitexec::null_device(path)
-        ))
+        .args(["--no-pager", "-c", "core.fsmonitor=false"])
+        .args(super::githooks::switches(path, args))
         .args([
             "-c",
             "protocol.ext.allow=never",
@@ -1646,20 +1630,7 @@ const SYNC_RECOVERY: &str = "Gall recovery before submodule sync";
 /// Keeps the HEAD of `checkout` and its tracked edits (index and work tree) as recovery
 /// references, then drops the edits so the switch that follows cannot be refused by them.
 fn discard_submodule_edits(checkout: &Path) -> Result<()> {
-    let keep = |id: &str| {
-        git(
-            checkout,
-            &[
-                "update-ref",
-                "--no-deref",
-                "--create-reflog",
-                "-m",
-                SYNC_RECOVERY,
-                &format!("refs/gall/recovery/{id}"),
-                id,
-            ],
-        )
-    };
+    let keep = |id: &str| super::gitgraph::retain_commit(checkout, id, SYNC_RECOVERY);
     let head = git(checkout, &["rev-parse", "--verify", "HEAD"])?;
     keep(head.trim())?;
     let saved = git(checkout, &["stash", "create", SYNC_RECOVERY])?;
@@ -1749,7 +1720,7 @@ fn sync_level(
         let shown = format!("{label}{}", module.path);
         let (moved, _) = update_submodule(repo, &module, force, cancel, progress).map_err(|e| {
             fail(format!(
-                "{shown}: {e}. Submodules updated before it stay updated; run the sync again after fixing this. Edits dropped by a forced sync are kept in refs/gall/recovery"
+                "{shown}: {e}. Submodules updated before it stay updated; run the sync again after fixing this. Edits dropped by a forced sync are kept in the log of refs/gall/recovery-log"
             ))
         })?;
         if moved {
@@ -1825,15 +1796,7 @@ fn recover_head(path: &Path) -> Result<()> {
             .to_owned(),
     };
     let head = head.as_str();
-    git(
-        path,
-        &[
-            "update-ref",
-            "--no-deref",
-            &format!("refs/gall/recovery/{head}"),
-            head,
-        ],
-    )?;
+    super::gitgraph::retain_commit(path, head, "Gall recovery")?;
     Ok(())
 }
 
@@ -2285,7 +2248,7 @@ fn quick_worktree(
         known.iter().any(|path| path == candidate)
     })?;
     let made = create_parents(&place)?;
-    let add = || -> Result<PathBuf> {
+    let add = || -> Result<(PathBuf, Option<String>)> {
         let place = new_destination(&place.to_string_lossy())?;
         let text = place
             .to_str()
@@ -2304,11 +2267,15 @@ fn quick_worktree(
             }
             WorktreeSource::Commit { .. } => args.extend(["--detach", "--", &destination, &commit]),
         }
-        run(p, &args, cancel, progress, 1024 * 1024)?;
-        Ok(place)
+        let hook_failure = super::githooks::checkout_result(
+            p,
+            run(p, &args, cancel, progress, 1024 * 1024),
+            || place.join(".git").is_file(),
+        )?;
+        Ok((place, hook_failure))
     };
-    let place = add().inspect_err(|_| remove_empty(&made))?;
-    let mut warnings = Vec::new();
+    let (place, hook_failure) = add().inspect_err(|_| remove_empty(&made))?;
+    let mut warnings: Vec<String> = hook_failure.into_iter().collect();
     if let Err(error) = hide_nested(&main, &common, &place, &known) {
         warnings.push(error.to_string());
     }
@@ -3301,9 +3268,7 @@ fn remove_with_snapshot(
         })
     });
     match (removed, kept) {
-        (Ok(output), Some(id)) => Ok(format!(
-            "{output}\nLocal changes are kept in refs/gall/recovery/{id}"
-        )),
+        (Ok(output), Some(id)) => Ok(format!("{output}\nLocal changes are kept as snapshot {id}")),
         (Ok(output), None) => Ok(output),
         (Err(error), None) => Err(error),
         (Err(error), Some(id)) => {
@@ -3312,7 +3277,7 @@ fn remove_with_snapshot(
                 return Err(error);
             }
             Err(fail(format!(
-                "{error}\nThe local changes of the worktree are kept in refs/gall/recovery/{id}"
+                "{error}\nThe local changes of the worktree are kept as snapshot {id}"
             )))
         }
     }
@@ -3482,7 +3447,14 @@ pub fn execute(
                 args.push("--detach");
             }
             args.extend(["--", destination, &target]);
-            let output = invoke(&args).inspect_err(|_| remove_empty(&made))?;
+            let mut output = String::new();
+            let result = invoke(&args).map(|text| output = text);
+            let reached = || place.join(".git").is_file();
+            if let Some(message) = super::githooks::checkout_result(p, result, reached)
+                .inspect_err(|_| remove_empty(&made))?
+            {
+                output = message;
+            }
             let known: Vec<PathBuf> = state
                 .worktrees
                 .iter()
@@ -3769,15 +3741,7 @@ pub fn execute(
             }
             if let Ok(old) = git(p, &["rev-parse", "--verify", "refs/notes/commits"]) {
                 let old = old.trim();
-                git(
-                    p,
-                    &[
-                        "update-ref",
-                        "--no-deref",
-                        &format!("refs/gall/recovery/notes-{old}"),
-                        old,
-                    ],
-                )?;
+                super::gitgraph::retain_commit(p, old, "Gall recovery")?;
             }
             if message.trim().is_empty() {
                 invoke(&[
@@ -4324,15 +4288,7 @@ mod tests {
             git(root, &["rev-parse", "HEAD"]).unwrap().trim(),
             commits[5]
         );
-        assert_eq!(
-            git(
-                root,
-                &["rev-parse", &format!("refs/gall/recovery/{}", commits[5])]
-            )
-            .unwrap()
-            .trim(),
-            commits[5]
-        );
+        assert!(super::super::gitkeep::recovered(root, &commits[5]));
     }
 
     #[test]
@@ -4600,15 +4556,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(
-            git(
-                root,
-                &["rev-parse", &format!("refs/gall/recovery/notes-{old_note}")]
-            )
-            .unwrap()
-            .trim(),
-            old_note
-        );
+        assert!(super::super::gitkeep::recovered(root, old_note));
         let outputs = tempfile::tempdir().unwrap();
         let patch = outputs.path().join("second.patch");
         let patch = patch.to_str().unwrap().to_owned();
@@ -5360,7 +5308,8 @@ mod tests {
         act(&clone, Request::SyncSubmodules { force: true }).unwrap();
         assert_eq!(git(&leaf, &["rev-parse", "HEAD"]).unwrap().trim(), leaf_one);
         assert_eq!(fs::read_to_string(leaf.join("leaf.txt")).unwrap(), "one\n");
-        let kept = git(&leaf, &["for-each-ref", "refs/gall/recovery/"]).unwrap();
+        let kept =
+            super::super::gitkeep::kept(&leaf, super::super::gitkeep::Log::Recovery).join("\n");
         assert_eq!(kept.lines().count(), 2, "{kept}");
         let saved = kept
             .lines()
@@ -6541,14 +6490,10 @@ mod tests {
         assert!(Path::new(recovered_modules)
             .join("module with spaces/HEAD")
             .is_file());
-        let id = result.rsplit('/').next().unwrap().trim();
+        let id = result.rsplit(' ').next().unwrap().trim();
         assert!(!place.exists());
         assert_eq!(
-            git(
-                root,
-                &["show", &format!("refs/gall/recovery/{id}:parent.txt")]
-            )
-            .unwrap(),
+            git(root, &["show", &format!("{id}:parent.txt")]).unwrap(),
             "local parent edit\n"
         );
     }
@@ -6614,14 +6559,10 @@ mod tests {
         .unwrap();
         let message = remove(true).unwrap();
         assert!(!place.exists());
-        let id = message.rsplit('/').next().unwrap().trim().to_owned();
+        let id = message.rsplit(' ').next().unwrap().trim().to_owned();
         let files = git(p, &["ls-tree", "-r", "--name-only", &format!("{id}^3")]).unwrap();
         assert!(files.contains("new.txt") && files.contains(".gitignore"));
-        assert!(git(
-            p,
-            &["rev-parse", "--verify", &format!("refs/gall/recovery/{id}")]
-        )
-        .is_ok());
+        assert!(super::super::gitkeep::recovered(p, &id));
         assert!(git(p, &["stash", "list"]).unwrap().is_empty());
         assert!(git(p, &["rev-parse", "--verify", "refs/heads/kept"]).is_ok());
         // Never the main worktree.

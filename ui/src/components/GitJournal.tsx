@@ -21,6 +21,7 @@ export function GitJournal({ path, revision, busy, onJump, onClose }: Props) {
     const ticket = ++request.current;
     invoke<JournalView>("git_journal", { path }).then((value) => { if (ticket === request.current) { setView(value); setError(""); } }).catch((e) => { if (ticket === request.current) setError(String(e)); });
   }, [path]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
   useEffect(() => { setSelected(null); load(); return () => { request.current++; }; }, [load, revision]);
   useEffect(() => { root.current?.focus(); }, []);
   useEffect(() => { root.current?.querySelector(".gj-node.selected")?.scrollIntoView({ block: "nearest" }); }, [selected, view]);

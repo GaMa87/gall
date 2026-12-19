@@ -19,6 +19,29 @@ function openUrl(url: string) {
 
 const PLATFORM: Record<string, string> = { linux: "Linux", windows: "Windows", macos: "macOS" };
 
+function StarCard() {
+  return (
+    <section className="about-star">
+      <span className="about-star-badge" aria-hidden="true">
+        <Icon name="star" size={18} />
+      </span>
+      <div className="about-star-copy">
+        <b>{tt("Star Gall on GitHub")}</b>
+        <p>{tt("Gall is free and open source. A star helps more people find it.")}</p>
+      </div>
+      <button
+        className="btn about-star-btn"
+        onClick={() => openUrl(SOURCE_URL)}
+        title={SOURCE_URL}
+      >
+        <Icon name="star" size={14} />
+        <span>{tt("Star")}</span>
+        <Icon name="open" size={13} />
+      </button>
+    </section>
+  );
+}
+
 function SupportCard({ quiet = false }: { quiet?: boolean }) {
   return (
     <section className={`about-support${quiet ? " settings-support" : ""}`}>
@@ -112,11 +135,15 @@ export function AboutInfo({ full = false }: { full?: boolean }) {
 
       {full ? (
         <>
+          <StarCard />
           <h4 className="about-section">{tt("Tips & tricks")}</h4>
           <FeaturedTips />
         </>
       ) : (
-        <SupportCard />
+        <>
+          <StarCard />
+          <SupportCard />
+        </>
       )}
 
       {full ? (

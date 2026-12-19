@@ -217,7 +217,7 @@ npm install && npm install --prefix ui
 npm run dev          # run with hot reload
 npm run build        # release build + installers in target/release/bundle/
 npm test             # Rust + UI unit tests
-npm run lint         # fmt, clippy, typecheck
+npm run lint         # fmt, clippy, typecheck, UI lint
 ./scripts/selftest.sh   # end-to-end UI test of a debug build
 ```
 
@@ -380,8 +380,8 @@ Everything works via buttons and context menus; contextual lazygit-style shortcu
 - Loads 200 commits initially (**Load 200 more** up to 20,000); filter by branch/tag or include unreachable commits with **Reflog** (off by default). Orange `T` markers indicate tags with background origin status checks.
 - Selecting commits, searching, filtering, and opening diffs never alter `HEAD` or disk files. Click a commit and Ctrl+click another (Cmd+click on macOS) to compare the two; Alt+click, or `Ctrl+E` on one commit and then on another, compares revisions too; merge commits let you pick which parent to diff against.
 - Move between panels with `h`/`l` (or `Tab`/`Shift+Tab` without Vim), switch sidebar tabs with `[`/`]`, copy commit metadata/diffs/URLs with `y`, and open Tools tabs directly (`b` bisect, `w` worktrees, `x` default).
-- **Checkout…** is always explicit. With local edits, choose **Stash** (includes untracked), **Commit**, or **Discard** (double confirmation; saves a recovery copy under `refs/gall/recovery/`). Detached HEAD states are also preserved under `refs/gall/recovery/`.
-- Gall keeps recovery copies, undo records and per-branch unfinished work as ordinary Git references under `refs/gall/`. This is deliberate: a reference keeps the saved commits safe from Git garbage collection. Other tools that show all references, such as `git log --all`, can therefore show them.
+- **Checkout…** is always explicit. With local edits, choose **Stash** (includes untracked), **Commit**, or **Discard** (double confirmation; saves a recovery copy in the log of `refs/gall/recovery-log`). Detached HEAD states are also preserved in the log of `refs/gall/recovery-log`.
+- Gall keeps recovery copies, undo records and per-branch unfinished work in the reflogs of `refs/gall/recovery-log` and `refs/gall/undo-log`, and sets `gc.refs/gall/*.reflogExpire` and `reflogExpireUnreachable` to `never` in the repository, so `git gc` keeps them. Tools that show all references, such as `git log --all` or GitLens, do not show them; **Reflog** in the Git graph and `git log --reflog` do. Clearing all reflogs by hand (`git reflog expire --expire=now --all`) also removes these copies, as it does older stashes. References that earlier versions left behind are moved when the repository is opened in the Git window.
 
 </details>
 
@@ -397,7 +397,7 @@ Everything works via buttons and context menus; contextual lazygit-style shortcu
 <details>
 <summary><b>Branches, stashes, remotes, conflicts &amp; conflict forecast</b></summary>
 
-- Create/rename/delete merged branches, set upstreams, create lightweight or annotated tags, and run merge, rebase, cherry-pick, revert, or soft/mixed/hard reset. History rewrites retain the prior `HEAD` under `refs/gall/recovery/` until completion; hard reset refuses untracked/ignored files.
+- Create/rename/delete merged branches, set upstreams, create lightweight or annotated tags, and run merge, rebase, cherry-pick, revert, or soft/mixed/hard reset. History rewrites retain the prior `HEAD` in the log of `refs/gall/undo-log`; hard reset refuses untracked/ignored files.
 - When creating a tag, select **Push tag to origin immediately** to publish it as soon as it is created. If the push fails, the local tag is available to retry from the Tags panel.
 - **Merge without committing** stages the merge and opens Working Changes when the merge is clean. To finish, stage any additional changes, enter your message, and choose **Commit merge**. For a conflicted merge, resolve the conflicts first and then open Working Changes.
 - **Conflicts:** In-progress operations show **Continue**, **Skip** (unavailable for merge), and **Abort**. Pick Ours, Theirs, or Both with a live Result preview, or **Edit** manually before marking resolved.
@@ -424,7 +424,7 @@ Everything works via buttons and context menus; contextual lazygit-style shortcu
 - **Reflog &amp; Undo:** `H` searches reflog + Gall operations (`R` creates branch or resets). `u` undoes the last Gall Git operation (`Ctrl+R` redoes; `U` opens the 100-operation / 4-week timeline with preview). Undo never overwrites dirty local files.
 - **Searching commits &amp; multi-commit selection:** `/` filters loaded commits and searches full history with prefixes (`a:` author, `g:` message, `f:` path, `s:` added/removed text — combinable like `a:ana f:src/login`). Select multiple commits with `Space`/`v` (or Ctrl/Shift-click) to cherry-pick (`C`/`V`), copy (`y`), or save a patch (`Y`).
 - **Image diffs &amp; Tools:** Changed images in commits or Working Changes open in the four-mode image diff (`1`–`4`; SVG starts in text diff). **Tools** provides Repository init/clone, Worktrees, Submodules, manual Bisect, Patch apply/export, and Commit notes.
-- **Safety &amp; limits:** Gall creates unsigned commits and disables repository hooks. Content-filter/LFS repos and submodule worktrees restrict mutating index/history operations while keeping inspection tools available. Full matrix: [docs/git-workspace-roadmap.md](docs/git-workspace-roadmap.md).
+- **Safety &amp; limits:** Gall creates unsigned commits. Repository hooks run only where you allow them: the first commit, reword, merge, push or other action that would run one asks, and **Run repository hooks** below the commit message or in **Repository tools › Maintenance** changes the answer. Content-filter/LFS repos and submodule worktrees restrict mutating index/history operations while keeping inspection tools available. Full matrix: [docs/git-workspace-roadmap.md](docs/git-workspace-roadmap.md).
 
 </details>
 

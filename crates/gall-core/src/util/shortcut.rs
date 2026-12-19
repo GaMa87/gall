@@ -35,6 +35,7 @@ mod windows_shortcut {
     struct Apartment(bool);
     impl Apartment {
         fn new() -> Result<Self> {
+            // SAFETY: COM initialization for this thread, balanced in `Drop` only when it succeeded.
             let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             // Tauri's blocking workers may already be initialized as MTA. ShellLink
             // works in that apartment too, but we must not uninitialize its owner.
@@ -48,6 +49,7 @@ mod windows_shortcut {
     impl Drop for Apartment {
         fn drop(&mut self) {
             if self.0 {
+                // SAFETY: balances the successful CoInitializeEx in `new` on the same thread.
                 unsafe { CoUninitialize() };
             }
         }
@@ -73,17 +75,21 @@ mod windows_shortcut {
         let _apartment = Apartment::new()?;
         let mut path = path.to_path_buf();
         for _ in 0..16 {
+            // SAFETY: COM is initialized on this thread (`Apartment`).
             let link: IShellLinkW =
                 unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
                     .map_err(error)?;
             let persist: IPersistFile = link.cast().map_err(error)?;
+            // SAFETY: the NUL-terminated path outlives the call.
             unsafe { persist.Load(PCWSTR(wide(&path).as_ptr()), STGM_READ) }.map_err(error)?;
             let mut args = vec![0u16; 32768];
+            // SAFETY: `args` is a writable buffer; the method takes its length from the slice.
             unsafe { link.GetArguments(&mut args) }.map_err(error)?;
             if args[0] != 0 {
                 return Ok(None);
             }
             let mut target = vec![0u16; 32768];
+            // SAFETY: `target` is writable for its length; a null find-data pointer is allowed.
             unsafe { link.GetPath(&mut target, std::ptr::null_mut(), 0) }.map_err(error)?;
             let len = target.iter().position(|&c| c == 0).unwrap_or(target.len());
             if len == 0 {
@@ -126,14 +132,18 @@ mod windows_shortcut {
         }
 
         fn save(path: &Path, target: &Path, args: Option<&str>) {
+            // SAFETY: the test initialized COM on this thread.
             let link: IShellLinkW =
                 unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.unwrap();
+            // SAFETY: the NUL-terminated path outlives the call.
             unsafe { link.SetPath(PCWSTR(wide(target).as_ptr())) }.unwrap();
             if let Some(args) = args {
                 let args: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
+                // SAFETY: `args` is NUL-terminated and outlives the call.
                 unsafe { link.SetArguments(PCWSTR(args.as_ptr())) }.unwrap();
             }
             let persist: IPersistFile = link.cast().unwrap();
+            // SAFETY: the NUL-terminated path outlives the call.
             unsafe { persist.Save(PCWSTR(wide(path).as_ptr()), true) }.unwrap();
         }
 
@@ -165,6 +175,7 @@ mod windows_shortcut {
         #[test]
         fn resolves_in_an_existing_multithreaded_apartment() {
             use windows::Win32::System::Com::COINIT_MULTITHREADED;
+            // SAFETY: initializes COM for this test thread, as the code under test expects.
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
                 .ok()
                 .unwrap();

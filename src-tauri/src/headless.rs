@@ -5,6 +5,7 @@
 use gall_core::fs::grep::{self, CaseMode, FileMatches, GrepOptions};
 use gall_core::fs::index::{FileIndex, IndexOptions};
 use gall_core::util::appdirs::AppDirs;
+use gall_core::util::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -247,7 +248,7 @@ fn grep_cmd(args: &[String], out: &mut dyn FnMut(String)) -> Result<(), String> 
     };
     let files: Mutex<Vec<FileMatches>> = Mutex::new(Vec::new());
     let stats = grep::grep(&dir, &pattern, &opts, &AtomicBool::new(false), &|fm| {
-        files.lock().unwrap().push(fm);
+        files.locked().push(fm);
     })?;
     let mut files = files.into_inner().unwrap();
     files.sort_by(|a, b| a.path.cmp(&b.path));

@@ -1,0 +1,47 @@
+# Coverage-guided fuzzing of the parsers that read input Gall does not control. Needs a
+# nightly toolchain and cargo-fuzz; see fuzz/README.md. Not part of the workspace build.
+[package]
+name = "gall-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tempfile = "3"
+gall-core = { path = "../crates/gall-core" }
+
+# Its own workspace, so the main workspace never builds it.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "drop_portal_client"
+path = "fuzz_targets/drop_portal_client.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "drop_portal_server"
+path = "fuzz_targets/drop_portal_server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exec_line"
+path = "fuzz_targets/exec_line.rs"
+test = false
+doc = false
+bench = false

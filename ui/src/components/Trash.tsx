@@ -12,6 +12,7 @@ import { controller } from "../state/controllers";
 import { getState, useStore } from "../state/store";
 import { FileIcon, Icon } from "./Icon";
 import { primaryMod } from "../core/keymap";
+import { singleFlight } from "../core/singleFlight";
 
 /**
  * Reads the trash. Network and FUSE drives can take most of a minute to answer, so the items on
@@ -122,7 +123,10 @@ export function TrashWindow() {
     });
   };
 
-  const run = async (f: () => Promise<void>) => {
+  // Enter held down must not restore or purge the same items twice: the buttons wait for
+  // `busy`, which the keys would only see after a render.
+  const [flight] = useState(singleFlight);
+  const run = (f: () => Promise<void>) => flight.run(async () => {
     setBusy(true);
     try {
       await f();
@@ -132,7 +136,7 @@ export function TrashWindow() {
       setBusy(false);
       load();
     }
-  };
+  });
 
   const restore = (list: TrashEntry[]) => list.length && run(async () => {
     // Also after a failure: part of the items may be restored.
@@ -151,7 +155,7 @@ export function TrashWindow() {
   });
 
   const purge = async (list: TrashEntry[]) => {
-    if (!list.length) return;
+    if (!list.length || flight.active) return;
     if (!(await A.confirm("Delete permanently?", `${what(list)} will be deleted and cannot be restored.`, "Delete", true))) return;
     run(async () => {
       await api.trashPurge(list.map((e) => e.id));
@@ -161,7 +165,7 @@ export function TrashWindow() {
 
   const empty = async () => {
     // Emptying also deletes what is not listed yet, so the count in the question must be complete.
-    if (partial || !items?.length) return;
+    if (partial || !items?.length || flight.active) return;
     if (!(await A.confirm("Empty the trash?", `${A.items(items.length)} (${formatSize(total)}) will be deleted and cannot be restored.`, "Empty trash", true))) return;
     run(async () => {
       await api.trashPurge([]);

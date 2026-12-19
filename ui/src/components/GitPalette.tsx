@@ -56,9 +56,9 @@ function GitPalette({ scope, source, current, canRun, onRun, onClose, start }: P
     if (item.command.action === "cherryPickTo") return [item.command.id, able && canPick(item) ? "pick" : "off"];
     return [item.command.id, able && !alwaysPicks(item.command.action) ? "run" : canPick(item) ? "pick" : able ? "run" : "off"];
     // The selection behind the palette cannot change while it is open.
-  })), [commands, source]); // eslint-disable-line react-hooks/exhaustive-deps
+  })), [commands, source]); // eslint-disable-line react-hooks/exhaustive-deps -- the selection behind the palette cannot change while it is open
   const rows = useMemo(() => step ? [] : rankCommands(commands, query, { stateOf: (item) => states.get(item.command.id) ?? "off", recent: recentCommands(), current: scope, translate: tt }), [commands, states, query, scope, step]);
-  const candidates = useMemo(() => step ? targetsOf(step.command.action) : [], [step, source]); // eslint-disable-line react-hooks/exhaustive-deps
+  const candidates = useMemo(() => step ? targetsOf(step.command.action) : [], [step, source]); // eslint-disable-line react-hooks/exhaustive-deps -- the selection behind the palette cannot change while it is open
   const targets = useMemo(() => step ? rankCandidates(candidates, query, MAX_ROWS) : [], [step, candidates, query]);
   const count = step ? targets.length : rows.length, active = Math.min(index, Math.max(0, count - 1));
   const mounted = useRef(false);

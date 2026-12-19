@@ -48,7 +48,7 @@ export function CompareTabsBar({ a, b, back, beforeNavigate }: {
   const [showEarlier, setShowEarlier] = useState(false);
   const [relinking, setRelinking] = useState(false);
   const key = JSON.stringify([a, b]);
-  useEffect(() => { registerPair(a, b); }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { registerPair(a, b); }, [key]); // eslint-disable-line react-hooks/exhaustive-deps -- `key` holds both sides by value, so a new array with the same sides does not register again
   useEffect(() => { if (earlierAll.length === 0 && showEarlier) setShowEarlier(false); }, [earlierAll.length, showEarlier]);
 
   const present = (tab: CompareTab | null) => A.openOverlay(tab ? { type: "diff", a: tab.a, b: tab.b, back } : null);

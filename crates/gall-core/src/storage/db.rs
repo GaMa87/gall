@@ -2,6 +2,7 @@
 //! (S-04), colour tags (O-14) and recent destinations (N-11).
 
 use crate::error::Result;
+use crate::util::sync::LockExt;
 use crate::view::sort::{GroupMode, GroupOrder, SortKey};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -215,7 +216,8 @@ impl Db {
     /// Flushes and truncates the write-ahead log on clean shutdown so `-wal`
     /// does not linger on disk between runs.
     pub fn checkpoint(&self) {
-        if let Ok(c) = self.conn.lock() {
+        {
+            let c = self.conn.locked();
             let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         }
     }
@@ -230,7 +232,7 @@ impl Db {
     }
 
     pub fn get_prefs(&self, path: &str) -> Result<FolderPrefs> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         let r = c
             .query_row(
                 "SELECT sort_key, descending, grouping, group_order, view, collapsed FROM folder_prefs WHERE path = ?1",
@@ -254,7 +256,7 @@ impl Db {
 
     /// Merges the given fields into the stored row (None fields are untouched).
     pub fn set_prefs(&self, path: &str, p: &FolderPrefs) -> Result<()> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         c.execute(
             "INSERT INTO folder_prefs (path, sort_key, descending, grouping, group_order, view, collapsed)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -282,7 +284,7 @@ impl Db {
 
     /// Forgets the sort and view kept for every folder.
     pub fn clear_prefs(&self) -> Result<()> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         c.execute("DELETE FROM folder_prefs", [])?;
         Ok(())
     }
@@ -349,7 +351,7 @@ impl Db {
     }
 
     pub fn record_visit(&self, path: &str, keep: u32) -> Result<()> {
-        let mut c = self.conn.lock().unwrap();
+        let mut c = self.conn.locked();
         let tx = c.transaction()?;
         tx.execute(
             "INSERT INTO history(path, visited) VALUES(?1, ?2) ON CONFLICT(path) DO UPDATE SET visited = excluded.visited",
@@ -364,7 +366,7 @@ impl Db {
     }
 
     pub fn history(&self, limit: u32) -> Result<Vec<String>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         let mut st = c.prepare("SELECT path FROM history ORDER BY visited DESC LIMIT ?1")?;
         let v = st
             .query_map(params![limit], |r| r.get(0))?
@@ -373,7 +375,7 @@ impl Db {
     }
 
     pub fn remove_history(&self, path: Option<&str>) -> Result<()> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         match path {
             Some(p) => c.execute("DELETE FROM history WHERE path = ?1", params![p])?,
             None => c.execute("DELETE FROM history", [])?,
@@ -383,7 +385,7 @@ impl Db {
 
     /// `color = 0` removes the tag.
     pub fn set_tag(&self, path: &str, color: u8) -> Result<()> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         if color == 0 {
             c.execute("DELETE FROM tags WHERE path = ?1", params![path])?;
         } else {
@@ -398,7 +400,7 @@ impl Db {
     /// `set_tag` for many paths, all or none: one transaction, so one write to disk
     /// instead of one per path.
     pub fn set_tags(&self, paths: &[String], color: u8) -> Result<()> {
-        let mut c = self.conn.lock().unwrap();
+        let mut c = self.conn.locked();
         let tx = c.transaction()?;
         {
             let mut st = tx.prepare(if color == 0 {
@@ -426,7 +428,7 @@ impl Db {
         } else {
             format!("{dir}{sep}")
         };
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         // Everything below the folder is one range of the primary key: found through
         // the index instead of reading every tag there is.
         let mut st =
@@ -447,7 +449,7 @@ impl Db {
     }
 
     pub fn tagged(&self, color: Option<u8>) -> Result<Vec<Tagged>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         let mut st =
             c.prepare("SELECT path, color FROM tags WHERE ?1 IS NULL OR color = ?1 ORDER BY path")?;
         let v = st
@@ -465,7 +467,7 @@ impl Db {
     /// An item was moved or renamed: its colour tag and folder view settings follow it,
     /// and so do those of everything inside it (a renamed folder).
     pub fn move_tag(&self, from: &str, to: &str) -> Result<()> {
-        let mut c = self.conn.lock().unwrap();
+        let mut c = self.conn.locked();
         let tx = c.transaction()?;
         // The item itself and, as one range of the primary key, everything inside it.
         let inside = format!("{from}{}", std::path::MAIN_SEPARATOR);
@@ -482,7 +484,7 @@ impl Db {
     }
 
     pub fn record_destination(&self, path: &str, keep: u32) -> Result<()> {
-        let mut c = self.conn.lock().unwrap();
+        let mut c = self.conn.locked();
         let tx = c.transaction()?;
         tx.execute(
             "INSERT INTO destinations(path, used) VALUES(?1, ?2) ON CONFLICT(path) DO UPDATE SET used = excluded.used",
@@ -497,7 +499,7 @@ impl Db {
     }
 
     pub fn destinations(&self) -> Result<Vec<String>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         let mut st = c.prepare("SELECT path FROM destinations ORDER BY used DESC")?;
         let v = st
             .query_map([], |r| r.get(0))?
@@ -506,10 +508,7 @@ impl Db {
     }
 
     pub fn clear_destinations(&self) -> Result<()> {
-        self.conn
-            .lock()
-            .unwrap()
-            .execute("DELETE FROM destinations", [])?;
+        self.conn.locked().execute("DELETE FROM destinations", [])?;
         Ok(())
     }
 
@@ -535,7 +534,7 @@ impl Db {
         let Some((pa, pb)) = canonical_pair(a, b) else {
             return Ok(());
         };
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         let existing: Option<(f64, i64, i64)> = c
             .query_row(
                 "SELECT score, last_used, suppressed FROM pair_gravity WHERE path_a = ?1 AND path_b = ?2",
@@ -571,7 +570,7 @@ impl Db {
         let Some((pa, pb)) = canonical_pair(a, b) else {
             return Ok(());
         };
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         c.execute(
             "INSERT INTO pair_gravity (path_a, path_b, score, last_used, suppressed)
              VALUES (?1, ?2, 0.0, ?3, 1)
@@ -589,7 +588,7 @@ impl Db {
         let Some((pa, pb)) = canonical_pair(a, b) else {
             return Ok(false);
         };
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         let sup: Option<i64> = c
             .query_row(
                 "SELECT suppressed FROM pair_gravity WHERE path_a = ?1 AND path_b = ?2",
@@ -614,7 +613,7 @@ impl Db {
         if norm.is_empty() {
             return Ok(Vec::new());
         }
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.locked();
         let fetch_limit = (limit.max(1) * 4) as i64;
         let mut st = c.prepare(
             "SELECT path_b, score, last_used FROM pair_gravity

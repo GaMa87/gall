@@ -119,7 +119,7 @@ export function DocumentCompare({
       for (const t of tickets) void api.docExtractCancel(t).catch(() => {});
       ticketsRef.current = null;
     };
-  }, [left, right]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [left, right]); // eslint-disable-line react-hooks/exhaustive-deps -- only a new pair of files starts a new extraction; the callbacks are read when it ends
 
   const cancelNow = () => {
     const active = ticketsRef.current;

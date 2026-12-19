@@ -14,6 +14,7 @@ use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rqs_lib::{WifiCredentials, WifiLink};
@@ -48,13 +49,31 @@ struct Joined {
 }
 
 pub struct NativeWifiLink {
+    /// Held from the start of a join until `release` has restored the network, so a
+    /// second join can neither race the first nor start while the restore runs.
+    busy: AtomicBool,
     joined: Mutex<Option<Joined>>,
 }
 
 impl NativeWifiLink {
     pub fn new() -> Self {
         Self {
+            busy: AtomicBool::new(false),
             joined: Mutex::new(None),
+        }
+    }
+}
+
+/// Clears `busy` when dropped unless the join changed the network (then `release` does).
+struct Reservation<'a> {
+    busy: &'a AtomicBool,
+    keep: bool,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            self.busy.store(false, Ordering::Release);
         }
     }
 }
@@ -70,12 +89,16 @@ impl WifiLink for NativeWifiLink {
 
     fn join<'a>(&'a self, creds: &'a WifiCredentials) -> Pending<'a, io::Result<Ipv4Addr>> {
         Box::pin(async move {
-            if self.joined.lock().unwrap().is_some() {
+            if self.busy.swap(true, Ordering::AcqRel) {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "another transfer uses the Wi-Fi",
                 ));
             }
+            let mut reservation = Reservation {
+                busy: &self.busy,
+                keep: false,
+            };
             let creds = creds.clone();
             let (result, joined) = tokio::task::spawn_blocking(move || join_blocking(&creds))
                 .await
@@ -83,6 +106,7 @@ impl WifiLink for NativeWifiLink {
             // Recorded even on failure: the connect may have changed the network.
             if joined.is_some() {
                 *self.joined.lock().unwrap() = joined;
+                reservation.keep = true;
             }
             result
         })
@@ -92,6 +116,11 @@ impl WifiLink for NativeWifiLink {
         Box::pin(async move {
             let Some(joined) = self.joined.lock().unwrap().take() else {
                 return;
+            };
+            // Freed once the restore has finished (or this wait is abandoned).
+            let _reservation = Reservation {
+                busy: &self.busy,
+                keep: false,
             };
             match tokio::task::spawn_blocking(move || restore_blocking(&joined)).await {
                 Ok(Ok(())) => eprintln!("wifi: back on the previous network"),

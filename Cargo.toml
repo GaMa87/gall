@@ -3,12 +3,17 @@ resolver = "2"
 members = ["crates/gall-compare", "crates/gall-core", "crates/gall-portal", "src-tauri"]
 
 [workspace.package]
-version = "0.3.6"
+version = "0.3.7"
 edition = "2021"
 license = "MIT"
 authors = ["Matej Gajšek and Gall contributors"]
 repository = "https://github.com/GaMa87/gall"
 rust-version = "1.95"
+
+[workspace.lints.clippy]
+# Every `unsafe` block states why it is sound (`// SAFETY: ...`). `npm run lint` and the
+# Linux CI job run clippy with `-D warnings`.
+undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

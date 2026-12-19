@@ -4,6 +4,7 @@
 //! Copying, opening and previewing an entry extract just that entry (or folder) into
 //! a cache folder, whose real paths then go through the normal file operations.
 
+use crate::util::sync::LockExt;
 pub mod stream;
 
 use super::archive::{detect, local_name, safe_relative, ArchiveFormat};
@@ -108,8 +109,7 @@ fn descend(archive: PathBuf, inner: String, depth: usize) -> (PathBuf, String) {
                 return (archive, inner);
             };
             aliases()
-                .lock()
-                .unwrap()
+                .locked()
                 .insert(real.clone(), member.to_string_lossy().into_owned());
             let rest = inner.get(next + 1..).unwrap_or("").to_string();
             return descend(real, rest, depth + 1);
@@ -128,7 +128,7 @@ fn aliases() -> &'static Mutex<HashMap<PathBuf, String>> {
 }
 
 fn alias_of(archive: &Path) -> Option<String> {
-    aliases().lock().unwrap().get(archive).cloned()
+    aliases().locked().get(archive).cloned()
 }
 
 /// Is `path` an archive Gall can browse (by name)?
@@ -181,7 +181,7 @@ pub fn index(archive: &Path) -> Result<Arc<Vec<Item>>> {
 /// [`index`] with whether every file name of the archive occurs once.
 fn index_info(archive: &Path) -> Result<(Arc<Vec<Item>>, bool)> {
     let st = stamp(archive)?;
-    if let Some(known) = cache().lock().unwrap().get_mut(archive) {
+    if let Some(known) = cache().locked().get_mut(archive) {
         if known.stamp == st {
             known.used = next_use();
             return Ok((known.items.clone(), known.unique_files));
@@ -196,7 +196,7 @@ fn index_info(archive: &Path) -> Result<(Arc<Vec<Item>>, bool)> {
             .all(|it| names.insert(it.name.as_str()))
     };
     let items = Arc::new(with_folders(raw));
-    let mut c = cache().lock().unwrap();
+    let mut c = cache().locked();
     c.insert(
         archive.to_path_buf(),
         Indexed {
@@ -234,14 +234,13 @@ fn passwords() -> &'static Mutex<HashMap<PathBuf, String>> {
 /// Remembers the password for `archive` (until Gall exits) and reads it again.
 pub fn set_password(archive: &Path, password: &str) {
     passwords()
-        .lock()
-        .unwrap()
+        .locked()
         .insert(archive.to_path_buf(), password.to_string());
-    cache().lock().unwrap().remove(archive);
+    cache().locked().remove(archive);
 }
 
 pub(crate) fn password_for(archive: &Path) -> Option<String> {
-    passwords().lock().unwrap().get(archive).cloned()
+    passwords().locked().get(archive).cloned()
 }
 
 pub(crate) fn sevenz_password(archive: &Path) -> sevenz_rust2::Password {
@@ -480,19 +479,28 @@ fn read_index(archive: &Path, format: ArchiveFormat) -> Result<Vec<Item>> {
                 };
                 let h = e.header();
                 let kind = h.entry_type();
-                if !(kind.is_file() || kind.is_dir()) {
+                if !(tar_file(kind) || kind.is_dir()) {
                     continue; // links, devices: not offered
                 }
                 out.push(Item {
                     name,
                     is_dir: kind.is_dir(),
-                    size: h.size().unwrap_or(0),
+                    // The expanded size: a sparse member stores less than it unpacks to.
+                    size: e.size(),
                     modified: h.mtime().ok().map(|s| s as i64 * 1000),
                 });
             }
         }
     }
     Ok(out)
+}
+
+/// Tar members that hold file data, as the extract task treats them.
+fn tar_file(kind: tar::EntryType) -> bool {
+    matches!(
+        kind,
+        tar::EntryType::Regular | tar::EntryType::Continuous | tar::EntryType::GNUSparse
+    )
 }
 
 fn zip_time(d: zip::DateTime) -> Option<i64> {
@@ -1112,7 +1120,7 @@ fn cache_root(archive: &Path) -> Result<PathBuf> {
 
 fn extraction_lock(root: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
-    let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap();
+    let mut locks = LOCKS.get_or_init(Default::default).locked();
     locks.retain(|_, lock| lock.strong_count() > 0);
     if let Some(lock) = locks.get(root).and_then(Weak::upgrade) {
         return lock;
@@ -1205,7 +1213,7 @@ fn create_fallback_cache_dir(temp_dir: &Path) -> Result<PathBuf> {
 
 fn process_fallback_cache_base(temp_dir: &Path) -> Result<PathBuf> {
     static FALLBACK: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
-    let mut slot = FALLBACK.get_or_init(Default::default).lock().unwrap();
+    let mut slot = FALLBACK.get_or_init(Default::default).locked();
     if let Some(existing) = slot.as_ref() {
         if validate_private_dir(existing).is_ok() {
             return Ok(existing.clone());
@@ -1709,7 +1717,7 @@ fn materialize_grouped(
     for (archive, wanted) in by_archive {
         let root = cache_root_in(base, &archive)?;
         let lock = extraction_lock(&root);
-        let _guard = lock.lock().unwrap();
+        let _guard = lock.locked();
         // Validate existing cache roots before reusing or writing into them.
         if fs::symlink_metadata(&root).is_ok() {
             validate_private_dir(&root)?;
@@ -2023,7 +2031,7 @@ fn extract_entries(
                     continue;
                 };
                 let kind = e.header().entry_type();
-                if (kind.is_file() || kind.is_dir()) && wanted_by(&name, wanted) {
+                if (tar_file(kind) || kind.is_dir()) && wanted_by(&name, wanted) {
                     write(&name, kind.is_dir(), &mut e).map_err(WriteErr::into_core)?;
                     if last_written(kind.is_dir()) {
                         break;
@@ -2038,6 +2046,18 @@ fn extract_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tar_index_and_extract_offer_gnu_sparse_members() {
+        let t = tempfile::tempdir().unwrap();
+        let archive = t.path().join("vm.tar");
+        fs::write(&archive, crate::fs::archive::tests::sparse_tar()).unwrap();
+        let items = read_index(&archive, ArchiveFormat::Tar).unwrap();
+        let disk = items.iter().find(|i| i.name == "disk.img").expect("listed");
+        assert_eq!(disk.size, 16384);
+        let entries = list(&archive, "").unwrap();
+        assert!(entries.iter().any(|e| e.name == "disk.img"), "{entries:?}");
+    }
 
     #[test]
     fn claimed_sizes_are_added_without_wrapping() {
@@ -2245,7 +2265,7 @@ mod tests {
             // The first one stays in use.
             index(&archive(0)).unwrap();
         }
-        let cached = cache().lock().unwrap();
+        let cached = cache().locked();
         assert!(cached.len() <= INDEX_CACHE);
         assert!(cached.contains_key(&archive(0)));
         assert!(cached.contains_key(&archive(INDEX_CACHE)));
@@ -3018,7 +3038,7 @@ mod tests {
         zip_stored(&local, &refs);
         let bytes = fs::read(&local).unwrap();
         let url = "https://example.test/files/big.zip";
-        m.files.lock().unwrap().insert(url.into(), bytes.clone());
+        m.files.locked().insert(url.into(), bytes.clone());
         let root = crate::fs::remote::test_stub_root();
         let stub = crate::fs::remote::write_stub(root, url, "big.zip", bytes.len() as u64).unwrap();
         let before = m.requests.load(std::sync::atomic::Ordering::Relaxed);

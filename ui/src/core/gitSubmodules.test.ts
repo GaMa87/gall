@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { checkoutName, hasSubmodules, isOpenable, parentRepository, treeLines, visibleRepositories, type RepositoryCheckout, type SubmoduleEntry } from "./gitSubmodules";
-import { defaultRemote, type GitReference } from "./gitRepository";
+import { checkoutName, hasSubmodules, isOpenable, parentRepository, repositoryOf, treeLines, visibleRepositories, type RepositoryCheckout, type SubmoduleEntry } from "./gitSubmodules";
+import { defaultRemote, type GitReference, type Repository } from "./gitRepository";
 
 const entry = (label: string, name: string, depth: number, state = "current"): SubmoduleEntry => ({ label, name, depth, state, path: `/repo/${label}` });
 // A submodule path may contain slashes, and one path may begin like another.
 const entries = [entry("libs/app", "libs/app", 0), entry("libs/app/oven", "oven", 1), entry("libs/app/oven/frames", "frames", 2), entry("libs/app/z", "z", 1), entry("libs/app-two", "libs/app-two", 0)];
 const labels = (collapsed: string[]) => visibleRepositories(entries, new Set(collapsed)).map((item) => item.label);
+
+describe("the repository the workspace shows", () => {
+  it("is gone as soon as another path is selected, also when that one never loads", () => {
+    const repository = { root: "/repo" } as Repository;
+    expect(repositoryOf(null, "/repo")).toBeNull();
+    expect(repositoryOf({ path: "/repo", repository }, "/repo")).toBe(repository);
+    expect(repositoryOf({ path: "/repo", repository }, "/repo/libs/app")).toBeNull();
+  });
+});
 
 describe("submodule tree", () => {
   it("names the folder that sibling submodules share once, above them", () => {

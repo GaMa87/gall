@@ -13,6 +13,7 @@
 use super::drives::Drive;
 use super::ops::TaskKind;
 use crate::error::{CoreError, Result};
+use crate::util::sync::{LockExt, RwLockExt};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -348,8 +349,7 @@ static ROOTS: RwLock<Vec<(PathBuf, String)>> = RwLock::new(Vec::new());
 /// treated as inside WSL (no Recycle Bin, Linux names). Tests use temporary folders.
 pub fn register_root(dir: &Path, distro: &str) {
     ROOTS
-        .write()
-        .unwrap()
+        .write_locked()
         .push((dir.to_path_buf(), distro.to_string()));
 }
 
@@ -361,7 +361,7 @@ pub fn locate(p: &Path) -> Option<WslPath> {
             return Some(w);
         }
     }
-    let roots = ROOTS.read().unwrap();
+    let roots = ROOTS.read_locked();
     roots.iter().find_map(|(r, d)| {
         let rel = p.strip_prefix(r).ok()?;
         let parts: Vec<String> = rel
@@ -552,23 +552,6 @@ impl NameProblem {
     }
 }
 
-/// Device names Windows reserves in every folder, also with an extension (`NUL.txt`).
-fn windows_reserved(name: &str) -> bool {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_ascii_uppercase();
-    matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || (stem.len() == 4
-        && (stem.starts_with("COM") || stem.starts_with("LPT"))
-        && stem.as_bytes()[3].is_ascii_digit()
-        && stem.as_bytes()[3] != b'0')
-}
-
 /// Names that cannot be reached through Windows paths at all, also inside WSL.
 pub fn unreachable_name(name: &str) -> bool {
     name.ends_with(['.', ' ']) && name != "." && name != ".."
@@ -586,7 +569,7 @@ pub fn windows_name_problem(name: &str) -> Option<NameProblem> {
     if unreachable_name(&linux) {
         return Some(NameProblem::TrailingDotOrSpace);
     }
-    if windows_reserved(&linux) {
+    if super::ops::windows_reserved(&linux) {
         return Some(NameProblem::Reserved);
     }
     None
@@ -983,8 +966,7 @@ fn registered_root(p: &Path) -> Option<PathBuf> {
         return None;
     }
     ROOTS
-        .read()
-        .unwrap()
+        .read_locked()
         .iter()
         .find(|(r, _)| p.starts_with(r))
         .map(|(r, _)| r.clone())
@@ -1302,7 +1284,7 @@ static HOMES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Ve
 /// Sets the Linux home folder of `distro`'s default user. On Windows it is found in the
 /// distribution's /etc/passwd; tests set it for their stand-in roots.
 pub fn set_home(distro: &str, home: &str) {
-    let mut h = HOMES.lock().unwrap();
+    let mut h = HOMES.locked();
     h.retain(|(d, _)| !d.eq_ignore_ascii_case(distro));
     h.push((distro.to_string(), home.to_string()));
 }
@@ -1324,7 +1306,7 @@ fn with_root(p: &Path) -> Option<(PathBuf, WslPath)> {
             return Some((PathBuf::from(root(&w.distro, w.host)), w));
         }
     }
-    let roots = ROOTS.read().unwrap();
+    let roots = ROOTS.read_locked();
     let (r, _) = roots.iter().find(|(r, _)| p.starts_with(r))?;
     let r = r.clone();
     drop(roots);
@@ -1347,8 +1329,7 @@ fn under_root(root: &Path, linux: &str) -> PathBuf {
 /// The default user's home folder in the distribution at `root`.
 fn home(distro: &str, root: &Path) -> Option<String> {
     if let Some((_, h)) = HOMES
-        .lock()
-        .unwrap()
+        .locked()
         .iter()
         .find(|(d, _)| d.eq_ignore_ascii_case(distro))
     {
@@ -1679,7 +1660,7 @@ static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Cache {
 pub fn distros() -> Vec<Distro> {
     #[cfg(windows)]
     {
-        let mut c = CACHE.lock().unwrap();
+        let mut c = CACHE.locked();
         let stale = c.at.is_none_or(|t| t.elapsed() >= FRESH);
         if stale && !c.refreshing {
             c.refreshing = true;
@@ -1687,7 +1668,7 @@ pub fn distros() -> Vec<Distro> {
                 .name("wsl-detect".into())
                 .spawn(|| {
                     let found = detect();
-                    let mut c = CACHE.lock().unwrap();
+                    let mut c = CACHE.locked();
                     for d in found.iter().filter(|d| d.state == DistroState::Running) {
                         if !c.started.iter().any(|s| s.eq_ignore_ascii_case(&d.name)) {
                             c.started.push(d.name.clone());
@@ -1705,25 +1686,25 @@ pub fn distros() -> Vec<Distro> {
     }
     #[cfg(not(windows))]
     {
-        CACHE.lock().unwrap().distros.clone()
+        CACHE.locked().distros.clone()
     }
 }
 
 /// The mounted distributions as rows of the drive list.
 pub fn drives() -> Vec<Drive> {
     let all = distros();
-    as_drives(&all, &CACHE.lock().unwrap().started)
+    as_drives(&all, &CACHE.locked().started)
 }
 
 /// The distributions that are not mounted yet, for "Not mounted".
 pub fn volumes() -> Vec<super::volumes::Volume> {
     let all = distros();
-    as_volumes(&all, &CACHE.lock().unwrap().started)
+    as_volumes(&all, &CACHE.locked().started)
 }
 
 /// The default distribution (name, host), for Linux paths typed in the path bar.
 pub fn default_distro() -> Option<(String, Host)> {
-    let c = CACHE.lock().unwrap();
+    let c = CACHE.locked();
     c.distros
         .iter()
         .find(|d| d.default)
@@ -1732,7 +1713,7 @@ pub fn default_distro() -> Option<(String, Host)> {
 }
 
 fn is_running(distro: &str) -> bool {
-    let c = CACHE.lock().unwrap();
+    let c = CACHE.locked();
     c.started.iter().any(|s| s.eq_ignore_ascii_case(distro))
         || c.distros
             .iter()
@@ -1742,7 +1723,7 @@ fn is_running(distro: &str) -> bool {
 /// After a distribution was stopped: back under "Not mounted".
 #[cfg_attr(not(windows), allow(dead_code))]
 fn mark_stopped(distro: &str) {
-    let mut c = CACHE.lock().unwrap();
+    let mut c = CACHE.locked();
     c.started.retain(|s| !s.eq_ignore_ascii_case(distro));
     for d in c
         .distros
@@ -1791,7 +1772,7 @@ pub fn terminate(distro: &str) -> Result<()> {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn mark_started(distro: &str) {
-    let mut c = CACHE.lock().unwrap();
+    let mut c = CACHE.locked();
     if !c.started.iter().any(|s| s.eq_ignore_ascii_case(distro)) {
         c.started.push(distro.to_string());
     }

@@ -79,7 +79,7 @@ Platform column: how the Windows behaviour maps to Linux, or `N/A` when it canno
 | F-01 | File list | E | Name with icon, inline metadata, age, extension, date and time, attributes, size. Column headers have no titles, only sort arrows. | `M:folderpane` |
 | F-02 | Sorting | E | Each column has ▲▼ arrows (bold = active). Sort button for the grid view. **Sort is remembered per folder.** Size sorts files only. | `M:folderpane`, `M:view` |
 | F-03 | Folders on top | E | Toggle button, remembered per folder. Default set in Settings > View. "Sort folders by name always" option. | `M:folderpane`, `M:view` |
-| F-04 | Quick filter | E | Type A–Z or 0–9. One character matches *starts with*; two or more match *contains*; a leading `.` matches the extension. Esc or × clears it. Space is reserved for preview. Applies to the current folder only. | `M:folderpane`, `M:basicfolderandfileoperations` |
+| F-04 | Quick filter | E | Type A–Z or 0–9 (with vim keys, `/` first), or click the filter button in the folder header. One character matches *starts with*; two or more match *contains*; a leading `.` matches the extension. Esc or × clears it. Space is reserved for preview. Applies to the current folder only. | `M:folderpane`, `M:basicfolderandfileoperations` |
 | F-05 | Age column | I | Colour-coded time since last change (hot→cold, e.g. 1h10', 2d, 20d, 6m, 1y, 5y). Saturation and lightness are adjustable. | `M:folderpane`, `M:general` |
 | F-06 | Inline metadata | I | Image dimensions, document page count, cloud status icon. Shown when there is room. | `M:folderpane` |
 | F-07 | Long names (F7) | I | Toggles the other columns off so the full name shows. | `M:folderpane`, `M:shortcutkeys` |

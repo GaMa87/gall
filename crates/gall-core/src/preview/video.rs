@@ -7,6 +7,7 @@
 //! ProRes, DNxHR, HEVC, MKV, ...) through the FFmpeg streaming player avoids `/var/tmp`
 //! spooling during playback as well.
 
+use crate::util::sync::LockExt;
 use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -61,7 +62,7 @@ fn cache_key(path: &Path) -> Option<ProbeCacheKey> {
 }
 
 fn probe_cache_get(key: &ProbeCacheKey) -> Option<VideoProbe> {
-    let guard = probe_cache().lock().ok()?;
+    let guard = probe_cache().locked();
     let cached = guard.get(key)?;
     if let Some(ref poster) = cached.poster {
         if !Path::new(poster).is_file() {
@@ -72,7 +73,8 @@ fn probe_cache_get(key: &ProbeCacheKey) -> Option<VideoProbe> {
 }
 
 fn probe_cache_put(key: ProbeCacheKey, val: &VideoProbe) {
-    if let Ok(mut guard) = probe_cache().lock() {
+    {
+        let mut guard = probe_cache().locked();
         if guard.len() >= MAX_PROBE_CACHE {
             guard.clear();
         }

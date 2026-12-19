@@ -490,12 +490,13 @@ pub fn read_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::sync::LockExt;
     use std::sync::Mutex;
 
     fn run(root: &Path, pat: &str, opts: GrepOptions) -> (Vec<FileMatches>, GrepStats) {
         let out = Mutex::new(vec![]);
         let st = grep(root, pat, &opts, &AtomicBool::new(false), &|f| {
-            out.lock().unwrap().push(f)
+            out.locked().push(f)
         })
         .unwrap();
         let mut v = out.into_inner().unwrap();

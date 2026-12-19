@@ -32,15 +32,15 @@ export function sensibleCandidates(action: string, candidates: Candidate[], curr
 export function hasCandidate(action: string, source: CandidateSource, current: { branch: string | null; head: string }): boolean {
   const kinds = gitPickers[action];
   if (!kinds?.length) return false;
-  if (action === "cherryPickTo") return source.refs.some((ref) => ref.kind === "branch" && !/\/HEAD$/.test(ref.name) && ref.name !== current.branch);
+  if (action === "cherryPickTo") return source.refs.some((ref) => ref.kind === "branch" && !ref.name.endsWith('/HEAD') && ref.name !== current.branch);
   if (action === "cherryPick") {
     let local: Set<string> | null = null;
     for (const kind of kinds) {
-      if (kind === "branch" && source.refs.some((ref) => ref.kind === "branch" && !/\/HEAD$/.test(ref.name) && ref.name !== current.branch && ref.id !== current.head)) return true;
-      if (kind === "tag" && source.refs.some((ref) => ref.kind === "tag" && !/\/HEAD$/.test(ref.name) && ref.id !== current.head)) return true;
+      if (kind === "branch" && source.refs.some((ref) => ref.kind === "branch" && !ref.name.endsWith('/HEAD') && ref.name !== current.branch && ref.id !== current.head)) return true;
+      if (kind === "tag" && source.refs.some((ref) => ref.kind === "tag" && !ref.name.endsWith('/HEAD') && ref.id !== current.head)) return true;
       if (kind === "remote") {
-        local ??= new Set(source.refs.filter((ref) => ref.kind === "branch" && !/\/HEAD$/.test(ref.name)).map((ref) => ref.id));
-        if (source.refs.some((ref) => ref.kind === "remote" && !/\/HEAD$/.test(ref.name) && ref.id !== current.head && !local!.has(ref.id))) return true;
+        local ??= new Set(source.refs.filter((ref) => ref.kind === "branch" && !ref.name.endsWith('/HEAD')).map((ref) => ref.id));
+        if (source.refs.some((ref) => ref.kind === "remote" && !ref.name.endsWith('/HEAD') && ref.id !== current.head && !local!.has(ref.id))) return true;
       }
       if (kind === "commit" && source.commits.some((commit) => commit.id !== current.head)) return true;
     }
@@ -48,7 +48,7 @@ export function hasCandidate(action: string, source: CandidateSource, current: {
   }
   for (const kind of kinds) {
     if (kind === "commit") { if (source.commits.length > 0) return true; }
-    else if (kind === "branch" || kind === "remote" || kind === "tag") { if (source.refs.some((ref) => ref.kind === kind && !/\/HEAD$/.test(ref.name))) return true; }
+    else if (kind === "branch" || kind === "remote" || kind === "tag") { if (source.refs.some((ref) => ref.kind === kind && !ref.name.endsWith('/HEAD'))) return true; }
     else if (kind === "stash") { if (source.stashes.length > 0) return true; }
     else if (kind === "remoteRepository") { if (source.remotes.length > 0) return true; }
     else if (source.conflicts.length > 0) return true;
@@ -96,7 +96,7 @@ export type CandidateSource = { refs: GitReference[]; stashes: GitStash[]; remot
 export function pickCandidates(kinds: PickKind[], source: CandidateSource): Candidate[] {
   const result: Candidate[] = [];
   for (const kind of kinds) {
-    if (kind === "branch" || kind === "remote" || kind === "tag") for (const ref of source.refs) { if (ref.kind === kind && !/\/HEAD$/.test(ref.name)) result.push({ key: ref.fullName, label: ref.name, detail: ref.id.slice(0, 8), kind, ref }); }
+    if (kind === "branch" || kind === "remote" || kind === "tag") for (const ref of source.refs) { if (ref.kind === kind && !ref.name.endsWith('/HEAD')) result.push({ key: ref.fullName, label: ref.name, detail: ref.id.slice(0, 8), kind, ref }); }
     else if (kind === "commit") for (const commit of source.commits) result.push({ key: commit.id, label: commit.subject, detail: `${commit.id.slice(0, 8)} · ${commit.author}`, kind, id: commit.id });
     else if (kind === "stash") for (const stash of source.stashes) result.push({ key: stash.selector + stash.id, label: stash.message, detail: stash.selector, kind, stash });
     else if (kind === "remoteRepository") for (const remote of source.remotes) result.push({ key: remote.name, label: remote.name, detail: remote.fetchUrl, kind, remote });

@@ -11,6 +11,7 @@ use gall_core::nav::{Session, StoredSession, WorkspaceSnapshot, WorkspaceStore};
 use gall_core::storage::json_store::LoadedFrom;
 use gall_core::storage::{Db, Favorites, JsonStore, Marks, Settings};
 use gall_core::util::appdirs::AppDirs;
+use gall_core::util::sync::{LockExt, RwLockExt};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -63,7 +64,7 @@ impl CompareWaitWindow {
     }
 
     pub fn mark_started(&self) -> std::io::Result<()> {
-        let completion = self.completion.lock().unwrap();
+        let completion = self.completion.locked();
         if matches!(*completion, CompareWaitCompletion::Pending)
             && !handoff::cancel_marker(&self.result).exists()
         {
@@ -75,7 +76,7 @@ impl CompareWaitWindow {
     /// Reserve completion before touching the merge output. The caller reserves
     /// the same gate when withdrawing the request, before it creates its marker.
     pub fn finish(&self, outcome: impl FnOnce() -> Outcome) -> std::io::Result<bool> {
-        let mut completion = self.completion.lock().unwrap();
+        let mut completion = self.completion.locked();
         if matches!(*completion, CompareWaitCompletion::Withdrawn) {
             return Ok(false);
         }
@@ -97,7 +98,7 @@ impl CompareWaitWindow {
     }
 
     pub fn withdraw(&self) -> bool {
-        let mut completion = self.completion.lock().unwrap();
+        let mut completion = self.completion.locked();
         if !matches!(*completion, CompareWaitCompletion::Pending)
             || !handoff::cancel_marker(&self.result).exists()
         {
@@ -322,6 +323,7 @@ impl AppState {
         if settings.migrate_defaults() {
             let _ = settings_store.save(&settings);
         }
+        gall_core::fs::githooks::allow(&settings.git_hooks);
         let favorites_store = JsonStore::new(dirs.favorites());
         let (mut favorites, ffrom): (Favorites, _) = favorites_store.load();
         if ffrom == LoadedFrom::Default {
@@ -429,15 +431,14 @@ impl AppState {
     pub fn begin_window(&self, label: &str) -> u64 {
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         self.window_generation
-            .lock()
-            .unwrap()
+            .locked()
             .insert(label.to_string(), generation);
         generation
     }
 
     /// The generation of the window now registered under `label`.
     pub fn window_generation(&self, label: &str) -> Option<u64> {
-        self.window_generation.lock().unwrap().get(label).copied()
+        self.window_generation.locked().get(label).copied()
     }
 
     /// Tears down `label` only when `generation` is still the registered one; a late event from a
@@ -469,8 +470,8 @@ impl AppState {
     /// Ensures a workspace store exists for `label`, creating a fresh one from `init_args` or
     /// settings defaults if missing, and returns its active [`Session`].
     pub fn ensure_session(&self, label: &str, init_args: Option<&CliArgs>) -> Session {
-        let settings = self.settings.read().unwrap().clone();
-        let mut sessions = self.sessions.lock().unwrap();
+        let settings = self.settings.read_locked().clone();
+        let mut sessions = self.sessions.locked();
         if let Some(existing) = sessions.get(label) {
             return existing.active_session().clone();
         }
@@ -481,7 +482,7 @@ impl AppState {
     }
 
     pub fn session_for(&self, label: &str) -> Session {
-        if let Some(ws) = self.sessions.lock().unwrap().get(label) {
+        if let Some(ws) = self.sessions.locked().get(label) {
             return ws.active_session().clone();
         }
         self.ensure_session(label, None)
@@ -489,13 +490,13 @@ impl AppState {
 
     pub fn workspace_snapshot_for(&self, label: &str) -> WorkspaceSnapshot {
         {
-            let sessions = self.sessions.lock().unwrap();
+            let sessions = self.sessions.locked();
             if let Some(ws) = sessions.get(label) {
                 return ws.snapshot();
             }
         }
-        let settings = self.settings.read().unwrap().clone();
-        let mut sessions = self.sessions.lock().unwrap();
+        let settings = self.settings.read_locked().clone();
+        let mut sessions = self.sessions.locked();
         let ws = sessions
             .entry(label.to_string())
             .or_insert_with(|| WorkspaceStore::from_session(default_session_with(&settings, None)));
@@ -506,8 +507,8 @@ impl AppState {
     where
         F: FnOnce(&mut WorkspaceStore) -> R,
     {
-        let settings = self.settings.read().unwrap().clone();
-        let mut sessions = self.sessions.lock().unwrap();
+        let settings = self.settings.read_locked().clone();
+        let mut sessions = self.sessions.locked();
         let ws = sessions
             .entry(label.to_string())
             .or_insert_with(|| WorkspaceStore::from_session(default_session_with(&settings, None)));
@@ -545,7 +546,7 @@ impl AppState {
             return;
         }
         let (ws, generation) = {
-            let sessions = self.sessions.lock().unwrap();
+            let sessions = self.sessions.locked();
             let Some(store) = sessions.get("main") else {
                 return;
             };
@@ -581,9 +582,7 @@ impl AppState {
             });
             Mutex::new(tx)
         });
-        let sent = sender
-            .lock()
-            .is_ok_and(|tx| tx.send((generation, ws.clone())).is_ok());
+        let sent = sender.locked().send((generation, ws.clone())).is_ok();
         if !sent {
             write_session(&self.session_store, generation, &ws);
         }
@@ -595,7 +594,7 @@ impl AppState {
             return;
         }
         let (ws, generation) = {
-            let sessions = self.sessions.lock().unwrap();
+            let sessions = self.sessions.locked();
             let Some(store) = sessions.get("main") else {
                 return;
             };
@@ -610,21 +609,19 @@ impl AppState {
             self.main_is_picker
                 .store(args.pick.is_some(), Ordering::Release);
         }
-        self.window_delivery.lock().unwrap().ready.remove(label);
+        self.window_delivery.locked().ready.remove(label);
         if let Some(wait) = CompareWaitWindow::from_args(&args) {
             self.compare_wait_windows
-                .lock()
-                .unwrap()
+                .locked()
                 .insert(label.to_string(), Arc::new(wait));
         }
         self.window_cli_initial
-            .lock()
-            .unwrap()
+            .locked()
             .insert(label.to_string(), args);
     }
 
     pub fn get_window_initial_cli(&self, label: &str) -> Option<CliArgs> {
-        self.window_cli_initial.lock().unwrap().get(label).cloned()
+        self.window_cli_initial.locked().get(label).cloned()
     }
 
     /// The picker request the window was opened with, if it is a picker.
@@ -634,33 +631,27 @@ impl AppState {
 
     /// Records that the picker of `label` has answered; false when it already had.
     pub fn mark_pick_done(&self, label: &str) -> bool {
-        self.pick_done.lock().unwrap().insert(label.to_string())
+        self.pick_done.locked().insert(label.to_string())
     }
 
     pub fn mark_window_ready(&self, label: &str) {
         self.window_delivery
-            .lock()
-            .unwrap()
+            .locked()
             .ready
             .insert(label.to_string());
     }
 
     pub fn window_is_ready(&self, label: &str) -> bool {
-        self.window_delivery.lock().unwrap().ready.contains(label)
+        self.window_delivery.locked().ready.contains(label)
     }
 
     pub fn compare_wait_window(&self, label: &str) -> Option<Arc<CompareWaitWindow>> {
-        self.compare_wait_windows
-            .lock()
-            .unwrap()
-            .get(label)
-            .cloned()
+        self.compare_wait_windows.locked().get(label).cloned()
     }
 
     pub fn compare_wait_windows(&self) -> Vec<(String, Arc<CompareWaitWindow>)> {
         self.compare_wait_windows
-            .lock()
-            .unwrap()
+            .locked()
             .iter()
             .map(|(label, wait)| (label.clone(), wait.clone()))
             .collect()
@@ -675,14 +666,11 @@ impl AppState {
     /// Returns `true` on the first call for `label` (until `remove_window`), preventing
     /// the 4-second fallback timer from re-focusing an already revealed window.
     pub fn mark_window_revealed(&self, label: &str) -> bool {
-        self.revealed_windows
-            .lock()
-            .unwrap()
-            .insert(label.to_string())
+        self.revealed_windows.locked().insert(label.to_string())
     }
 
     pub fn set_window_transparent(&self, label: &str, transparent: bool) {
-        let mut set = self.transparent_windows.lock().unwrap();
+        let mut set = self.transparent_windows.locked();
         if transparent {
             set.insert(label.to_string());
         } else {
@@ -691,14 +679,14 @@ impl AppState {
     }
 
     pub fn window_is_transparent(&self, label: &str) -> bool {
-        self.transparent_windows.lock().unwrap().contains(label)
+        self.transparent_windows.locked().contains(label)
     }
 
     /// Atomically checks window readiness and either returns `true` (window is already ready
     /// to receive live events) or enqueues `args` into `cli_pending` under the same lock
     /// and returns `false`.
     pub fn dispatch_cli_or_enqueue(&self, label: &str, args: CliArgs) -> bool {
-        let mut delivery = self.window_delivery.lock().unwrap();
+        let mut delivery = self.window_delivery.locked();
         if delivery.ready.contains(label) {
             return true;
         }
@@ -712,8 +700,7 @@ impl AppState {
 
     pub fn take_pending_cli(&self, label: &str) -> Vec<CliArgs> {
         self.window_delivery
-            .lock()
-            .unwrap()
+            .locked()
             .cli_pending
             .remove(label)
             .unwrap_or_default()
@@ -729,7 +716,7 @@ impl AppState {
         cli_args: CliArgs,
         action: FileManagerAction,
     ) -> bool {
-        let mut delivery = self.window_delivery.lock().unwrap();
+        let mut delivery = self.window_delivery.locked();
         if delivery.ready.contains(label) {
             return true;
         }
@@ -750,7 +737,7 @@ impl AppState {
     /// clearing any stale readiness for `label`.
     #[cfg(any(target_os = "linux", test))]
     pub fn seed_pending_fm(&self, label: &str, action: FileManagerAction) {
-        let mut delivery = self.window_delivery.lock().unwrap();
+        let mut delivery = self.window_delivery.locked();
         delivery.ready.remove(label);
         delivery
             .fm_pending
@@ -761,47 +748,46 @@ impl AppState {
 
     pub fn take_pending_fm(&self, label: &str) -> Vec<FileManagerAction> {
         self.window_delivery
-            .lock()
-            .unwrap()
+            .locked()
             .fm_pending
             .remove(label)
             .unwrap_or_default()
     }
 
     pub fn set_active_window(&self, label: &str) {
-        *self.active_window.lock().unwrap() = Some(label.to_string());
+        *self.active_window.locked() = Some(label.to_string());
     }
 
     pub fn remove_window(&self, label: &str) {
         {
-            let mut slots = self.compare_slots.lock().unwrap();
-            self.window_generation.lock().unwrap().remove(label);
+            let mut slots = self.compare_slots.locked();
+            self.window_generation.locked().remove(label);
             if let Some(mut slot) = slots.remove(label) {
                 slot.close(u64::MAX);
             }
         }
         {
-            let mut active = self.active_window.lock().unwrap();
+            let mut active = self.active_window.locked();
             if active.as_deref() == Some(label) {
                 *active = None;
             }
         }
         {
-            let mut delivery = self.window_delivery.lock().unwrap();
+            let mut delivery = self.window_delivery.locked();
             delivery.ready.remove(label);
             delivery.cli_pending.remove(label);
             delivery.fm_pending.remove(label);
         }
-        self.revealed_windows.lock().unwrap().remove(label);
-        self.transparent_windows.lock().unwrap().remove(label);
-        self.pick_done.lock().unwrap().remove(label);
-        self.compare_wait_windows.lock().unwrap().remove(label);
-        self.window_cli_initial.lock().unwrap().remove(label);
+        self.revealed_windows.locked().remove(label);
+        self.transparent_windows.locked().remove(label);
+        self.pick_done.locked().remove(label);
+        self.compare_wait_windows.locked().remove(label);
+        self.window_cli_initial.locked().remove(label);
         if label != "main" {
-            self.sessions.lock().unwrap().remove(label);
+            self.sessions.locked().remove(label);
         } else if self.main_is_picker.load(Ordering::Acquire) {
             // The picker's throwaway session must not become the next normal window's session.
-            self.sessions.lock().unwrap().remove(label);
+            self.sessions.locked().remove(label);
         }
     }
 
@@ -810,7 +796,7 @@ impl AppState {
     pub fn resolve_target_window(&self, app: &AppHandle) -> Option<String> {
         let usable =
             |label: &str| app.get_webview_window(label).is_some() && self.is_ordinary_window(label);
-        if let Some(active) = self.active_window.lock().unwrap().clone() {
+        if let Some(active) = self.active_window.locked().clone() {
             if usable(&active) {
                 return Some(active);
             }
@@ -822,7 +808,7 @@ impl AppState {
     }
 
     pub fn save_favorites(&self) {
-        let f = self.favorites.lock().unwrap().clone();
+        let f = self.favorites.locked().clone();
         if let Err(e) = self.favorites_store.save(&f) {
             log_save_failure("favorites", e);
         }
@@ -981,9 +967,9 @@ mod tests {
 
         // Removing `"win-1"` clears secondary session but never removes `"main"`.
         state.remove_window(&w1);
-        assert!(!state.sessions.lock().unwrap().contains_key(&w1));
+        assert!(!state.sessions.locked().contains_key(&w1));
         state.remove_window("main");
-        assert!(state.sessions.lock().unwrap().contains_key("main"));
+        assert!(state.sessions.locked().contains_key("main"));
     }
 
     #[test]
@@ -1037,7 +1023,7 @@ mod tests {
         state.flush_session();
         assert!(!state.session_store.path().exists());
         state.remove_window("main");
-        assert!(!state.sessions.lock().unwrap().contains_key("main"));
+        assert!(!state.sessions.locked().contains_key("main"));
     }
 
     #[test]
@@ -1130,7 +1116,7 @@ mod tests {
 
         assert!(!state.remove_window_generation("win-9", old));
         assert!(state.get_window_initial_cli("win-9").is_some());
-        assert!(state.sessions.lock().unwrap().contains_key("win-9"));
+        assert!(state.sessions.locked().contains_key("win-9"));
         assert!(state.dispatch_cli_or_enqueue("win-9", CliArgs::default()));
 
         assert!(state.remove_window_generation("win-9", new));
@@ -1288,7 +1274,7 @@ mod tests {
                     let _open_guard = st.lock_window_open();
                     let route_or_open = i % 2 == 0;
                     let existing_target = if route_or_open {
-                        wins.lock().unwrap().first().cloned()
+                        wins.locked().first().cloned()
                     } else {
                         None
                     };
@@ -1304,7 +1290,7 @@ mod tests {
                         assert!(!st.dispatch_fm_or_enqueue(&target, cli, fm));
                     } else {
                         let label = {
-                            let snap = wins.lock().unwrap();
+                            let snap = wins.locked();
                             st.choose_window_label(
                                 None,
                                 |l| snap.iter().any(|w| w == l),
@@ -1329,7 +1315,7 @@ mod tests {
                             );
                         }
                         st.set_active_window(&label);
-                        wins.lock().unwrap().push(label);
+                        wins.locked().push(label);
                     }
                 })
             })
@@ -1339,7 +1325,7 @@ mod tests {
             h.join().unwrap();
         }
 
-        let created = windows.lock().unwrap().clone();
+        let created = windows.locked().clone();
         assert_eq!(
             created.iter().filter(|l| l.as_str() == "main").count(),
             1,

@@ -47,6 +47,7 @@ export function ThemedSelect({ children, onMouseDown, onClick, onKeyDown, onBlur
     setItems(next);
     const current = next.findIndex((item) => item.value === value && !item.disabled);
     setActive(current >= 0 ? current : next.findIndex((item) => !item.disabled));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- reads the options when they or the open state change
   }, [children, !!box]);
   useLayoutEffect(() => {
     if (!box) return;
@@ -64,9 +65,11 @@ export function ThemedSelect({ children, onMouseDown, onClick, onKeyDown, onBlur
       window.removeEventListener("resize", close);
       window.removeEventListener("blur", close);
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- listens while the menu is open, not per position
   }, [!!box]);
   useLayoutEffect(() => {
     if (box && active >= 0) menu.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- scrolls when the menu opens or the active item moves
   }, [active, items, !!box]);
   useLayoutEffect(() => { if (props.disabled) close(); }, [props.disabled]);
   const key = (event: React.KeyboardEvent<HTMLSelectElement>) => {

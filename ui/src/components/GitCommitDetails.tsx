@@ -66,7 +66,9 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
   const [scrubDiff, setScrubDiff] = useState(false), [parentChoice, setParentChoice] = useState(0);
   const [scrub, setScrub] = useState<{ key: string; result?: { text: string; base: ScrubBase; none: boolean }; error?: string } | null>(null);
   const [parentCount, setParentCount] = useState(1);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new file starts with an empty cache
   const parentsCache = useMemo(() => new PromiseCache<string[]>(32), [path]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new file starts with an empty cache
   const patchCache = useMemo(() => new PromiseCache<{ text: string; none: boolean }>(32), [path]);
   const loadScrub = (entry: HistoryEntry, choice: number) => scrubChange(entry, choice, {
     parentsOf: (id) => parentsCache.get(id, () => api.gitCommitDetails(path, id, null).then((d) => d.parents)),
@@ -102,6 +104,7 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
     Promise.all([...new Set(listed.map((f) => f.path))].map((file) => api.generatedClassify(join(path, file), "").then((g) => [file, g] as const).catch(() => [file, null] as const)))
       .then((found) => { if (live) setGeneratedFiles(new Map(found.flatMap(([file, g]) => (g ? [[file, g.reason] as const] : [])))); });
     return () => { live = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a content key stands for the list, so the effect runs only when its contents change
   }, [path, listKey, generatedPatternsKey]);
   const deleted = current?.status.startsWith("D") ?? false;
   const inspectedCommit = deleted ? details?.base : details?.id;
@@ -155,6 +158,7 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
     };
     void load().catch((e) => { if (active) setPreviewError(String(e)); }).finally(() => { if (active) { setLoadingPreview(false); setPreviewProgressId(null); setLineHistoryTicket(0); } });
     return () => { active = false; if (ticket) invoke("git_line_history_cancel", { ticket }).catch(() => {}); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the selected file's path, not by the row object
   }, [path, current?.path, details, effectiveBase, inspectedCommit, view, lines, blameTarget, cache]);
   useEffect(() => { setPeeled([]); setBlameAt(0); }, [current?.path]);
 
@@ -170,7 +174,7 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
       if (list[1]) cache.get(list[1]).catch(() => {});
     }).catch((e) => { if (active) setHistoryError(String(e)); });
     return () => { active = false; };
-  }, [view, loadingPreview, path, current?.path, details, inspectedCommit, cache]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [view, loadingPreview, path, current?.path, details, inspectedCommit, cache]); // eslint-disable-line react-hooks/exhaustive-deps -- only the file's path matters, not a new `current` object for the same file
   const revisions = revisionList && revisionList.details === details && revisionList.path === current?.path ? revisionList.entries : [];
   const wanted = useRef(0);
   const goTo = (index: number) => {
@@ -190,7 +194,7 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
   useEffect(() => { wanted.current++; setTransition(false); }, [view, current?.path, details]);
   const shownEntry = revisions[at];
   const scrubKey = shownEntry ? `${shownEntry.id}:${parentChoice}` : "";
-  useEffect(() => { const i = details?.parents.indexOf(effectiveBase ?? "") ?? -1; setParentChoice(i >= 0 ? i : 0); }, [details?.id, effectiveBase]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const i = details?.parents.indexOf(effectiveBase ?? "") ?? -1; setParentChoice(i >= 0 ? i : 0); }, [details?.id, effectiveBase]); // eslint-disable-line react-hooks/exhaustive-deps -- a new commit or base resets the parent shown; new `details` for the same commit does not
   useEffect(() => {
     if (!scrubDiff || view !== "file" || !shownEntry) { setScrub(null); return; }
     let live = true;
@@ -204,7 +208,7 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
       for (const n of [revisions[at + 1], revisions[at - 1]]) if (n) void loadScrub(n, parentChoice).catch(() => {});
     }).catch((e) => { if (live) setScrub({ key, error: String(e) }); });
     return () => { live = false; };
-  }, [scrubDiff, view, shownEntry?.id, shownEntry?.file, parentChoice, path]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [scrubDiff, view, shownEntry?.id, shownEntry?.file, parentChoice, path]); // eslint-disable-line react-hooks/exhaustive-deps -- the entry's id and file identify it; neighbours are read for preloading only
 
   // Blame is asked for once it is wanted and the text is on screen; nothing waits for it.
   const revision = revisions[at], shownFile = view === "file" ? (revision ? { commit: revision.id, file: revision.file } : inspectedCommit && current ? { commit: inspectedCommit, file: current.path } : null)
@@ -236,7 +240,7 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
     setPeeled((list) => [...list, { commit: before[0], file: before[1] }]);
     setView("blame");
   };
-  const openAt = useRef((_: number) => {}); openAt.current = (index) => openBlamed(blame?.lines[index]);
+  const openAt = useRef<(index: number) => void>(() => {}); openAt.current = (index) => openBlamed(blame?.lines[index]);
   const openRow = useMemo(() => (index: number) => openAt.current(index), []);
   const moveBlame = (step: number) => setBlameAt((index) => {
     const next = Math.max(0, Math.min(index + step, Math.min(blameText?.length ?? 1, MAX_BLAME) - 1));
@@ -346,7 +350,7 @@ export function GitCommitDetails({ path, commit, base, onClose, onBack, onNaviga
     };
     element?.addEventListener("gall-git-command", command);
     return () => element?.removeEventListener("gall-git-command", command);
-  }); // eslint-disable-line react-hooks/exhaustive-deps
+  });
   const move = (direction: number) => setSelected((value) => stepVisible(collapsed, value, direction < 0 ? -1 : 1));
   const patchLines = patch.split("\n", 20001);
   const svg = !!current && /\.svg$/i.test(current.path), showImage = view === "diff" && !!current && isImage(current.path) && (!svg || !asText);

@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::util::sync::LockExt;
 use serde::Serialize;
 use std::fs::Metadata;
 use std::path::Path;
@@ -120,7 +122,7 @@ pub fn user_name(uid: u32) -> String {
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<u32, String>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some(n) = cache.lock().unwrap().get(&uid) {
+    if let Some(n) = cache.locked().get(&uid) {
         return n.clone();
     }
     let name = (|| {
@@ -130,15 +132,17 @@ pub fn user_name(uid: u32) -> String {
         let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
         let mut out: *mut libc::passwd = std::ptr::null_mut();
         let rc =
+            // SAFETY: `pw`, `out` and `buf` (with its true length) stay valid for the call.
             unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut out) };
         if rc != 0 || out.is_null() || pw.pw_name.is_null() {
             return None;
         }
+        // SAFETY: on success `pw_name` points to a NUL-terminated name inside `buf`, still alive.
         let n = unsafe { std::ffi::CStr::from_ptr(pw.pw_name) };
         Some(n.to_string_lossy().into_owned())
     })()
     .unwrap_or_else(|| uid.to_string());
-    cache.lock().unwrap().insert(uid, name.clone());
+    cache.locked().insert(uid, name.clone());
     name
 }
 

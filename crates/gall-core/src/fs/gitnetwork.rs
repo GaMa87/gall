@@ -92,11 +92,8 @@ pub(super) fn ls_remote(root: &Path, args: &[&str], cancel: &AtomicBool) -> Resu
     #[cfg(not(windows))]
     let mut command = super::gitexec::command(root, super::gitstatus::program());
     command
-        .args(["-c", "core.fsmonitor=false", "-c"])
-        .arg(format!(
-            "core.hooksPath={}",
-            super::gitexec::null_device(root)
-        ))
+        .args(["-c", "core.fsmonitor=false"])
+        .args(super::githooks::off(root))
         .args(["-c", "protocol.ext.allow=never", "-C"])
         .arg(super::gitexec::dir_arg(root))
         .args(args)
@@ -303,20 +300,7 @@ fn wait_bounded(child: &mut std::process::Child, limit: Duration) {
 }
 
 fn stop_remote_tag_child(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
-    #[cfg(windows)]
-    {
-        let mut killer = Command::new("taskkill");
-        use std::os::windows::process::CommandExt;
-        let _ = killer
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .creation_flags(0x08000000)
-            .output();
-    }
-    let _ = child.kill();
+    crate::util::process::kill_tree(child);
     let _ = child.wait();
 }
 
@@ -696,11 +680,8 @@ pub(super) fn transfer(
     // distribution, as in a terminal there.
     let mut command = super::gitexec::command(root, super::gitstatus::program());
     command
-        .args(["-c", "core.fsmonitor=false", "-c"])
-        .arg(format!(
-            "core.hooksPath={}",
-            super::gitexec::null_device(root)
-        ))
+        .args(["-c", "core.fsmonitor=false"])
+        .args(super::githooks::switches(root, args))
         .args(["-c", "protocol.ext.allow=never", "-C"])
         .arg(super::gitexec::dir_arg(root))
         .args(args)
@@ -768,20 +749,7 @@ pub(super) fn transfer(
             keep_output(&mut output, &chunk);
         }
         if cancel.load(Ordering::Relaxed) || last_activity.elapsed() > Duration::from_secs(300) {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
-            #[cfg(windows)]
-            {
-                let mut killer = Command::new("taskkill");
-                use std::os::windows::process::CommandExt;
-                let _ = killer
-                    .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                    .creation_flags(0x08000000)
-                    .output();
-            }
-            let _ = child.kill();
+            crate::util::process::kill_tree(&mut child);
             let _ = child.wait();
             return Err(failure("Remote operation stopped. Refresh to inspect any transfer that already completed; cancellation cannot undo a push."));
         }
@@ -856,6 +824,12 @@ fn reason_first(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Git inside a bare repository, named explicitly: with `safe.bareRepository=explicit`
+    /// Git refuses one found from the working folder, which would make every check fail.
+    fn bare_git(dir: &Path, args: &[&str]) -> Result<String> {
+        git(dir, &[&["--git-dir=."], args].concat())
+    }
 
     #[test]
     fn a_configured_ssh_program_is_left_alone() {
@@ -1436,19 +1410,22 @@ mod tests {
         };
         assert!(push("missing").is_err());
         push("release").unwrap();
-        let id = git(&bare, &["rev-parse", "refs/tags/release"]).unwrap();
+        let id = bare_git(&bare, &["rev-parse", "refs/tags/release"]).unwrap();
         assert_eq!(id, git(&work, &["rev-parse", "refs/tags/release"]).unwrap());
         assert_eq!(
-            git(&bare, &["cat-file", "-t", "refs/tags/release"])
+            bare_git(&bare, &["cat-file", "-t", "refs/tags/release"])
                 .unwrap()
                 .trim(),
             "tag"
         );
-        assert!(git(&bare, &["show-ref", "--verify", "refs/tags/unselected"]).is_err());
-        assert!(git(&bare, &["show-ref", "--verify", "refs/heads/main"]).is_err());
+        assert!(bare_git(&bare, &["show-ref", "--verify", "refs/tags/unselected"]).is_err());
+        assert!(bare_git(&bare, &["show-ref", "--verify", "refs/heads/main"]).is_err());
         git(&work, &["tag", "-fa", "release", "-m", "new annotation"]).unwrap();
         assert!(push("release").is_err());
-        assert_eq!(git(&bare, &["rev-parse", "refs/tags/release"]).unwrap(), id);
+        assert_eq!(
+            bare_git(&bare, &["rev-parse", "refs/tags/release"]).unwrap(),
+            id
+        );
     }
 
     #[test]
@@ -1493,9 +1470,9 @@ mod tests {
         assert!(delete("missing").is_err());
         std::fs::write(p.join("untracked"), "local").unwrap();
         delete("release").unwrap();
-        assert!(git(remote, &["show-ref", "--verify", "refs/tags/release"]).is_err());
-        git(remote, &["show-ref", "--verify", "refs/tags/other"]).unwrap();
-        git(remote, &["show-ref", "--verify", "refs/heads/release"]).unwrap();
+        assert!(bare_git(remote, &["show-ref", "--verify", "refs/tags/release"]).is_err());
+        bare_git(remote, &["show-ref", "--verify", "refs/tags/other"]).unwrap();
+        bare_git(remote, &["show-ref", "--verify", "refs/heads/release"]).unwrap();
         git(p, &["show-ref", "--verify", "refs/tags/release"]).unwrap();
     }
 
@@ -1545,7 +1522,7 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        let remote = git(bare.path(), &["--git-dir=.", "branch", "--list"]).unwrap();
+        let remote = bare_git(bare.path(), &["branch", "--list"]).unwrap();
         assert!(remote.contains("main") && !remote.contains("topic/one"));
         let s = super::super::gitrepository::snapshot(p).unwrap();
         assert!(s

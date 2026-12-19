@@ -1,17 +1,19 @@
 //! A branch that remembers its unfinished work (WN-49, opt-in).
 //!
-//! Switching with local changes puts them under `refs/gall/wip/<branch>` (the stash commit that `git stash push
-//! --include-untracked` makes, kept only as a reference, never as an entry of the stash list) and the work tree is clean
+//! Switching with local changes keeps them as the stash commit that `git stash push --include-untracked` makes, in the
+//! recovery log (`gitkeep`), never as an entry of the stash list. The reference `refs/gall/wips/<branch>/<commit>-<time>`
+//! says which one belongs to the branch; it names only a tree, so no graph shows it. The work tree is clean
 //! for the other branch. Switching back applies them again, index included, when that works without conflicts; when it
 //! does not, nothing is applied, the snapshot stays and the user can save it as an ordinary stash (`to_stash`) or discard
-//! it. The snapshot is also kept under `refs/gall/recovery`, so no step loses the work.
+//! it. The recovery log keeps the snapshot even then, so no step loses the work.
 use super::gitgraph::{git, push_recovery};
 use crate::{CoreError, Result};
 use serde::Serialize;
 use std::path::Path;
 
-const PREFIX: &str = "refs/gall/wip/";
-const KEPT: &str = "refs/gall/wip-kept/";
+const PREFIX: &str = "refs/gall/wips/";
+/// Where earlier versions had the stash commit itself; `gitkeep::migrate` moves them.
+const OLD: &str = "refs/gall/wip/";
 
 fn fail(message: impl Into<String>) -> CoreError {
     CoreError::Other(message.into())
@@ -47,9 +49,44 @@ pub fn decode(name: &str) -> Option<String> {
     }
     String::from_utf8(out).ok()
 }
-fn reference(branch: &str) -> String {
-    format!("{PREFIX}{}", encode(branch))
+/// The reference that remembers snapshot `id`, taken at `created`, for an encoded branch name.
+pub(super) fn marker(branch: &str, id: &str, created: i64) -> String {
+    format!("{PREFIX}{branch}/{id}-{created}")
 }
+/// The encoded branch, the snapshot and its time that a reference stands for.
+fn parse<'a>(name: &'a str, target: &'a str, time: &str) -> Option<(&'a str, &'a str, i64)> {
+    if let Some(branch) = name.strip_prefix(OLD) {
+        return Some((branch, target, time.trim().parse().unwrap_or(0)));
+    }
+    let (branch, snapshot) = name.strip_prefix(PREFIX)?.split_once('/')?;
+    let (id, created) = snapshot.split_once('-')?;
+    Some((branch, id, created.parse().unwrap_or(0)))
+}
+/// The reference and the snapshot remembered for `branch`; the newest, should there be several.
+fn remembered(root: &Path, branch: &str) -> Option<(String, String)> {
+    let encoded = encode(branch);
+    let listed = git(
+        root,
+        &[
+            "for-each-ref",
+            FORMAT,
+            &format!("{PREFIX}{encoded}/"),
+            &format!("{OLD}{encoded}"),
+        ],
+    )
+    .ok()?;
+    listed
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\0');
+            let (name, target) = (parts.next()?, parts.next()?);
+            let (_, id, created) = parse(name, target, parts.next()?)?;
+            Some((created, name.to_owned(), id.to_owned()))
+        })
+        .max()
+        .map(|(_, name, id)| (name, id))
+}
+const FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(creatordate:unix)";
 fn existing(root: &Path, name: &str) -> Option<String> {
     git(root, &["rev-parse", "-q", "--verify", name])
         .ok()
@@ -69,27 +106,22 @@ pub fn current_branch(root: &Path) -> Option<String> {
 }
 
 /// Takes the local changes away and remembers them for `branch`. An older snapshot of the same branch (one that could not be
-/// restored) is moved to `refs/gall/wip-kept/…` first, never overwritten.
+/// restored) stays in the recovery log.
 pub fn save(root: &Path, branch: &str) -> Result<()> {
     let Some(id) = push_recovery(root, &[], &format!("Gall WIP of {branch}"))? else {
         return Ok(());
     };
-    let name = reference(branch);
-    if let Some(old) = existing(root, &name) {
-        let seconds = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        git(
-            root,
-            &[
-                "update-ref",
-                &format!("{KEPT}{}/{seconds}", encode(branch)),
-                &old,
-            ],
-        )?;
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let name = marker(&encode(branch), &id, seconds);
+    let mut commands = format!("update {name} {id}^{{tree}}\n");
+    if let Some((old, snapshot)) = remembered(root, branch) {
+        // Normally it is there already; a reference of an earlier version is made sure of.
+        super::gitgraph::retain_commit(root, &snapshot, "Gall recovery of older unfinished work")?;
+        commands.push_str(&format!("delete {old}\n"));
     }
-    git(root, &["update-ref", &name, &id])?;
-    Ok(())
+    super::gitjournal::update_refs(root, &commands)
 }
 
 /// What bringing the snapshot back did.
@@ -103,8 +135,7 @@ pub enum Restored {
 
 /// Applies the snapshot of `branch`, if there is one, to the clean work tree after a switch to it.
 pub fn restore(root: &Path, branch: &str) -> Result<Restored> {
-    let name = reference(branch);
-    let Some(id) = existing(root, &name) else {
+    let Some((name, id)) = remembered(root, branch) else {
         return Ok(Restored::Nothing);
     };
     let clean = git(
@@ -195,23 +226,17 @@ pub struct Wip {
 /// The remembered snapshots, one process (`for-each-ref`) that the caller runs lazily, after the first paint.
 pub fn list(path: &Path) -> Result<Vec<Wip>> {
     let root = super::gitgraph::root(path)?;
-    let raw = git(
-        &root,
-        &[
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(creatordate:unix)",
-            PREFIX,
-        ],
-    )?;
+    let raw = git(&root, &["for-each-ref", FORMAT, PREFIX, OLD])?;
     let mut found: Vec<Wip> = raw
         .lines()
         .filter_map(|line| {
             let mut parts = line.split('\0');
-            let (name, id, created) = (parts.next()?, parts.next()?, parts.next()?);
+            let (name, target) = (parts.next()?, parts.next()?);
+            let (branch, id, created) = parse(name, target, parts.next()?)?;
             Some(Wip {
-                branch: decode(name.strip_prefix(PREFIX)?)?,
+                branch: decode(branch)?,
                 id: id.to_owned(),
-                created: created.trim().parse().unwrap_or(0),
+                created,
             })
         })
         .collect();
@@ -219,12 +244,13 @@ pub fn list(path: &Path) -> Result<Vec<Wip>> {
     Ok(found)
 }
 
-/// Forgets the snapshot of `branch`; the hidden recovery reference made when it was taken stays.
+/// Forgets the snapshot of `branch`; the recovery copy made when it was taken stays.
 pub fn discard(path: &Path, branch: &str) -> Result<()> {
     let _busy = super::gitfacts::mutating();
     let root = super::gitgraph::root(path)?;
-    let name = reference(branch);
-    existing(&root, &name).ok_or_else(|| fail("This branch has no remembered changes"))?;
+    let (name, id) =
+        remembered(&root, branch).ok_or_else(|| fail("This branch has no remembered changes"))?;
+    super::gitgraph::retain_commit(&root, &id, "Gall recovery of discarded unfinished work")?;
     git(&root, &["update-ref", "-d", &name])?;
     Ok(())
 }
@@ -233,8 +259,8 @@ pub fn discard(path: &Path, branch: &str) -> Result<()> {
 pub fn to_stash(path: &Path, branch: &str) -> Result<()> {
     let _busy = super::gitfacts::mutating();
     let root = super::gitgraph::root(path)?;
-    let name = reference(branch);
-    let id = existing(&root, &name).ok_or_else(|| fail("This branch has no remembered changes"))?;
+    let (name, id) =
+        remembered(&root, branch).ok_or_else(|| fail("This branch has no remembered changes"))?;
     git(
         &root,
         &[
@@ -335,9 +361,9 @@ mod tests {
         );
         assert!(list(root).unwrap().is_empty());
         // The hidden recovery reference of the snapshot is still there.
-        assert!(git(root, &["for-each-ref", "refs/gall/recovery"])
-            .unwrap()
-            .contains("recovery"));
+        assert!(
+            !super::super::gitkeep::kept(root, super::super::gitkeep::Log::Recovery).is_empty()
+        );
     }
 
     #[test]
@@ -426,17 +452,22 @@ mod tests {
         discard(root, "main").unwrap();
         assert!(list(root).unwrap().is_empty());
         // Discarding left the hidden recovery reference of the snapshot.
-        assert!(git(root, &["for-each-ref", "refs/gall/recovery"])
-            .unwrap()
-            .contains("recovery"));
-        // Taking a second snapshot of the same branch keeps the older one under wip-kept.
+        assert!(
+            !super::super::gitkeep::kept(root, super::super::gitkeep::Log::Recovery).is_empty()
+        );
+        // Taking a second snapshot of the same branch keeps the older one in the recovery log.
         fs::write(root.join("a.txt"), "first\n").unwrap();
         crate::fs::gitgraph::switch(root, "other", true, "wip", "").unwrap();
         git(root, &["checkout", "-q", "main"]).unwrap();
+        let older = list(root).unwrap()[0].id.clone();
         fs::write(root.join("a.txt"), "second\n").unwrap();
         crate::fs::gitgraph::switch(root, "other", true, "wip", "").unwrap();
-        assert!(git(root, &["for-each-ref", "refs/gall/wip-kept"])
-            .unwrap()
-            .contains("refs/gall/wip-kept/main/"));
+        let listed = list(root).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_ne!(listed[0].id, older);
+        assert!(super::super::gitkeep::recovered(root, &older));
+        // No tool that walks all references shows any of it.
+        let shown = git(root, &["log", "--all", "--format=%s"]).unwrap();
+        assert!(!shown.contains("Gall WIP"), "{shown}");
     }
 }

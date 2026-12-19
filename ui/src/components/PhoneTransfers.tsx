@@ -182,6 +182,7 @@ export function PhoneTransfers({
       clearTimeout(timer);
       void subscription?.then((unlisten) => unlisten?.());
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- polls while a transfer runs; each answer replaces `tracked`
   }, [enabled, tracked?.protocol, tracked?.value.id, tracking, setTracked]);
 
   async function run(work: () => Promise<void>, message: string) {

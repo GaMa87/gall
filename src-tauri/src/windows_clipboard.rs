@@ -3,6 +3,8 @@
 //! layout lives in `gall_core::util::hdrop`; this file only talks to the clipboard.
 
 use gall_core::util::hdrop;
+use std::ffi::OsString;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use windows::core::w;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
@@ -13,6 +15,7 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
@@ -97,15 +100,26 @@ fn get(format: u32) -> Option<Vec<u8>> {
 }
 
 /// Copies or cuts `paths` for Explorer: the drop list, the effect, and the paths as text.
+/// Paths are written as UTF-16 units without the `\\?\` prefix, which Explorer and most
+/// programs do not expect in a drop list.
 pub fn set_files(paths: &[PathBuf], cut: bool) -> Result<(), String> {
-    let list: Vec<String> = paths
+    let list: Vec<Vec<u16>> = paths
         .iter()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| {
+            gall_core::nav::path::strip_verbatim(p.clone())
+                .as_os_str()
+                .encode_wide()
+                .collect()
+        })
         .collect();
     let mut text: Vec<u8> = Vec::new();
-    for u in list.join("\r\n").encode_utf16().chain(std::iter::once(0)) {
-        text.extend_from_slice(&u.to_le_bytes());
+    for (i, p) in list.iter().enumerate() {
+        let sep: &[u16] = if i == 0 { &[] } else { &[13, 10] };
+        for u in sep.iter().chain(p) {
+            text.extend_from_slice(&u.to_le_bytes());
+        }
     }
+    text.extend_from_slice(&[0, 0]);
     let _open = Open::new()?;
     // SAFETY: the clipboard is open.
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
@@ -115,14 +129,34 @@ pub fn set_files(paths: &[PathBuf], cut: bool) -> Result<(), String> {
 }
 
 /// The files on the clipboard (from Explorer or Gall) and whether they were cut.
+/// `DragQueryFileW` reads the list, so an ANSI list from an older program is decoded
+/// with the system code page.
 pub fn read_files() -> Option<(Vec<PathBuf>, bool)> {
     let _open = Open::new().ok()?;
-    let paths = hdrop::parse_hdrop(&get(CF_HDROP)?);
+    // SAFETY: the clipboard is open; the handle belongs to it and is only read here,
+    // with buffers of the length `DragQueryFileW` reports plus the NUL.
+    let paths: Vec<PathBuf> = unsafe {
+        IsClipboardFormatAvailable(CF_HDROP).ok()?;
+        let drop = HDROP(GetClipboardData(CF_HDROP).ok()?.0);
+        let count = DragQueryFileW(drop, u32::MAX, None);
+        (0..count)
+            .filter_map(|i| {
+                let len = DragQueryFileW(drop, i, None) as usize;
+                if len == 0 {
+                    return None;
+                }
+                let mut buf = vec![0u16; len + 1];
+                let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+                buf.truncate(got.min(len));
+                Some(PathBuf::from(OsString::from_wide(&buf)))
+            })
+            .collect()
+    };
     if paths.is_empty() {
         return None;
     }
     let cut = hdrop::is_cut(get(effect_format()).as_deref());
-    Some((paths.into_iter().map(PathBuf::from).collect(), cut))
+    Some((paths, cut))
 }
 
 #[cfg(test)]
@@ -134,14 +168,40 @@ mod tests {
     #[test]
     #[ignore]
     fn files_round_trip_through_the_system_clipboard() {
+        let mut odd: Vec<u16> = r"C:\Users\Public\odd".encode_utf16().collect();
+        odd.push(0xD800);
         let paths = vec![
             PathBuf::from(r"C:\Users\Public\Čšž dokument 日本語.txt"),
             PathBuf::from(format!(r"C:\{}\long.txt", "d".repeat(280))),
+            PathBuf::from(OsString::from_wide(&odd)),
         ];
         for cut in [false, true] {
             set_files(&paths, cut).unwrap();
             assert_eq!(read_files(), Some((paths.clone(), cut)));
         }
+        // The `\\?\` prefix is left out of the drop list.
+        set_files(&[PathBuf::from(r"\\?\C:\x\y.txt")], false).unwrap();
+        assert_eq!(
+            read_files(),
+            Some((vec![PathBuf::from(r"C:\x\y.txt")], false))
+        );
+    }
+
+    /// A list an older program put there with `fWide` 0 is read too.
+    #[test]
+    #[ignore]
+    fn reads_an_ansi_drop_list() {
+        let mut d = vec![0u8; 20];
+        d[0..4].copy_from_slice(&20u32.to_le_bytes());
+        d.extend_from_slice(b"C:\\a.txt\0D:\\b.txt\0\0");
+        {
+            let _open = Open::new().unwrap();
+            // SAFETY: the clipboard is open.
+            unsafe { EmptyClipboard() }.unwrap();
+            put(CF_HDROP, &d).unwrap();
+        }
+        let want = vec![PathBuf::from(r"C:\a.txt"), PathBuf::from(r"D:\b.txt")];
+        assert_eq!(read_files(), Some((want, false)));
     }
 }
 

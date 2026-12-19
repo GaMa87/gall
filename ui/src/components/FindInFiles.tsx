@@ -56,6 +56,7 @@ export function FindInFiles({ root, scope: initialScope }: { root: string; scope
   const [showFilters, setShowFilters] = useState(false);
   const [files, setFiles] = useState<FileMatches[]>([]);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
+  const toggleFile = (fi: number) => setCollapsed((c) => { const n = new Set(c); if (!n.delete(fi)) n.add(fi); return n; });
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState<{ stats: GrepStats; cancelled: boolean } | null>(null);
   const [hiddenCount, setHiddenCount] = useState<HiddenCount | null>(null);
@@ -141,6 +142,7 @@ export function FindInFiles({ root, scope: initialScope }: { root: string; scope
       api.grepStart(id.current, searchRoot, pattern, o).catch(A.fail);
     }, scope === "root" ? 450 : 250);
     return () => clearTimeout(t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the scope only sets the debounce delay; a new search starts from its own inputs
   }, [pattern, opts, include, exclude, searchRoot]);
 
   // Flattened rows for the virtual list.
@@ -287,7 +289,7 @@ export function FindInFiles({ root, scope: initialScope }: { root: string; scope
                   if (r.kind === "file") {
                     const dir = parent(r.file.path) ?? "";
                     return (
-                      <div key={"f" + r.fi} className={`fif-file ${r.file.hidden ? "is-hidden" : ""}`} style={style} onClick={() => setCollapsed((c) => { const n = new Set(c); n.has(r.fi) ? n.delete(r.fi) : n.add(r.fi); return n; })}>
+                      <div key={"f" + r.fi} className={`fif-file ${r.file.hidden ? "is-hidden" : ""}`} style={style} role="button" tabIndex={0} aria-expanded={!collapsed.has(r.fi)} onClick={() => toggleFile(r.fi)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleFile(r.fi); } }}>
                         <Icon name={collapsed.has(r.fi) ? "chevronRight" : "chevronDown"} size={12} />
                         <FileIcon entry={entryOf(r.file.path)} size={15} />
                         <span className="n">{basename(r.file.path)}</span>

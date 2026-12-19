@@ -12,6 +12,7 @@
 //! bytes>` and the two streams.
 
 use super::wsl;
+use crate::util::sync::LockExt;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
@@ -52,7 +53,8 @@ fn pool() -> &'static Mutex<HashMap<String, Vec<Worker>>> {
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_secs(10));
             if let Some(pool) = POOL.get() {
-                if let Ok(mut pool) = pool.lock() {
+                {
+                    let mut pool = pool.locked();
                     for idle in pool.values_mut() {
                         // Dropping a worker closes its input: the shell ends.
                         idle.retain(|w| w.used.elapsed() < IDLE);
@@ -119,9 +121,9 @@ fn spawn(distro: &str) -> std::io::Result<Worker> {
 
 fn take(distro: &str) -> std::io::Result<Worker> {
     let idle = pool()
-        .lock()
-        .ok()
-        .and_then(|mut p| p.get_mut(&distro.to_lowercase()).and_then(Vec::pop));
+        .locked()
+        .get_mut(&distro.to_lowercase())
+        .and_then(Vec::pop);
     match idle {
         Some(w) => Ok(w),
         None => spawn(distro),
@@ -130,7 +132,8 @@ fn take(distro: &str) -> std::io::Result<Worker> {
 
 fn give_back(distro: &str, mut w: Worker) {
     w.used = Instant::now();
-    if let Ok(mut p) = pool().lock() {
+    {
+        let mut p = pool().locked();
         let idle = p.entry(distro.to_lowercase()).or_default();
         if idle.len() < MAX_IDLE {
             idle.push(w);

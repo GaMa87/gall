@@ -35,7 +35,7 @@ export interface RenameItem {
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
 function titleCase(s: string): string {
-  return s.toLowerCase().replace(/(^|[\s_\-.(\[])(\p{L})/gu, (_, sep: string, c: string) => sep + c.toUpperCase());
+  return s.toLowerCase().replace(/(^|[\s_\-.([])(\p{L})/gu, (_, sep: string, c: string) => sep + c.toUpperCase());
 }
 
 function applyCase(s: string, mode: CaseMode): string {
@@ -124,6 +124,7 @@ export function renameIssues(
   return names.map((n) => {
     if (!n.trim()) return "empty";
     if (n === "." || n === ".." || n.includes("/") || n.includes("\0")) return "invalid";
+// oxlint-disable-next-line no-control-regex -- Windows refuses control characters in names
     if (opts.windows && (/[<>:"\\|?*\x00-\x1f]/.test(n) || /[ .]$/.test(n) || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(n))) return "invalid";
     if ((count.get(key(n)) ?? 0) > 1) return "duplicate";
     if (outside.has(key(n))) return "exists";

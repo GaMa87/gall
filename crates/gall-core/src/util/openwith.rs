@@ -685,9 +685,12 @@ pub fn system_dialog(path: &Path) -> Result<bool> {
     {
         use std::os::windows::process::CommandExt;
         allow_foreground();
-        // OpenAs_RunDLL takes the rest of the command line verbatim: no quotes.
+        // OpenAs_RunDLL takes the rest of the command line verbatim: no quotes, and the
+        // ordinary spelling the shell shows rather than `\\?\…`.
+        let mut line = std::ffi::OsString::from("shell32.dll,OpenAs_RunDLL ");
+        line.push(crate::nav::path::strip_verbatim(path.to_path_buf()));
         Command::new("rundll32.exe")
-            .raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", path.display()))
+            .raw_arg(line)
             .spawn()
             .map_err(|e| CoreError::Other(format!("cannot show the Open with dialog: {e}")))?;
         Ok(true)
@@ -709,9 +712,19 @@ pub fn open_with_command(path: &Path, command: &str) -> Result<()> {
 
 /// Returns true when a desktop entry `Exec=` line accepts multiple files in a single launch (`%F` / `%U`).
 pub fn exec_supports_multiple(exec: &str) -> bool {
-    split_exec(exec)
-        .iter()
-        .any(|tok| tok == "%F" || tok == "%U")
+    split_exec_marked(exec).iter().any(|tok| {
+        let whole = matches!(tok.as_slice(), [('%', _), ('F' | 'U', _)]);
+        // A quoted `%F` inside a larger argument (`sh -c "viewer %F"`) takes every file too.
+        let mut quoted = false;
+        let mut chars = tok.iter();
+        while let Some(&(c, in_q)) = chars.next() {
+            if c == '%' {
+                let next = chars.next().map(|&(n, _)| n);
+                quoted |= in_q && matches!(next, Some('F' | 'U'));
+            }
+        }
+        whole || quoted
+    })
 }
 
 /// Expands a desktop-entry `Exec` value for zero, one, or many `paths`.
@@ -742,8 +755,9 @@ fn expand_exec_tokens(exec: &str, files: &[String]) -> Vec<String> {
     let first = files.first().map(String::as_str).unwrap_or("");
     let mut out = Vec::new();
     let mut used = false;
-    for tok in split_exec(exec) {
-        match tok.as_str() {
+    for tok in split_exec_marked(exec) {
+        let plain: String = tok.iter().map(|&(c, _)| c).collect();
+        match plain.as_str() {
             "%F" | "%U" => {
                 out.extend(files.iter().cloned());
                 used = true;
@@ -757,14 +771,31 @@ fn expand_exec_tokens(exec: &str, files: &[String]) -> Vec<String> {
             "%i" | "%c" | "%k" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
             _ => {
                 let mut s = String::new();
-                let mut chars = tok.chars().peekable();
-                while let Some(c) = chars.next() {
+                let mut chars = tok.iter().copied().peekable();
+                while let Some((c, quoted)) = chars.next() {
                     if c != '%' {
                         s.push(c);
                         continue;
                     }
-                    match chars.next() {
+                    match chars.next().map(|(c, _)| c) {
                         Some('%') => s.push('%'),
+                        // Inside a quoted string the argument is usually a shell command
+                        // (`sh -c "viewer %f"`). GLib quotes the file there, so a name such
+                        // as `x$(cmd).txt` stays a single word instead of running `cmd`.
+                        Some('f' | 'u') if quoted => {
+                            if !first.is_empty() {
+                                s.push_str(&crate::util::actions::shell_quote(first));
+                            }
+                            used = true;
+                        }
+                        Some('F' | 'U') if quoted => {
+                            let quoted: Vec<String> = files
+                                .iter()
+                                .map(|f| crate::util::actions::shell_quote(f))
+                                .collect();
+                            s.push_str(&quoted.join(" "));
+                            used = true;
+                        }
                         Some('f' | 'F' | 'u' | 'U') => {
                             s.push_str(first);
                             used = true;
@@ -785,10 +816,10 @@ fn expand_exec_tokens(exec: &str, files: &[String]) -> Vec<String> {
 }
 
 /// Desktop-entry quoting: whitespace separates, double quotes group, `\` escapes
-/// inside quotes.
-fn split_exec(s: &str) -> Vec<String> {
+/// inside quotes. Each character is marked with whether it stood inside quotes.
+fn split_exec_marked(s: &str) -> Vec<Vec<(char, bool)>> {
     let mut out = Vec::new();
-    let mut cur = String::new();
+    let mut cur = Vec::new();
     let mut in_q = false;
     let mut has = false;
     let mut chars = s.chars();
@@ -800,7 +831,7 @@ fn split_exec(s: &str) -> Vec<String> {
             }
             '\\' if in_q => {
                 if let Some(n) = chars.next() {
-                    cur.push(n);
+                    cur.push((n, true));
                 }
             }
             c if c.is_whitespace() && !in_q => {
@@ -809,7 +840,7 @@ fn split_exec(s: &str) -> Vec<String> {
                     has = false;
                 }
             }
-            c => cur.push(c),
+            c => cur.push((c, in_q)),
         }
     }
     if has || !cur.is_empty() {
@@ -2145,6 +2176,7 @@ mod macos {
             // SAFETY: `arr` is a valid CFArrayRef of CFURLRef.
             let count = unsafe { CFArrayGetCount(arr) };
             for i in 0..count {
+                // SAFETY: `i` is below the count of the live array `arr`; the item is only borrowed.
                 let item = unsafe { CFArrayGetValueAtIndex(arr, i) } as CFURLRef;
                 if let Some(p) = cfurl_to_path(item) {
                     if !all.contains(&p) {
@@ -2750,6 +2782,30 @@ mod tests {
     }
 
     #[test]
+    fn exec_quotes_file_codes_inside_quoted_shell_commands() {
+        let p = Path::new("/home/u/x$(touch pwned).txt");
+        assert_eq!(
+            expand_exec(r#"sh -c "viewer %f""#, p),
+            ["sh", "-c", "viewer '/home/u/x$(touch pwned).txt'"]
+        );
+        let q = Path::new("/home/u/it's.txt");
+        assert_eq!(
+            expand_exec(r#"bash -c "cd ~/app && ./run %u""#, q),
+            ["bash", "-c", r#"cd ~/app && ./run '/home/u/it'\''s.txt'"#]
+        );
+        let many = vec![PathBuf::from("/a b"), PathBuf::from("/c;d")];
+        assert_eq!(
+            expand_exec_many(r#"sh -c "viewer %F""#, &many),
+            vec![vec!["sh", "-c", "viewer '/a b' '/c;d'"]]
+        );
+        // Outside quotes an embedded code stays a raw path, as the spec intends.
+        assert_eq!(
+            expand_exec("app --file=%f", p),
+            ["app", "--file=/home/u/x$(touch pwned).txt"]
+        );
+    }
+
+    #[test]
     fn exec_many_batches_percent_f_u_and_splits_single_file_codes() {
         let paths = vec![PathBuf::from("/tmp/a.md"), PathBuf::from("/tmp/b.md")];
         assert!(exec_supports_multiple("wordcraft %F"));
@@ -2757,6 +2813,8 @@ mod tests {
         assert!(!exec_supports_multiple("omawrite %f"));
         assert!(!exec_supports_multiple("firefox %u"));
         assert!(!exec_supports_multiple("viewer"));
+        assert!(exec_supports_multiple(r#"sh -c "viewer %F""#));
+        assert!(!exec_supports_multiple(r#"sh -c "echo 100%%F" %f"#));
 
         assert_eq!(
             expand_exec_many("wordcraft %F", &paths),

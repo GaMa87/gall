@@ -91,6 +91,7 @@ export function StandaloneMerge({ base, left, right, waitOutput }: { base?: stri
     if (!wait || started.current) return;
     started.current = true;
     void merge();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the `started` ref runs the merge once
   }, [wait, merge]);
   const chooseOutput = async (): Promise<Output | null> => {
     if (output) return output;

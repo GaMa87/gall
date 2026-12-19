@@ -3,6 +3,7 @@
 //! content mode compares bytes of equally sized files. Folders take the status
 //! of their contents, so the UI can collapse identical subtrees.
 
+use crate::util::sync::LockExt;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::cmp::Ordering as CmpOrdering;
@@ -340,7 +341,8 @@ fn walk_side(
             };
             if leave_out {
                 if !super::entry::is_os_noise_name(&name_for_noise(&rel)) {
-                    if let Ok(mut list) = note_hidden.lock() {
+                    {
+                        let mut list = note_hidden.locked();
                         list.push(rel);
                     }
                 }
@@ -349,7 +351,8 @@ fn walk_side(
             if rel.is_empty() || !prune.excludes_path(&rel) {
                 return true;
             }
-            if let Ok(mut list) = note.lock() {
+            {
+                let mut list = note.locked();
                 list.push(rel);
             }
             false
@@ -359,13 +362,14 @@ fn walk_side(
     // After anything unusual the folders are read again: that finds every entry the walk did not list, whatever the reason.
     let clean = side.incomplete.is_empty() && !side.truncated && !side.normalization_collision;
     if leave_out_here && clean {
-        if let Ok(mut list) = hidden.lock() {
+        {
+            let mut list = hidden.locked();
             side.unlisted.extend(list.drain(..));
         }
     } else if !opts.hidden || opts.respect_gitignore {
         find_unlisted(root, &mut side, cancel)?;
     }
-    let skipped = skipped.lock().map(|l| l.clone()).unwrap_or_default();
+    let skipped = skipped.locked().clone();
     for rel in skipped {
         side.excluded
             .insert(crate::util::unicode::nfc(&rel).into_owned());
@@ -671,7 +675,7 @@ fn same_bytes_remembered(
     .filter(|(x, y)| x.1.is_some() && y.1.is_some());
     if let (false, Some(now)) = (fresh, stamps) {
         let key = (a.to_path_buf(), b.to_path_buf());
-        if equal_cache().lock().ok().and_then(|c| c.get(&key).copied()) == Some(now) {
+        if equal_cache().locked().get(&key).copied() == Some(now) {
             return Ok(true);
         }
     }
@@ -679,7 +683,8 @@ fn same_bytes_remembered(
     let fb = open_checked(b, meta_b)?;
     let same = same_bytes(fa, fb, cancel)?;
     if let (true, Some(now)) = (same, stamps) {
-        if let Ok(mut cache) = equal_cache().lock() {
+        {
+            let mut cache = equal_cache().locked();
             if cache.len() >= EQUAL_CACHE_MAX {
                 cache.clear();
             }
@@ -1021,6 +1026,7 @@ fn compare(
 mod tests {
     use super::*;
     use crate::fs::ops::{apply_sync, SyncOp, UndoJournal};
+    use crate::util::sync::LockExt;
     use std::fs;
 
     fn setup() -> (crate::fs::ops::test_support::TestDir, PathBuf, PathBuf) {
@@ -2030,7 +2036,7 @@ mod tests {
         assert!(same_bytes_remembered(&a, &b, false, &never).unwrap());
         // Remembered: a pair that is now unreadable on one side is not even opened... only while unchanged.
         let key = (a.clone(), b.clone());
-        assert!(equal_cache().lock().unwrap().contains_key(&key));
+        assert!(equal_cache().locked().contains_key(&key));
         // The same size, rewritten with other bytes: the stamp (nanoseconds) differs, so it is read and found different.
         std::thread::sleep(std::time::Duration::from_millis(30));
         fs::write(&b, "SAME text").unwrap();
@@ -2087,6 +2093,7 @@ mod tests {
         assert!(same_bytes_remembered(&missing, &b, true, &never).is_err());
         let pipe = r.join("pipe");
         let c = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `c` is a NUL-terminated path that outlives the call.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let err = same_bytes_remembered(&a, &pipe, true, &never).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);

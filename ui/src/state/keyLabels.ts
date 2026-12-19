@@ -25,5 +25,6 @@ export function useKeyLabels() {
         return l && platformLabel(l);
       },
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the settings that change the labels
   }, [settings?.keyboardProfile, settings?.vimKeys, settings?.shortcuts, settings?.leaderKey, settings?.leaderKeyBasic]);
 }

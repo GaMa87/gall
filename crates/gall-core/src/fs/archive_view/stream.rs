@@ -9,6 +9,7 @@
 //!   member uses it at once. Nobody reading for a while stops the extraction.
 
 use super::*;
+use crate::util::sync::LockExt;
 use std::io::Seek;
 use std::sync::Condvar;
 use std::time::Instant;
@@ -54,7 +55,7 @@ struct Progress {
 impl Drop for MemberStream {
     fn drop(&mut self) {
         if let Kind::Growing(g) = &self.kind {
-            let mut r = g.readers.lock().unwrap();
+            let mut r = g.readers.locked();
             r.0 = r.0.saturating_sub(1);
             r.1 = Instant::now();
         }
@@ -118,7 +119,7 @@ pub fn open(path: &Path) -> Result<MemberStream> {
         });
     }
     let key = (archive.clone(), inner.clone());
-    let mut run = running().lock().unwrap();
+    let mut run = running().locked();
     let g = match run.get(&key) {
         Some(g) => g.clone(),
         None => {
@@ -135,7 +136,7 @@ pub fn open(path: &Path) -> Result<MemberStream> {
         }
     };
     {
-        let mut r = g.readers.lock().unwrap();
+        let mut r = g.readers.locked();
         r.0 += 1;
         r.1 = Instant::now();
     }
@@ -232,7 +233,7 @@ fn start(
             let mut result = pump(&archive, &inner, format, &mut sink).and_then(|()| {
                 drop(sink);
                 let lock = extraction_lock(&root);
-                let _held = lock.lock().unwrap();
+                let _held = lock.locked();
                 let entries = root.join("entries");
                 ensure_private_dir(&entries)?;
                 if let Some(parent) = member_rel.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -245,11 +246,11 @@ fn start(
             } else if let Err(e) = &result {
                 log::debug!("archive stream of {inner} stopped: {e}");
             }
-            let mut st = g2.state.lock().unwrap();
+            let mut st = g2.state.locked();
             st.done = Some(result.as_mut().map(|_| ()).map_err(|e| e.to_string()));
             drop(st);
             g2.arrived.notify_all();
-            running().lock().unwrap().remove(&(archive, inner));
+            running().locked().remove(&(archive, inner));
         })
         .map_err(|e| CoreError::Other(format!("thread: {e}")))?;
     Ok(g)
@@ -264,13 +265,13 @@ struct Sink<'g> {
 impl io::Write for Sink<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         {
-            let r = self.g.readers.lock().unwrap();
+            let r = self.g.readers.locked();
             if r.0 == 0 && r.1.elapsed() > ABANDONED {
                 return Err(io::Error::other("no one is reading the stream any more"));
             }
         }
         let n = self.file.write(buf)?;
-        self.g.state.lock().unwrap().written += n as u64;
+        self.g.state.locked().written += n as u64;
         self.g.arrived.notify_all();
         Ok(n)
     }
@@ -384,18 +385,18 @@ impl MemberStream {
                 let Some((at, left)) = crate::fs::iso::locate(extents, pos) else {
                     return Ok(0);
                 };
-                let mut src = src.lock().unwrap();
+                let mut src = src.locked();
                 src.seek(io::SeekFrom::Start(at))?;
                 let n = want.min(left.min(usize::MAX as u64) as usize);
                 src.read(&mut buf[..n])
             }
             Kind::File(f) => {
-                let mut f = f.lock().unwrap();
+                let mut f = f.locked();
                 f.seek(io::SeekFrom::Start(pos))?;
                 f.read(&mut buf[..want])
             }
             Kind::Growing(g) => {
-                let mut st = g.state.lock().unwrap();
+                let mut st = g.state.locked();
                 loop {
                     if st.written > pos {
                         break;
@@ -413,7 +414,7 @@ impl MemberStream {
                 }
                 let have = (st.written - pos).min(want as u64) as usize;
                 drop(st);
-                let mut f = g.reader.lock().unwrap();
+                let mut f = g.reader.locked();
                 f.seek(io::SeekFrom::Start(pos))?;
                 f.read(&mut buf[..have])
             }

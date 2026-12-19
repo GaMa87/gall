@@ -546,7 +546,61 @@ pub fn extract(
     cancel: &AtomicBool,
     tick: &mut Tick,
 ) -> Result<Vec<PathBuf>> {
-    extract_with_publisher(archive, dest_dir, mode, cancel, tick, publish_unique)
+    with_space_watch(dest_dir, cancel, space_reserve, |stop| {
+        extract_with_publisher(archive, dest_dir, mode, stop, tick, publish_unique)
+    })
+}
+
+/// Space an extraction leaves free on its drive: a quarter of what was free when it
+/// started, at most 256 MiB. An archive that unpacks to far more than its size (a
+/// "zip bomb", or a header that lies) is stopped before it fills the drive.
+fn space_reserve(free_at_start: u64) -> u64 {
+    (free_at_start / 4).min(256 << 20)
+}
+
+/// Runs `work` with a cancel flag that is also set once the free space on `dir`'s drive
+/// falls below `reserve(free at start)`; that case ends in a clear error instead of
+/// `Cancelled`. Without a free-space answer from the system `work` just runs.
+fn with_space_watch<T>(
+    dir: &Path,
+    cancel: &AtomicBool,
+    reserve: impl Fn(u64) -> u64,
+    work: impl FnOnce(&AtomicBool) -> Result<T>,
+) -> Result<T> {
+    let Some(free) = crate::util::disk::available(dir) else {
+        return work(cancel);
+    };
+    let reserve = reserve(free);
+    let stop = AtomicBool::new(false);
+    let low = AtomicBool::new(false);
+    let done = AtomicBool::new(false);
+    let result = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    stop.store(true, Ordering::Relaxed);
+                } else if crate::util::disk::available(dir).is_some_and(|n| n < reserve) {
+                    low.store(true, Ordering::Relaxed);
+                    stop.store(true, Ordering::Relaxed);
+                    return;
+                }
+                std::thread::park_timeout(std::time::Duration::from_millis(100));
+            }
+        });
+        let result = work(&stop);
+        done.store(true, Ordering::Relaxed);
+        watcher.thread().unpark();
+        result
+    });
+    match result {
+        Err(_) if low.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) => {
+            Err(CoreError::Other(format!(
+                "Stopped extracting: the drive of {} is nearly full",
+                dir.display()
+            )))
+        }
+        other => other,
+    }
 }
 
 fn extract_with_publisher(
@@ -624,8 +678,7 @@ fn extract_with_publisher(
             }
             ArchiveFormat::Rar => {
                 drop(r);
-                read_rar(archive, &stage, cancel)?;
-                true
+                read_rar(archive, &stage, mode, cancel)?
             }
             ArchiveFormat::Iso => {
                 read_iso(r, &stage, cancel)?;
@@ -669,9 +722,31 @@ fn zstd_reader<R: Read>(
     )
 }
 
-/// Extracts a RAR archive with rar-rs, which keeps every name and link inside `stage`.
-fn read_rar(archive: &Path, stage: &Path, cancel: &AtomicBool) -> Result<()> {
+/// Extracts a RAR archive with rar-rs, which keeps every name inside `stage`. Links are left to
+/// [`install_archive_links`], as for tar and zip: rar-rs checks a link's target only as text
+/// against `stage`, which neither follows links made earlier nor knows that Smart mode may move
+/// the lone top folder out of `stage`. Returns whether Smart mode may unwrap.
+fn read_rar(archive: &Path, stage: &Path, mode: ExtractMode, cancel: &AtomicBool) -> Result<bool> {
     let mut reader = super::archive_view::rar_open(archive)?;
+    // RAR5 redirect records: 1 Unix symlink, 2 Windows symlink, 3 junction, 4 hardlink,
+    // 5 copy of a file stored earlier.
+    let (mut symlinks, mut hardlinks, mut copies) = (Vec::new(), Vec::new(), Vec::new());
+    for e in reader.entries() {
+        let Some((kind, target)) = e.redirect() else {
+            continue;
+        };
+        let Some(rel) = safe_relative(e.name()) else {
+            continue;
+        };
+        let rel = local_name(rel);
+        let target = PathBuf::from(target.replace('\\', "/"));
+        match kind {
+            1..=3 => symlinks.push((rel, target)),
+            4 => hardlinks.push((rel, target)),
+            5 => copies.push((rel, target)),
+            _ => {}
+        }
+    }
     let flag = std::sync::Arc::new(AtomicBool::new(false));
     reader.set_cancel_flag(Some(flag.clone()));
     let done = AtomicBool::new(false);
@@ -688,6 +763,7 @@ fn read_rar(archive: &Path, stage: &Path, cancel: &AtomicBool) -> Result<()> {
         });
         let opts = rar_rs::ExtractOptions {
             safe_paths: true,
+            skip_links: true,
             allow_unsafe_links: false,
             ..Default::default()
         };
@@ -699,10 +775,46 @@ fn read_rar(archive: &Path, stage: &Path, cancel: &AtomicBool) -> Result<()> {
         return Err(CoreError::Cancelled);
     }
     result.map_err(|e| super::archive_view::rar_err(archive, e))?;
+    let unwrap = install_archive_links(stage, mode, &hardlinks, &symlinks, cancel)?;
+    // A copy is a file of its own, made last so that its source may be a hardlink member.
+    for (rel, target) in &copies {
+        copy_member(stage, rel, target)?;
+    }
+    Ok(unwrap)
+}
+
+/// Writes `rel` as a copy of the regular file `target` that is already in `stage`, when both
+/// stay inside it and nothing is at `rel` yet. Neither path may pass through a link.
+fn copy_member(stage: &Path, rel: &Path, target: &Path) -> Result<()> {
+    let Some(target_rel) = safe_relative(&target.to_string_lossy()) else {
+        return Ok(());
+    };
+    let target_rel = local_name(target_rel);
+    if let Some(parent) = target_rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if !ancestors_are_real_dirs(stage, parent)? {
+            return Ok(());
+        }
+    }
+    let source = stage.join(&target_rel);
+    if !fs::symlink_metadata(&source).is_ok_and(|m| m.file_type().is_file()) {
+        return Ok(());
+    }
+    let out = stage.join(rel);
+    if fs::symlink_metadata(&out).is_ok() {
+        return Ok(());
+    }
+    if let Some(parent) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if !ancestors_are_real_dirs(stage, parent)? || !ensure_real_dir(stage, parent)? {
+            return Ok(());
+        }
+    }
+    fs::copy(&source, &out).ctx("copy", &out)?;
     Ok(())
 }
 
 /// Extracts an ISO image: folders and files (no links, devices or permissions).
+/// It makes no links, so `stage` never holds one and plain folder creation cannot be led
+/// outside it; a change that adds links must go through [`install_archive_links`].
 fn read_iso<R: Read + Seek>(mut r: R, stage: &Path, cancel: &AtomicBool) -> Result<()> {
     let items = super::iso::entries(&mut r).map_err(|e| CoreError::Other(e.to_string()))?;
     for it in items {
@@ -785,7 +897,9 @@ fn read_tar<R: Read>(r: R, stage: &Path, mode: ExtractMode, cancel: &AtomicBool)
         }
 
         match entry_type {
-            tar::EntryType::Regular | tar::EntryType::Continuous => {
+            // The tar crate expands GNU sparse members itself; skipping them would drop
+            // files such as disk images packed with `tar -S`.
+            tar::EntryType::Regular | tar::EntryType::Continuous | tar::EntryType::GNUSparse => {
                 clear_superseded_links(&mut pending_links, &rel);
                 if let Some(p) = out.parent().filter(|p| *p != made_dir) {
                     if fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
@@ -1069,6 +1183,9 @@ impl<'scope> FileWriters<'scope> {
     }
 }
 
+/// Makes no links (a 7z link member is written as a plain file holding its target), so `stage`
+/// never holds one and plain folder creation cannot be led outside it; a change that adds links
+/// must go through [`install_archive_links`].
 fn read_7z<R: Read + Seek>(r: R, stage: &Path, cancel: &AtomicBool, archive: &Path) -> Result<()> {
     let mut ar = sevenz_rust2::ArchiveReader::new(r, super::archive_view::sevenz_password(archive))
         .map_err(|e| super::archive_view::sevenz_err(archive, e))?;
@@ -1373,7 +1490,7 @@ fn make_symlink(target: &Path, link: &Path, boundary: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
@@ -1853,6 +1970,164 @@ mod tests {
             fs::read_link(placed[0].join("shortcut")).unwrap(),
             Path::new("notes.txt")
         );
+    }
+
+    /// A GNU tar archive holding `disk.img` as a sparse member (type `S`): 4 KiB of
+    /// data at offset 8 KiB in a 16 KiB file, followed by a plain `notes.txt`.
+    pub(crate) fn sparse_tar() -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        let data = vec![7u8; 4096];
+        let mut h = tar::Header::new_gnu();
+        h.set_path("disk.img").unwrap();
+        h.set_entry_type(tar::EntryType::GNUSparse);
+        h.set_mode(0o644);
+        h.set_size(data.len() as u64);
+        let gnu = h.as_gnu_mut().unwrap();
+        gnu.sparse[0].set_offset(8192);
+        gnu.sparse[0].set_length(4096);
+        // GNU tar closes a trailing hole with an empty chunk at the real size.
+        gnu.sparse[1].set_offset(16384);
+        gnu.sparse[1].set_length(0);
+        gnu.set_real_size(16384);
+        gnu.set_is_extended(false);
+        h.set_cksum();
+        b.append(&h, &data[..]).unwrap();
+        let mut n = tar::Header::new_gnu();
+        n.set_size(5);
+        n.set_mode(0o644);
+        n.set_cksum();
+        b.append_data(&mut n, "notes.txt", &b"notes"[..]).unwrap();
+        b.into_inner().unwrap()
+    }
+
+    #[test]
+    fn space_watch_stops_work_when_the_drive_runs_low() {
+        let t = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        // A reserve above what is free: the watcher stops the work at once.
+        let r: Result<()> = with_space_watch(
+            t.path(),
+            &cancel,
+            |_| u64::MAX,
+            |stop| {
+                let start = std::time::Instant::now();
+                while !stop.load(Ordering::Relaxed) {
+                    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(CoreError::Cancelled)
+            },
+        );
+        let error = r.unwrap_err().to_string();
+        assert!(error.contains("nearly full"), "{error}");
+        // The user's own cancel still reads as a cancel.
+        let cancel = AtomicBool::new(true);
+        let r: Result<()> = with_space_watch(
+            t.path(),
+            &cancel,
+            |_| u64::MAX,
+            |_| Err(CoreError::Cancelled),
+        );
+        assert!(matches!(r, Err(CoreError::Cancelled)));
+        // Enough space: the work's own result comes back.
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            with_space_watch(t.path(), &cancel, |_| 0, |_| Ok(5)).unwrap(),
+            5
+        );
+        assert_eq!(space_reserve(100 << 20), 25 << 20);
+        assert_eq!(space_reserve(100 << 30), 256 << 20);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rar_links_stay_inside_what_is_published() {
+        let t = tempfile::tempdir().unwrap();
+        let dest = t.path().join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("secret.txt"), "outside the archive").unwrap();
+        let archive = t.path().join("x.rar");
+        let mut w = rar_rs::ArchiveWriter::create(&archive).unwrap();
+        w.add_bytes("d/readme.txt", b"hi", Default::default())
+            .unwrap();
+        // Inside `stage`, but next to the destination's own files once `d` is unwrapped.
+        w.add_redirect("d/l", 1, "../secret.txt").unwrap();
+        // Each fine as text, out of the tree once `u` is followed on disk.
+        w.add_redirect("d/u", 1, "..").unwrap();
+        w.add_redirect("d/v", 1, "u/../..").unwrap();
+        // Kept: they stay inside.
+        w.add_redirect("d/ok", 1, "readme.txt").unwrap();
+        w.add_redirect("d/hard.txt", 4, "d/readme.txt").unwrap();
+        w.add_redirect("d/copy.txt", 5, "d/readme.txt").unwrap();
+        // A copy of a hardlink member, and one that reaches out through the link `d/u`.
+        w.add_redirect("d/copy-of-hard.txt", 5, "d/hard.txt")
+            .unwrap();
+        w.add_redirect("d/escape.txt", 5, "d/u/secret.txt").unwrap();
+        w.finish().unwrap();
+        let placed = extract(
+            &archive,
+            &dest,
+            ExtractMode::Smart,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        let real_dest = fs::canonicalize(&dest).unwrap();
+        for top in &placed {
+            let mut todo = vec![top.clone()];
+            while let Some(dir) = todo.pop() {
+                for e in fs::read_dir(&dir).unwrap().flatten() {
+                    let p = e.path();
+                    let meta = fs::symlink_metadata(&p).unwrap();
+                    if meta.file_type().is_symlink() {
+                        let to = fs::canonicalize(&p).unwrap_or_default();
+                        assert!(
+                            to.starts_with(top.canonicalize().unwrap()),
+                            "{} leads to {}",
+                            p.display(),
+                            to.display()
+                        );
+                    } else if meta.is_dir() {
+                        todo.push(p);
+                    }
+                }
+            }
+            assert!(top.canonicalize().unwrap().starts_with(&real_dest));
+        }
+        let folder = &placed[0];
+        assert_eq!(fs::read_to_string(folder.join("readme.txt")).unwrap(), "hi");
+        assert_eq!(fs::read_to_string(folder.join("ok")).unwrap(), "hi");
+        assert_eq!(fs::read_to_string(folder.join("hard.txt")).unwrap(), "hi");
+        assert_eq!(fs::read_to_string(folder.join("copy.txt")).unwrap(), "hi");
+        assert!(fs::symlink_metadata(folder.join("l")).is_err());
+        assert_eq!(
+            fs::read_to_string(folder.join("copy-of-hard.txt")).unwrap(),
+            "hi"
+        );
+        assert!(fs::symlink_metadata(folder.join("escape.txt")).is_err());
+    }
+
+    #[test]
+    fn tar_extracts_gnu_sparse_members() {
+        let t = tempfile::tempdir().unwrap();
+        let archive = t.path().join("vm.tar");
+        fs::write(&archive, sparse_tar()).unwrap();
+        let out = t.path().join("out");
+        fs::create_dir(&out).unwrap();
+        extract(
+            &archive,
+            &out,
+            ExtractMode::Folder,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        let disk = fs::read(out.join("vm/disk.img")).unwrap();
+        assert_eq!(disk.len(), 16384);
+        assert!(disk[..8192].iter().all(|&b| b == 0));
+        assert!(disk[8192..12288].iter().all(|&b| b == 7));
+        assert!(disk[12288..].iter().all(|&b| b == 0));
+        assert_eq!(fs::read(out.join("vm/notes.txt")).unwrap(), b"notes");
     }
 
     #[test]
