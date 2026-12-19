@@ -58,7 +58,7 @@ roxmltree = "0.20"
 # Paths of files dropped from other apps (WebView2 hands them to the host); the versions
 # Tauri's wry uses, so the types are the same.
 webview2-com = "0.39.1"
-windows-collections = "0.3.2"
+windows-collections = "0.101.0"
 # Also the drag of files out to other apps (Shell, Ole), done with the shell's own data
 # object: the `drag` crate crashes on WSL, network and long paths there.
 # Stays on 0.62 while tauri and webview2-com do: windrop.rs passes their WebView2 types to these APIs, and two windows-core versions do not interoperate (0.101 failed to compile).
