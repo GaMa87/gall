@@ -13,6 +13,7 @@
 //! ([`null_device`]). On other platforms and for other folders nothing changes.
 
 use super::wsl::{self, WslPath};
+use crate::util::sync::LockExt;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -117,7 +118,9 @@ pub(super) fn command_with_options(
     let mut cmd = match place(dir) {
         Some(w) => wsl_git::<&str>(&w, &[]),
         None if crate::util::hostspawn::in_flatpak() => {
-            return host_git(index.as_deref(), attr_source);
+            let mut cmd = host_git(index.as_deref(), attr_source);
+            cmd.args(NO_MONITOR);
+            return cmd;
         }
         None => host_program(native),
     };
@@ -127,6 +130,7 @@ pub(super) fn command_with_options(
     if let Some(source) = attr_source {
         cmd.env("GIT_ATTR_SOURCE", source);
     }
+    cmd.args(NO_MONITOR);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -134,6 +138,12 @@ pub(super) fn command_with_options(
     }
     cmd
 }
+
+/// Every Git command of a repository starts with these. A repository's `core.fsmonitor` names a
+/// program that `git status`, `diff` and others start on their own, so a downloaded project could
+/// run one just by being browsed. The monitor only makes status faster; Gall does without it.
+/// Hooks and filters differ between commands and are switched off where they apply.
+const NO_MONITOR: [&str; 2] = ["-c", "core.fsmonitor=false"];
 
 /// `wsl.exe -d <distro> --exec <prefix…> git`. [`run`] expects an empty `prefix`.
 fn wsl_git<S: AsRef<std::ffi::OsStr>>(w: &WslPath, prefix: &[S]) -> Command {
@@ -283,12 +293,13 @@ static LAST_CHANGED: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, 
     std::sync::Mutex::new(None);
 
 pub(super) fn last_changed(path: &Path) -> Option<Vec<String>> {
-    let last = LAST_CHANGED.lock().ok()?;
+    let last = LAST_CHANGED.locked();
     last.as_ref()?.get(path).cloned()
 }
 
 pub(super) fn remember_changed(path: &Path, names: Vec<String>) {
-    if let Ok(mut last) = LAST_CHANGED.lock() {
+    {
+        let mut last = LAST_CHANGED.locked();
         let last = last.get_or_insert_with(Default::default);
         if last.len() >= 64 {
             last.clear();
@@ -367,7 +378,7 @@ pub(super) fn host_path(dir: &Path, printed: &str) -> PathBuf {
     }
 }
 
-/// The null device as the Git of [`command`] spells it (for `core.hooksPath`).
+/// The null device as the Git of [`command`] spells it (for `core.hooksPath`, see `githooks`).
 pub(super) fn null_device(dir: &Path) -> &'static str {
     if place(dir).is_none() && cfg!(windows) {
         "NUL"
@@ -555,9 +566,11 @@ mod flatpak_tests {
             return;
         }
         let native = Path::new("/usr/bin/git");
-        for cmd in [command(Path::new("/tmp"), native), plain(native)] {
-            assert_eq!(cmd.get_program(), native.as_os_str());
-            assert_eq!(cmd.get_args().count(), 0);
-        }
+        let repository = command(Path::new("/tmp"), native);
+        assert_eq!(repository.get_program(), native.as_os_str());
+        assert_eq!(repository.get_args().collect::<Vec<_>>(), NO_MONITOR);
+        let plain = plain(native);
+        assert_eq!(plain.get_program(), native.as_os_str());
+        assert_eq!(plain.get_args().count(), 0);
     }
 }

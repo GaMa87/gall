@@ -1,7 +1,7 @@
 {
   "name": "gall",
   "private": true,
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "Open-source Miller-column, dual-pane file manager for Linux (Tauri + Rust + React)",
   "license": "MIT",
   "repository": {
@@ -13,9 +13,9 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "test": "cargo test --workspace && npm --prefix ui test",
-    "lint": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && npm --prefix ui run typecheck"
+    "lint": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && npm --prefix ui run typecheck && npm --prefix ui run lint"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.0"
+    "@tauri-apps/cli": "^2.13.1"
   }
 }

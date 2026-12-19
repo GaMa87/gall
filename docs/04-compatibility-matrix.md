@@ -257,7 +257,12 @@ WN-103. Where the workflow differs, the table records the reason or the missing 
 | Deinitialize a submodule | native `git submodule deinit` unregisters the selected checkout and keeps its Git data | Repository Tools uses native deinit without force, protecting local edits, ignored paths, initialized nested modules and original filtered bytes | regression added, Linux checks pending |
 | Initialize or update submodules | checkout the parent index's recorded target | Gall fetches missing targets, protects local checkout collisions, and supports initialization in an empty destination | final comparison pending |
 
-Repository hooks and signing are disabled for Gall-created commits. The table lists
+Signing is disabled for Gall-created commits. Repository hooks run once the user allows them
+for the repository (lazygit and Git always run them; Gall asks first, because a hook is a
+program that comes with the folder). They then run for `commit`, `merge`, `rebase`,
+`cherry-pick`, `revert`, `switch`, `push` and `worktree add`. Rewording an older commit writes
+the commit objects directly and runs only `commit-msg` (Git 2.36 or newer); putting staged
+changes into an older commit and absorbing run none. The table lists
 the operations that verify filtered recovery bytes or protect local submodule state
 before changing a checkout.
 Hosting-provider PR/issue/CI integrations, AI/cloud features and editor-specific

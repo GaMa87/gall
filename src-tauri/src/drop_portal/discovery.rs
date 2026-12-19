@@ -1,6 +1,7 @@
 //! DNS-SD locates an active offer. The resulting addresses are untrusted
 //! candidates until the transfer layer completes mutual TLS authentication.
 
+use gall_core::util::sync::LockExt;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
@@ -52,7 +53,7 @@ impl CandidateOffer {
             poll_addresses,
         );
         let selected = result.as_ref().ok().map(|(address, _)| *address);
-        let sockets = control.lock().unwrap().take().unwrap();
+        let sockets = control.locked().take().unwrap();
         for (address, socket) in sockets {
             if Some(address) != selected {
                 let _ = socket.shutdown(Shutdown::Both);
@@ -155,7 +156,7 @@ fn spawn_attempt(
             let result = (|| {
                 let socket = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
                 {
-                    let mut active = control.lock().unwrap();
+                    let mut active = control.locked();
                     let active = active.as_mut().ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::Interrupted,
@@ -168,7 +169,7 @@ fn spawn_attempt(
                     .and_then(|offer| super::verify_offer_id(offer, offer_id))
                     .map(|offer| (address, offer));
                 if result.is_err() {
-                    if let Some(active) = control.lock().unwrap().as_mut() {
+                    if let Some(active) = control.locked().as_mut() {
                         active.remove(&address);
                     }
                 }

@@ -46,6 +46,7 @@ pub(super) const SETTLE: std::time::Duration = std::time::Duration::from_secs(2)
 
 #[cfg(unix)]
 mod kept {
+    use crate::util::sync::LockExt;
     use std::collections::HashMap;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
@@ -115,7 +116,8 @@ mod kept {
         let slot = (file.to_path_buf(), kind);
         let known = shard(&slot);
         if keep {
-            if let Ok(known) = known.lock() {
+            {
+                let known = known.locked();
                 if let Some((k, digest)) = known.as_ref().and_then(|known| known.get(&slot)) {
                     if *k == key {
                         return Ok(*digest);
@@ -126,7 +128,8 @@ mod kept {
         let digest = read();
         // A hash that is not kept leaves the old entry, whose key no longer matches the file.
         if let (true, Ok(digest)) = (keep, &digest) {
-            if let Ok(mut known) = known.lock() {
+            {
+                let mut known = known.locked();
                 let known = known.get_or_insert_with(HashMap::new);
                 if known.len() >= CAPACITY {
                     known.clear();

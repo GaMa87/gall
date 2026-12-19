@@ -7,6 +7,7 @@
 //! a subfolder of the project. Folders tagged as caches (`CACHEDIR.TAG`, e.g.
 //! Cargo's `target`) are skipped the same way.
 
+use crate::util::sync::LockExt;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::Match;
 use serde::Serialize;
@@ -356,7 +357,7 @@ fn mtime(file: &Path) -> Option<SystemTime> {
 /// last time it was seen (not on the first sighting).
 fn observe(file: &Path) -> bool {
     let now = mtime(file);
-    let mut g = SEEN.lock().unwrap();
+    let mut g = SEEN.locked();
     let map = g.get_or_insert_with(HashMap::new);
     match map.insert(file.to_path_buf(), now) {
         Some(before) => before != now,
@@ -365,10 +366,7 @@ fn observe(file: &Path) -> bool {
 }
 
 fn is_known(file: &Path) -> bool {
-    SEEN.lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|m| m.contains_key(file))
+    SEEN.locked().as_ref().is_some_and(|m| m.contains_key(file))
 }
 
 static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

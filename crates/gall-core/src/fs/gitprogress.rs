@@ -5,6 +5,7 @@
 //! thread via [`with_tracker`], helpers return immediately without spawning threads,
 //! parsing stderr, or emitting IPC events.
 
+use crate::util::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::io::Read;
@@ -787,7 +788,8 @@ struct TrackerGuard {
 
 impl Drop for TrackerGuard {
     fn drop(&mut self) {
-        if let Ok(mut tracker) = self.current.lock() {
+        {
+            let mut tracker = self.current.locked();
             tracker.finish();
         }
         ACTIVE_TRACKER.with(|cell| {
@@ -810,7 +812,8 @@ pub fn with_tracker<R>(tracker: Arc<Mutex<ProgressTracker>>, f: impl FnOnce() ->
 /// Reports a named phase transition if a tracker is active on the current thread.
 pub fn report_phase(phase: &str, detail: Option<String>) {
     if let Some(tracker) = active() {
-        if let Ok(mut guard) = tracker.lock() {
+        {
+            let mut guard = tracker.locked();
             guard.set_phase(phase, detail);
         }
     }
@@ -825,7 +828,8 @@ pub fn report_counts(
     detail: Option<String>,
 ) {
     if let Some(tracker) = active() {
-        if let Ok(mut guard) = tracker.lock() {
+        {
+            let mut guard = tracker.locked();
             guard.report(phase, Some(done), total, Some(unit), detail);
         }
     }
@@ -834,7 +838,8 @@ pub fn report_counts(
 /// Feeds a raw stderr chunk if a tracker is active on the current thread.
 pub fn feed_stderr(chunk: &str) {
     if let Some(tracker) = active() {
-        if let Ok(mut guard) = tracker.lock() {
+        {
+            let mut guard = tracker.locked();
             guard.feed_chunk(chunk);
         }
     }
@@ -870,7 +875,8 @@ pub(super) fn run_streaming_output(
         }
         stderr_buf.extend_from_slice(&chunk[..n]);
         let text = String::from_utf8_lossy(&chunk[..n]);
-        if let Ok(mut guard) = tracker.lock() {
+        {
+            let mut guard = tracker.locked();
             guard.feed_chunk(&text);
         }
     }
@@ -886,6 +892,7 @@ pub(super) fn run_streaming_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::sync::LockExt;
 
     #[test]
     fn parses_standard_git_progress_lines_and_remote_sideband() {
@@ -978,7 +985,7 @@ mod tests {
             true,
             Duration::from_millis(50),
             t0,
-            move |ev| sink.lock().unwrap().push(ev),
+            move |ev| sink.locked().push(ev),
         );
         tracker.start_at("Fetching", t0);
         tracker.feed_chunk_at(
@@ -1003,7 +1010,7 @@ mod tests {
         );
         tracker.finish_at(t0 + Duration::from_millis(60));
 
-        let got = events.lock().unwrap();
+        let got = events.locked();
         // 1. Start is indeterminate at t=0.
         assert_eq!(got[0].phase, "Fetching");
         assert_eq!(got[0].fraction, None);
@@ -1043,7 +1050,7 @@ mod tests {
             false,
             Duration::from_millis(60),
             t0,
-            move |ev| sink.lock().unwrap().push(ev),
+            move |ev| sink.locked().push(ev),
         );
         tracker.start_at("Switching branch", t0);
         // Phase change from Switching branch -> Updating files emits immediately even at +5ms.
@@ -1072,7 +1079,7 @@ mod tests {
         );
         tracker.finish_at(t0 + Duration::from_millis(85));
 
-        let got = events.lock().unwrap();
+        let got = events.locked();
         let percents: Vec<Option<u8>> = got.iter().map(|e| e.percent).collect();
         assert_eq!(
             percents,
@@ -1091,14 +1098,14 @@ mod tests {
             "blame",
             Pipeline::Single,
             true,
-            move |ev| sink.lock().unwrap().push(ev),
+            move |ev| sink.locked().push(ev),
         )));
         with_tracker(tracker, || {
             assert!(is_active());
             report_counts("Blaming file", 25, Some(100), "lines", Some("a.rs".into()));
         });
         assert!(!is_active());
-        let got = events.lock().unwrap();
+        let got = events.locked();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].percent, Some(25));
         assert_eq!(got[0].done, Some(25));

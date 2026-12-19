@@ -22,6 +22,8 @@ import { CUSTOM_PREFIX } from "../core/gitCustom";
 import { gitCommands } from "../core/gitCommands";
 import { endChangeDrag, sendToWorktree, startChangeDrag, transferKeyboard } from "../state/gitWorktree";
 import { createProgressId } from "../core/gitProgress";
+import { commitNote } from "../core/gitHooks";
+import { askGitHooks, setGitHooks, useGitHooks } from "../state/gitHooks";
 import { GitProgressBar, useGitProgress, useLocalProgress, type GitProgressSeed } from "./GitProgressBar";
 
 type Change = { path: string; original: string | null; index: string; worktree: string };
@@ -64,6 +66,8 @@ export function GitChanges({ path, nestedMoved = [], onOpenRepository, onBusy, o
     return () => element?.removeEventListener("gall-git-command", listener);
   }, []);
   const gitKeys = useGitKeys();
+  const { hooks, mode: hooksMode } = useGitHooks(path, state);
+  const toggleHooks = () => { if (hooks?.events.length) void setGitHooks(hooks, hooksMode !== "on").catch((e) => setError(String(e))); };
   const rows = [true, false].flatMap((staged) => (state?.changes ?? []).flatMap<Change & { staged: boolean }>((c) =>
     staged ? c.index !== " " && c.index !== "?" ? [{ ...c, staged }] : []
       : c.worktree !== " " || c.index === "?" ? [{ ...c, staged }] : []));
@@ -82,15 +86,18 @@ export function GitChanges({ path, nestedMoved = [], onOpenRepository, onBusy, o
     Promise.all(paths.map((file) => api.generatedClassify(join(repoRoot, file), "").then((g) => [file, g] as const).catch(() => [file, null] as const)))
       .then((found) => { if (live) setGeneratedFiles(new Map(found.flatMap(([file, g]) => (g ? [[file, g.reason] as const] : [])))); });
     return () => { live = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a content key stands for the list, so the effect runs only when its contents change
   }, [repoRoot, pathKey, generatedPatternsKey]);
   const collapsed = collapsedRows(rows, generatedFiles, revealed);
   // A selection that lands on a collapsed row moves to the first drawn one (the file stays in the list).
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a content key stands for the list, so the effect runs only when its contents change
   useEffect(() => { const first = collapsed.indexOf(false); if (collapsed[selected] && first >= 0) setSelected(first); }, [collapsed.join(","), selected]);
   const load = async () => {
     const ticket = ++loadTicket.current;
     const value = await invoke<Workspace>("git_workspace", { path });
     if (ticket === loadTicket.current) { setState(value); setSelected(0); }
   };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
   useEffect(() => { let active = true; setState(null); setError(""); setAmend(false); setMessage(drafts.get(path) ?? ""); invoke<Workspace>("git_workspace", { path }).then((v) => { if (active) { setState(v); if (v.editStop) { setAmend(true); setMessage(v.message); } } }).catch((e) => { if (active) setError(String(e)); }); root.current?.focus(); return () => { active = false; loadTicket.current++; }; }, [path]);
   useEffect(() => {
     let active = true;
@@ -99,6 +106,7 @@ export function GitChanges({ path, nestedMoved = [], onOpenRepository, onBusy, o
     setLoadingPatch(true);
     invoke<Patch>("git_patch_selection", { path, file: current.path, staged: current.staged }).then((value) => { if (active) setPatch(value); }).catch((e) => { if (active) setError(String(e)); }).finally(() => { if (active) setLoadingPatch(false); });
     return () => { active = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the selected file's path and state, not by the row object
   }, [path, current?.path, current?.staged, state]);
   // What really changed on each patch line (structural diff); the patch shows without it.
   const marks = usePatchMarks(current?.path, patch?.text);
@@ -109,8 +117,9 @@ export function GitChanges({ path, nestedMoved = [], onOpenRepository, onBusy, o
     if ((action === "stage" && target?.staged) || (action === "unstage" && !target?.staged)) return;
     gate.current = true; setBusy(true); onBusy(true); setError("");
     try {
-      if (action === "discard" && !await A.confirm(tt("Discard unstaged changes?"), tt("The unstaged contents of “{path}” will be removed. Staged changes and other files remain unchanged. A hidden recovery copy (reference under refs/gall/recovery, not a stash) will be retained.", { path: target!.path }), tt("Discard file changes"), true)) return;
+      if (action === "discard" && !await A.confirm(tt("Discard unstaged changes?"), tt("The unstaged contents of “{path}” will be removed. Staged changes and other files remain unchanged. A hidden recovery copy (reference under refs/gall/recovery-log, not a stash) will be retained.", { path: target!.path }), tt("Discard file changes"), true)) return;
       if (action === "amend" && !await A.confirm(tt("Replace the latest commit?"), tt("Amend {hash} — {subject}\n\nThis rewrites the commit using the current staged changes and message. Avoid amending a shared commit. Gall retains the original commit as a recovery reference.", { hash: state.head.slice(0, 12), subject: state.subject }), tt("Amend commit"), true)) return;
+      if ((action === "commit" || action === "amend") && !await askGitHooks(path, "commit")) return;
       const phaseMap: Record<Action, string> = { stage: "Staging changes", unstage: "Unstaging changes", stageAll: "Staging changes", unstageAll: "Unstaging changes", commit: "Committing changes", amend: "Amending commit", discard: "Discarding changes", ignore: "Updating Git index", exclude: "Updating Git index" };
       const progressId = createProgressId("index");
       setActionTask({ id: progressId, seed: { operation: "index", phase: phaseMap[action], detail: target?.path } });
@@ -193,7 +202,7 @@ export function GitChanges({ path, nestedMoved = [], onOpenRepository, onBusy, o
   const discardSelection = async () => {
     const lines = targetLines();
     if (!lines.length || !current || current.staged || !patch?.selectable) return;
-    if (!await A.confirm(tt("Discard selected lines?"), tt("{count} changed lines of “{path}” will be removed from the working file. The index and other lines remain unchanged. A hidden recovery copy (reference under refs/gall/recovery, not a stash) will be retained.", { count: lines.length, path: current.path }), tt("Discard lines"), true)) return;
+    if (!await A.confirm(tt("Discard selected lines?"), tt("{count} changed lines of “{path}” will be removed from the working file. The index and other lines remain unchanged. A hidden recovery copy (reference under refs/gall/recovery-log, not a stash) will be retained.", { count: lines.length, path: current.path }), tt("Discard lines"), true)) return;
     await runSelection("git_discard_selection", lines);
   };
   /** `S`: the selected file, or in the diff the chosen lines, go to a stash of their own. */
@@ -241,6 +250,7 @@ export function GitChanges({ path, nestedMoved = [], onOpenRepository, onBusy, o
       { label: tt("Discard unstaged file changes…"), disabled: busy || !current || current.staged, run: () => void act("discard") },
       { label: tt("Ignore file in .gitignore"), disabled: busy || current?.index !== "?", run: () => void act("ignore") },
       { label: tt("Exclude file locally"), disabled: busy || current?.index !== "?", run: () => void act("exclude") },
+      ...(hooks?.events.length ? [{ separator: true } as const, { label: hooksMode === "on" ? tt("Do not run repository hooks") : tt("Run repository hooks"), disabled: busy, run: toggleHooks }] : []),
       ...(customFiles.length ? [{ separator: true } as const, ...customFiles.map((item) => ({ label: item.label, keyCap: item.key || undefined, disabled: busy || !current, run: () => command.current(item.action) }))] : []),
     ]);
   };
@@ -340,7 +350,7 @@ export function GitChanges({ path, nestedMoved = [], onOpenRepository, onBusy, o
       {patch.selectable && ["added", "deleted"].includes(entry.kind) ? <input type="checkbox" aria-label={tt("Select changed line {line}", { line: entry.index + 1 })} checked={selectedLines.has(entry.index)} disabled={busy} onFocus={() => setLine(entry.index)} onClick={(e) => { if (e.shiftKey && lastClick.current !== null) { e.preventDefault(); setSelectedLines(new Set([...selectedLines, ...changedIn(lastClick.current, entry.index)])); } lastClick.current = entry.index; }} onChange={() => toggleLines([entry.index])} /> : patch.selectable && entry.text.startsWith("@@ ") ? <button className="gc-hunk" disabled={busy} onClick={() => toggleLines(patch.lines.filter((l) => l.hunk === entry.hunk && ["added", "deleted"].includes(l.kind)).map((l) => l.index))} aria-label={tt("Select hunk {hunk}", { hunk: (entry.hunk ?? 0) + 1 })} title={tt("Select or deselect all changed lines in this hunk")}>±</button> : <span className="gc-line-spacer" />}
       <span><PatchText text={entry.text || " "} spans={marks?.[entry.index]} /></span>{"\n"}
     </span>) : tt("No textual difference") : tt("Select a file to review its changes")}</pre></>}</div></div>}
-    <div className="gc-commit"><div className="gc-message"><textarea ref={messageRef} aria-label={tt("Commit message")} placeholder={tt("Commit message (Enter = new line, Ctrl+Enter commits)")} value={message} onChange={(e) => writeMessage(e.target.value)} disabled={busy} /><label className="gc-amend"><input type="checkbox" checked={amending} disabled={busy || !canAmend} onChange={(e) => toggleAmend(e.target.checked)} />{tt("Amend latest commit")}{amending && state ? ` · ${state.head.slice(0, 8)}` : ""}</label></div><div><button disabled={busy || !canCommit} onClick={commitNow}>{amending ? tt("Amend commit…") : state?.merging ? tt("Commit merge") : tt("Commit staged")}</button><small>{tt("Only staged changes · unsigned · hooks disabled · Ctrl+Enter commits")}</small></div></div>
+    <div className="gc-commit"><div className="gc-message"><textarea ref={messageRef} aria-label={tt("Commit message")} placeholder={tt("Commit message (Enter = new line, Ctrl+Enter commits)")} value={message} onChange={(e) => writeMessage(e.target.value)} disabled={busy} /><label className="gc-amend"><input type="checkbox" checked={amending} disabled={busy || !canAmend} onChange={(e) => toggleAmend(e.target.checked)} />{tt("Amend latest commit")}{amending && state ? ` · ${state.head.slice(0, 8)}` : ""}</label>{!!hooks?.events.length && <label className="gc-amend gc-hooks" title={hooks.events.join(", ")}><input type="checkbox" checked={hooksMode === "on"} disabled={busy} onChange={toggleHooks} />{tt("Run repository hooks")}{` · ${hooks.events.join(", ")}`}</label>}</div><div><button disabled={busy || !canCommit} onClick={commitNow}>{amending ? tt("Amend commit…") : state?.merging ? tt("Commit merge") : tt("Commit staged")}</button><small>{tt(commitNote(hooksMode))}</small></div></div>
     <div className="gc-key-help">{`${gitKeys.hints("files").map((hint) => `${hint.name === "Space" ? tt("Space") : hint.name} ${tt(hint.label)}`).join(" · ")} · ${tt("j/k files · l diff · ? keys")}`}</div>
     {busy && (actionProgress ? <GitProgressBar progress={actionProgress} compact /> : <p role="status">{tt("Updating Git index…")}</p>)}
   </div>;

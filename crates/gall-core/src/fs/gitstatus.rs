@@ -8,6 +8,7 @@
 //! writes the index, which also keeps it out of the way of a git running at the same
 //! time) and submodules are not entered.
 
+use crate::util::sync::LockExt;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -169,21 +170,11 @@ fn real_program() -> Option<PathBuf> {
 /// A git command with the protections described in the module docs; `overrides` are
 /// more `-c key=value` settings.
 fn git(dir: &Path, overrides: &[String]) -> Command {
-    // In WSL the command runs inside the distribution (see `gitexec`), where a folder of
-    // the Windows temp directory does not exist and the null device does the same.
-    let hooks = if super::gitexec::place(dir).is_some() {
-        "core.hooksPath=/dev/null".to_string()
-    } else {
-        format!(
-            "core.hooksPath={}",
-            std::env::temp_dir().join("gall-no-git-hooks").display()
-        )
-    };
     let mut cmd = super::gitexec::command(dir, program());
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["-c", "core.fsmonitor=false", "-c"])
-        .arg(hooks);
+        .args(["-c", "core.fsmonitor=false"])
+        .args(super::githooks::off(dir));
     for o in overrides {
         cmd.arg("-c").arg(o);
     }
@@ -243,7 +234,8 @@ pub fn status(dir: &Path) -> Option<GitStatus> {
     ]);
     let Some(out) = output(cmd) else {
         // No answer: Git may refuse the repository now (see `untrusted`).
-        if let Ok(mut known) = trusted().lock() {
+        {
+            let mut known = trusted().locked();
             known.remove(&root);
         }
         return None;
@@ -324,7 +316,8 @@ fn head_facts(
     };
     let key = (head.to_owned(), detached, refs);
     if !head.is_empty() && head != "(initial)" {
-        if let Ok(known) = KNOWN.lock() {
+        {
+            let known = KNOWN.locked();
             if let Some((k, facts)) = known.as_ref().and_then(|k| k.get(root)) {
                 if *k == key {
                     return facts.clone();
@@ -335,7 +328,8 @@ fn head_facts(
     let facts = ask();
     // A failed query (no subject) is asked again next time.
     if facts.0.is_some() {
-        if let Ok(mut known) = KNOWN.lock() {
+        {
+            let mut known = KNOWN.locked();
             let known = known.get_or_insert_with(Default::default);
             if known.len() >= 256 {
                 known.clear();
@@ -377,7 +371,8 @@ fn heads_changed(root: &Path) -> Vec<Option<std::time::SystemTime>> {
 
 /// Notes that Git answered a query about the work tree `root`: it accepts the repository.
 pub(super) fn accept(root: &Path) {
-    if let Ok(mut known) = trusted().lock() {
+    {
+        let mut known = trusted().locked();
         if !known.contains(root) {
             if known.len() >= 1024 {
                 known.clear();
@@ -389,7 +384,7 @@ pub(super) fn accept(root: &Path) {
 
 /// Whether Git answered a query about the work tree `root` and no status failed since.
 pub(super) fn accepted(root: &Path) -> bool {
-    trusted().lock().is_ok_and(|known| known.contains(root))
+    trusted().locked().contains(root)
 }
 
 /// Work tree roots Git answered for: it accepts them, so [`untrusted`] has nothing to
@@ -553,6 +548,7 @@ pub fn parse(out: &[u8], prefix: &str) -> GitStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::sync::LockExt;
 
     fn out(lines: &[&str]) -> Vec<u8> {
         lines.join("\0").into_bytes()
@@ -566,10 +562,10 @@ mod tests {
         assert_eq!(first, again);
         // The same folder reuses the leaked path instead of leaking another one.
         assert!(std::ptr::eq(first, again) || first == Path::new("git"));
-        let known = REAL_PROGRAM.lock().unwrap().known.len();
+        let known = REAL_PROGRAM.locked().known.len();
         forget_program();
         program();
-        assert_eq!(REAL_PROGRAM.lock().unwrap().known.len(), known);
+        assert_eq!(REAL_PROGRAM.locked().known.len(), known);
     }
 
     #[test]
@@ -713,6 +709,30 @@ mod tests {
             )
             .unwrap();
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // A file system monitor is a program that `git status` starts on its own.
+            let monitor = t.path().join("monitor.sh");
+            std::fs::write(
+                &monitor,
+                format!("#!/bin/sh\ntouch \"{}\"\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+            run(&["config", "core.fsmonitor", &monitor.to_string_lossy()]);
+            // The monitor really runs for a plain `git status`, so the check below means something.
+            let plain = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "filter.evil.clean=",
+                    "status",
+                ])
+                .current_dir(&r)
+                .output()
+                .unwrap();
+            assert!(plain.status.success() || !plain.stderr.is_empty());
+            assert!(marker.exists(), "git did not start the configured monitor");
+            std::fs::remove_file(&marker).unwrap();
         }
         std::fs::write(r.join("f.txt"), "b\n").unwrap();
         std::fs::create_dir(r.join("build")).unwrap();
@@ -724,6 +744,8 @@ mod tests {
         assert!(st.branch.is_some());
         assert_eq!(st.subject.as_deref(), Some("init"));
         assert!(run(&[
+            "-c",
+            "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",
             "-c",

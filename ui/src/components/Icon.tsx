@@ -32,6 +32,8 @@ const P: Record<string, string> = {
   layoutCols: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z M3 12h18",
   layoutClassic: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z M3 9h18",
   search: "M21 21l-4.34-4.34 M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0",
+  // Lucide "text-search": the rows of this folder under a lens, apart from the plain lens of global search.
+  filterList: "M21 5H3 M10 12H3 M10 19H3 M14 15a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M21 19l-1.9-1.9",
   wand: "M21.64 3.64l-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72 M14 7l3 3 M5 6v4 M19 14v4 M10 2v2 M7 8H3 M21 16h-4 M11 3H9",
   window: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2z M14 4v4 M18 4v4 M2 8h20",
   phone: "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-16a2 2 0 0 1 2 -2z M12 18h.01",
@@ -244,6 +246,10 @@ export function FileIcon({ entry, size = 16, open = false }: { entry: IconEntry;
   const url = iconUrl(id, light);
   const app = useStore((s) => !!entry.path && isAppBundle(entry, s.info?.platform));
   const folder = <FolderGlyph size={size} color={tint} url={url} emblem={!isPlainFolder(id)} open={open} />;
+  // The link badge sits on whole device pixels, so it stays sharp at 125 % and 150 % as well.
+  const dpr = window.devicePixelRatio || 1;
+  const badge = Math.round(Math.max(9, size * 0.55) * dpr) / dpr;
+  const inset = -Math.round(3 * dpr) / dpr;
   return (
     <span className="ficon" style={{ position: "relative", display: "inline-flex", flexShrink: 0 }}>
       {app && entry.path ? (
@@ -254,8 +260,8 @@ export function FileIcon({ entry, size = 16, open = false }: { entry: IconEntry;
         <img src={url} width={size} height={size} draggable={false} alt="" decoding="async" />
       )}
       {entry.isSymlink && (
-        <span style={{ position: "absolute", right: -3, bottom: -3, background: "var(--bg-2)", borderRadius: 3, display: "inline-flex" }}>
-          <Icon name="link" size={Math.max(9, size * 0.55)} color="var(--accent)" />
+        <span style={{ position: "absolute", right: inset, bottom: inset, background: "var(--bg-2)", borderRadius: 3, display: "inline-flex" }}>
+          <Icon name="link" size={badge} color="var(--accent)" />
         </span>
       )}
     </span>

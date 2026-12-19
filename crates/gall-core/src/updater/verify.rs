@@ -126,6 +126,10 @@ pub fn verify_file(
                 .finalize()
                 .map_err(|e| format!("Signature verification failed: {e}"))?;
         }
+        // A legacy signature covers the whole file rather than its hash, so it cannot be checked
+        // while streaming. Releases are signed in the hashed mode; a file signed in the legacy
+        // mode (`minisign -l`, older signers) is still accepted with the same key. It is as
+        // strong (Ed25519 over the same bytes); it only costs memory.
         Err(minisign_verify::Error::UnsupportedLegacyMode) => {
             let data = std::fs::read(file_path)
                 .map_err(|e| format!("Cannot read {}: {e}", file_path.display()))?;

@@ -16,6 +16,7 @@
 
 use crate::fs::diff::{diff_text_as, DiffOptions};
 use crate::fs::structural::Syntax;
+use crate::util::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -421,14 +422,15 @@ pub struct Cache {
 
 impl Cache {
     fn get<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
-        let text = self.inner.lock().ok()?.0.get(key).cloned()?;
+        let text = self.inner.locked().0.get(key).cloned()?;
         serde_json::from_str(&text).ok()
     }
     fn put<T: Serialize>(&self, key: String, value: &T) {
         let Ok(text) = serde_json::to_string(value) else {
             return;
         };
-        if let Ok(mut g) = self.inner.lock() {
+        {
+            let mut g = self.inner.locked();
             if g.0.insert(key.clone(), text).is_none() {
                 g.1.push(key);
                 if g.1.len() > CACHE_ENTRIES {
@@ -439,7 +441,7 @@ impl Cache {
         }
     }
     pub fn len(&self) -> usize {
-        self.inner.lock().map(|g| g.0.len()).unwrap_or(0)
+        self.inner.locked().0.len()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -488,19 +490,7 @@ fn read_capped(
 /// Ends the program and everything it started (a wrapper often runs the model as a child): the whole process group
 /// on Unix, the process tree on Windows.
 fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .creation_flags(0x0800_0000)
-            .output();
-    }
-    let _ = child.kill();
+    crate::util::process::kill_tree(child);
     let _ = child.wait();
 }
 

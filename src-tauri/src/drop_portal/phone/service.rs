@@ -7,6 +7,7 @@
 //! Nothing has to be installed or enabled: the service advertises this computer over mDNS
 //! while the receive view is open and finds phones the same way.
 
+use gall_core::util::sync::LockExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::{
@@ -148,7 +149,7 @@ impl Running {
 
     fn stop(mut self) {
         // The service ends by itself when its stdin closes; kill it if it is stuck.
-        drop(self.stdin.lock().map(|mut stdin| stdin.take()));
+        drop(self.stdin.locked().take());
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if !self.child.try_wait().is_ok_and(|status| status.is_none()) {
@@ -174,7 +175,7 @@ struct State {
 }
 
 fn write_command(stdin: &Mutex<Option<ChildStdin>>, value: serde_json::Value) -> CommandResult<()> {
-    let mut stdin = stdin.lock().map_err(|error| error.to_string())?;
+    let mut stdin = stdin.locked();
     let stdin = stdin
         .as_mut()
         .ok_or_else(|| "Quick Share stopped. Try again".to_owned())?;
@@ -517,10 +518,7 @@ fn launch(
                             Event::Error { message } => Some(Err(message.clone())),
                             _ => None,
                         };
-                        let emitted = reader_cache
-                            .lock()
-                            .ok()
-                            .and_then(|mut cache| apply(&mut cache, event));
+                        let emitted = apply(&mut reader_cache.locked(), event);
                         if let Some(signal) = ready_signal {
                             let _ = ready_tx.try_send(signal);
                         }
@@ -554,7 +552,7 @@ fn launch(
 impl PhoneSessions {
     pub fn shutdown(&self) {
         let running = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             state.closing = true;
             state.running.take()
         };
@@ -571,7 +569,7 @@ impl PhoneSessions {
     ) -> CommandResult<Arc<Mutex<Cache>>> {
         let _startup = self.startup.lock().await;
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if state.closing {
                 return Err("Gall is closing".into());
             }
@@ -590,7 +588,7 @@ impl PhoneSessions {
             .map_err(|error| error.to_string())??;
         let cache = running.cache.clone();
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if state.closing {
                 drop(state);
                 running.stop();
@@ -605,7 +603,7 @@ impl PhoneSessions {
             Ok(Ok(())) => Ok(cache),
             Ok(Err(failure)) => Err(failure),
             Err(_) => {
-                let guard = cache.lock().map_err(|error| error.to_string())?;
+                let guard = cache.locked();
                 if guard.alias.is_some() {
                     drop(guard);
                     Ok(cache)
@@ -619,7 +617,7 @@ impl PhoneSessions {
         if outcome.is_err() {
             // Never leave an unready or failed child cached as healthy: subsequent starts
             // must spawn a clean process instead of reusing the broken one.
-            let failed = self.state.lock().unwrap().running.take();
+            let failed = self.state.locked().running.take();
             if let Some(failed) = failed {
                 failed.stop();
             }
@@ -631,8 +629,7 @@ impl PhoneSessions {
         // Write outside the state lock: a stuck service must not block every command.
         let stdin = self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .running
             .as_ref()
             .map(|running| running.stdin.clone())
@@ -654,12 +651,7 @@ impl PhoneSessions {
         let cache = self.session(local_data, sink).await?;
         // Only the receive view makes this computer visible to phones.
         self.send_command(json!({ "cmd": "visible", "on": receiving }))?;
-        let alias = cache
-            .lock()
-            .map_err(|error| error.to_string())?
-            .alias
-            .clone()
-            .unwrap_or_else(computer_name);
+        let alias = cache.locked().alias.clone().unwrap_or_else(computer_name);
         Ok(PhoneStatus {
             alias,
             protocols: vec![Protocol::QuickShare],
@@ -670,7 +662,7 @@ impl PhoneSessions {
     /// launches the background service just to turn visibility off.
     pub(super) fn set_visible(&self, receiving: bool) -> CommandResult<()> {
         let stdin = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             state
                 .running
                 .as_mut()
@@ -689,7 +681,7 @@ impl PhoneSessions {
     pub(super) fn devices(&self, refresh: bool) -> CommandResult<Vec<PhoneDevice>> {
         let cache = self.cache()?;
         let (mdns, ble) = {
-            let mut cache = cache.lock().map_err(|error| error.to_string())?;
+            let mut cache = cache.locked();
             let now = Instant::now();
             let mdns = refresh
                 && cache
@@ -710,13 +702,13 @@ impl PhoneSessions {
         if mdns || ble {
             self.send_command(json!({ "cmd": "scan", "mdns": mdns, "ble": ble }))?;
         }
-        let cache = cache.lock().map_err(|error| error.to_string())?;
+        let cache = cache.locked();
         Ok(cache.devices.values().cloned().collect())
     }
 
     pub(super) fn offers(&self) -> CommandResult<Vec<PhoneOffer>> {
         let cache = self.cache()?;
-        let cache = cache.lock().map_err(|error| error.to_string())?;
+        let cache = cache.locked();
         Ok(cache.offers.values().cloned().collect())
     }
 
@@ -726,7 +718,7 @@ impl PhoneSessions {
             .strip_prefix(PREFIX)
             .ok_or("Unknown incoming Quick Share offer")?;
         {
-            let mut cache = cache.lock().map_err(|error| error.to_string())?;
+            let mut cache = cache.locked();
             if !cache.offers.contains_key(id) {
                 return Err("The Quick Share offer has expired".into());
             }
@@ -750,14 +742,14 @@ impl PhoneSessions {
         }
         let cache = self.cache()?;
         {
-            let mut cache = cache.lock().map_err(|error| error.to_string())?;
+            let mut cache = cache.locked();
             if cache.jobs.get(id).is_some_and(|job| job.state == "running") {
                 return Err("A Quick Share transfer to this device is already running".into());
             }
             cache.jobs.insert(id.into(), running_job(key));
         }
         if let Err(error) = self.send_command(json!({ "cmd": "send", "id": id, "files": paths })) {
-            cache.lock().map_err(|e| e.to_string())?.jobs.remove(id);
+            cache.locked().jobs.remove(id);
             return Err(error);
         }
         Ok(key.into())
@@ -768,7 +760,7 @@ impl PhoneSessions {
             .strip_prefix(PREFIX)
             .ok_or("Unknown Quick Share transfer")?;
         let cache = self.cache()?;
-        let cache = cache.lock().map_err(|error| error.to_string())?;
+        let cache = cache.locked();
         Ok(cache
             .jobs
             .get(id)
@@ -785,8 +777,7 @@ impl PhoneSessions {
 
 fn cache_handle_checked(state: &Mutex<State>) -> CommandResult<Arc<Mutex<Cache>>> {
     state
-        .lock()
-        .unwrap()
+        .locked()
         .running
         .as_ref()
         .map(|running| running.cache.clone())
@@ -937,7 +928,7 @@ mod tests {
         }
         assert_eq!(sessions.job(&job).unwrap().unwrap().state, "failed");
         sessions.shutdown();
-        assert!(sessions.state.lock().unwrap().running.is_none());
+        assert!(sessions.state.locked().running.is_none());
         let _ = std::fs::remove_dir_all(&data);
     }
 

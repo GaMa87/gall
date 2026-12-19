@@ -3,6 +3,7 @@
 //!
 //! Zero-overhead on non-Linux hosts and on Linux hosts without Omarchy/Hyprland.
 
+use gall_core::util::sync::RwLockExt;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
@@ -117,7 +118,7 @@ impl OmarchyBridge {
     }
 
     pub fn current(&self) -> OmarchyState {
-        self.state.read().unwrap().clone()
+        self.state.read_locked().clone()
     }
 
     /// Triggers a short delayed Hyprland state refresh (e.g. right after a window maps so
@@ -352,14 +353,14 @@ mod linux {
         let mut next = compute_state(paths, query_hypr);
         if !query_hypr {
             // Preserve last known Hyprland fields when triggered purely by a non-Hyprland file edit.
-            let prev = shared.read().unwrap();
+            let prev = shared.read_locked();
             if prev.rounding.is_some() {
                 next.rounding = prev.rounding;
             }
             next.floating_workspace = prev.floating_workspace;
         }
         let changed = {
-            let mut guard = shared.write().unwrap();
+            let mut guard = shared.write_locked();
             if *guard != next {
                 *guard = next.clone();
                 true

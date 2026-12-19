@@ -461,17 +461,8 @@ fn index_action_now(
                 if previous.is_empty() {
                     return Err(CoreError::Other("There is no commit to amend".into()));
                 }
-                git(
-                    root,
-                    &[
-                        "update-ref",
-                        "--no-deref",
-                        &format!("refs/gall/recovery/{previous}"),
-                        &previous,
-                    ],
-                )?;
+                super::gitjournal::keep_for_undo(root, &previous)?;
                 git(root, &["commit", "--amend", "-m", message])?;
-                super::gitgraph::drop_recovery(root, &previous);
             } else {
                 // Quitting a merge can leave HEAD, the index and all working files unchanged.
                 let listed = super::gitfacts::markers(root);
@@ -1038,11 +1029,8 @@ fn apply_text_with_index(
     command
         .arg("-C")
         .arg(super::gitexec::dir_arg(path))
-        .args(["-c", "core.fsmonitor=false", "-c"])
-        .arg(format!(
-            "core.hooksPath={}",
-            super::gitexec::null_device(path)
-        ))
+        .args(["-c", "core.fsmonitor=false"])
+        .args(super::githooks::off(path))
         .arg("apply");
     if cached {
         command.arg("--cached");
@@ -1845,9 +1833,9 @@ mod tests {
         assert!(std::fs::read_to_string(other.join("a.txt"))
             .unwrap()
             .ends_with("TWELVE\n"));
-        assert!(git(&other, &["for-each-ref", "refs/gall/recovery"])
-            .unwrap()
-            .contains("recovery"));
+        assert!(
+            !super::super::gitkeep::kept(&other, super::super::gitkeep::Log::Recovery).is_empty()
+        );
         // A stale token (the source changed after the check) is refused.
         std::fs::write(root.join("other.txt"), "one\n").unwrap();
         let found = transfer(root, &other, "other.txt", false, None, None, false).unwrap();
@@ -2067,30 +2055,15 @@ mod tests {
         index_action(root, IndexAction::Amend, None, "amended", &state.token).unwrap();
         assert_eq!(git(root, &["show", "HEAD:a.txt"]).unwrap(), "changed\n");
         // A finished amend leaves no recovery reference behind (it would clutter other graphs).
-        assert!(git(
-            root,
-            &[
-                "show-ref",
-                "--verify",
-                &format!("refs/gall/recovery/{original}")
-            ]
-        )
-        .is_err());
+        assert!(!super::super::gitkeep::recovered(root, &original));
         assert!(root.join("[new].txt").exists());
     }
     fn recovery_ids(root: &Path) -> std::collections::BTreeSet<String> {
-        git(
-            root,
-            &[
-                "for-each-ref",
-                "--format=%(objectname)",
-                "refs/gall/recovery",
-            ],
-        )
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect()
+        super::super::gitkeep::kept(root, super::super::gitkeep::Log::Recovery)
+            .join("\n")
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
     fn only(ids: &std::collections::BTreeSet<String>) -> String {
         assert_eq!(ids.len(), 1, "{ids:?}");

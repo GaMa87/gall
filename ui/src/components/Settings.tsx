@@ -330,7 +330,7 @@ function withId(ctl: React.ReactNode, id: string): React.ReactNode {
 function FontPicker({ value, set }: { value: string; set: (v: string) => void }) {
   const [fonts, setFonts] = useState<FontFamily[] | null>(null);
   const load = () => { if (!fonts) api.fontFamilies().then(setFonts).catch(() => setFonts([])); };
-  useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps -- the fonts are scanned once, when the picker first opens
   const mono = fonts?.filter((f) => f.monospace) ?? [];
   const prop = fonts?.filter((f) => !f.monospace) ?? [];
   const platform = useStore((s) => s.info?.platform);

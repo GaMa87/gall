@@ -8,6 +8,7 @@ import { api } from "../api/ipc";
 import { eventAnchor } from "../core/anchor";
 import { compareWorktrees, draggedChange, endChangeDrag, sendToWorktree, transferKeyboard, useWorktreeStates, worktreeMenu, type ChangeDrag } from "../state/gitWorktree";
 import { WorktreeBadges, WorktreeDot } from "./GitWorktrees";
+import { Icon } from "./Icon";
 import type { MenuItem } from "../state/store";
 
 type Worktree = { path: string; head: string; branch: string | null; bare: boolean; locked: boolean; prunable: boolean };
@@ -43,6 +44,7 @@ export function GitWorktreeList({ path, reloadKey, busy, onBusy, onChanged, onCr
       return null;
     }
   }, [path]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
   useEffect(() => { void load(); return () => { request.current++; }; }, [load, reloadKey]);
   const open = (tree: Worktree) => { if (tree.bare) return; A.openOverlay(null); A.navigate(getState().session?.activeBrowser ?? 0, tree.path); };
   const run = (request: Record<string, string>, token: string | undefined) => invoke<string>("git_advanced_action", { path, request, expected: token, id: `worktree-${Date.now()}-${Math.random().toString(36).slice(2)}` });
@@ -133,8 +135,8 @@ export function GitWorktreeList({ path, reloadKey, busy, onBusy, onChanged, onCr
           <small>{folderName(tree.path)} · {tree.head.slice(0, 8)} {!tree.bare && !tree.prunable && <WorktreeBadges state={states.get(tree.path)} />}</small>
         </button>
         <span className="gg-worktree-actions">
-          <button disabled={busy || tree.bare} onClick={() => open(tree)}>{tt("Open")}</button>
-          <button disabled={busy || tree.bare || tree.locked || current} title={tree.locked ? tt("Unlock it in Repository tools first") : current ? tt("The current worktree cannot be removed here") : undefined} onClick={() => void remove(tree)}>{tt("Remove…")}</button>
+          <button disabled={busy || tree.bare} aria-label={tt("Open")} title={tt("Open")} onClick={() => open(tree)}><Icon name="open" size={13} /></button>
+          <button disabled={busy || tree.bare || tree.locked || current} aria-label={tt("Remove…")} title={tree.locked ? tt("Unlock it in Repository tools first") : current ? tt("The current worktree cannot be removed here") : tt("Remove…")} onClick={() => void remove(tree)}><Icon name="trash" size={13} /></button>
         </span>
       </div>;
     })}

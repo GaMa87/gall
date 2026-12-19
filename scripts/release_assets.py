@@ -232,6 +232,17 @@ def collect_packages(version, root):
     return packages, targets
 
 
+def signed_version(signature):
+    """The `version:` field of a base64 Minisign signature's trusted comment, or None."""
+    text = base64.b64decode(signature, validate=True).decode("utf-8", "replace")
+    for line in text.splitlines():
+        if line.startswith("trusted comment: "):
+            for field in line[len("trusted comment: "):].split("\t"):
+                if field.startswith("version:"):
+                    return field[len("version:"):]
+    return None
+
+
 def verify_packages(version, root, metadata, repository, public_key):
     packages, targets = collect_packages(version, root)
     signatures = {}
@@ -247,6 +258,9 @@ def verify_packages(version, root, metadata, repository, public_key):
                  "-x", str(sig_path)],
                 check=True,
             )
+            # Gall refuses an update whose signature does not name the version it offers.
+            if signed_version(signature) != version:
+                raise ValueError(f"{name}.sig is not signed for version {version}")
             signatures[name] = signature
     manifest = {
         "version": version,

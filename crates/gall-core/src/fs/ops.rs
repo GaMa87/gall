@@ -6,6 +6,7 @@
 //! * Every reversible operation is recorded in an undo journal (Ctrl+Z).
 
 use crate::error::{CoreError, IoContext, Result};
+use crate::util::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
@@ -69,6 +70,7 @@ fn files_equal(a: &Path, b: &Path) -> Result<bool> {
 }
 
 /// Device names Windows reserves in every folder, also with an extension (`NUL.txt`).
+/// `COM` and `LPT` take the digits 1–9 and the superscripts ¹, ² and ³.
 pub(crate) fn windows_reserved(name: &str) -> bool {
     let stem = name
         .split('.')
@@ -76,11 +78,19 @@ pub(crate) fn windows_reserved(name: &str) -> bool {
         .unwrap_or("")
         .trim_end()
         .to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit()
-            && stem.as_bytes()[3] != b'0')
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    matches!(
+        port,
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
 }
 
 /// Splits `name.ext` into (`name`, `.ext`); dot-files keep their name whole.
@@ -551,7 +561,7 @@ fn revert_moved(
 impl UndoJournal {
     pub fn push(&self, r: UndoRecord) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut s = self.stack.lock().unwrap();
+        let mut s = self.stack.locked();
         s.push(UndoEntry { id, record: r });
         if s.len() > UNDO_LIMIT {
             s.remove(0);
@@ -561,7 +571,7 @@ impl UndoJournal {
 
     /// Number of steps that can be undone.
     pub fn len(&self) -> usize {
-        self.stack.lock().unwrap().len()
+        self.stack.locked().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -570,27 +580,22 @@ impl UndoJournal {
 
     /// Stable ID of the most recently recorded step, if any.
     pub fn latest_id(&self) -> Option<u64> {
-        self.stack.lock().unwrap().last().map(|e| e.id)
+        self.stack.locked().last().map(|e| e.id)
     }
 
     /// True while the entry with `id` is still present in the journal.
     pub fn has_id(&self, id: u64) -> bool {
-        self.stack.lock().unwrap().iter().any(|e| e.id == id)
+        self.stack.locked().iter().any(|e| e.id == id)
     }
 
     pub fn peek_description(&self) -> Option<String> {
-        self.stack
-            .lock()
-            .unwrap()
-            .last()
-            .map(|e| e.record.describe())
+        self.stack.locked().last().map(|e| e.record.describe())
     }
 
     /// Description of the most recent operation that touched `dir` (per-panel undo).
     pub fn peek_in(&self, dir: &Path) -> Option<String> {
         self.stack
-            .lock()
-            .unwrap()
+            .locked()
             .iter()
             .rev()
             .find(|e| e.record.touches(dir))
@@ -620,14 +625,14 @@ impl UndoJournal {
         ) -> std::result::Result<String, (CoreError, Option<UndoRecord>)>,
     ) -> Result<String> {
         let (at, entry) = {
-            let mut s = self.stack.lock().unwrap();
+            let mut s = self.stack.locked();
             let at = s.len().checked_sub(1).ok_or(CoreError::NothingToUndo)?;
             (at, s.pop().expect("stack length checked"))
         };
         let entry_id = entry.id;
         revert(entry.record, permanent).map_err(|(e, left)| {
             if let Some(r) = left {
-                let mut s = self.stack.lock().unwrap();
+                let mut s = self.stack.locked();
                 let at = at.min(s.len());
                 s.insert(
                     at,
@@ -653,7 +658,7 @@ impl UndoJournal {
     /// [`undo_in`](Self::undo_in); `permanent` as in [`undo_with`](Self::undo_with).
     pub fn undo_in_with(&self, dir: &Path, permanent: bool) -> Result<String> {
         let (i, entry) = {
-            let mut s = self.stack.lock().unwrap();
+            let mut s = self.stack.locked();
             let i = s
                 .iter()
                 .rposition(|e| e.record.touches(dir))
@@ -663,7 +668,7 @@ impl UndoJournal {
         let entry_id = entry.id;
         Self::revert(entry.record, permanent).map_err(|(e, left)| {
             if let Some(r) = left {
-                let mut s = self.stack.lock().unwrap();
+                let mut s = self.stack.locked();
                 let at = i.min(s.len());
                 s.insert(
                     at,
@@ -699,7 +704,7 @@ impl UndoJournal {
         ) -> std::result::Result<String, (CoreError, Option<UndoRecord>)>,
     ) -> Result<String> {
         let (i, entry) = {
-            let mut s = self.stack.lock().unwrap();
+            let mut s = self.stack.locked();
             let i = s
                 .iter()
                 .position(|e| e.id == id)
@@ -717,7 +722,7 @@ impl UndoJournal {
         let entry_id = entry.id;
         revert(entry.record, permanent).map_err(|(e, left)| {
             if let Some(r) = left {
-                let mut s = self.stack.lock().unwrap();
+                let mut s = self.stack.locked();
                 let at = i.min(s.len());
                 s.insert(
                     at,
@@ -772,7 +777,9 @@ impl UndoJournal {
                 }
             }
             UndoRecord::Moved { pairs } => {
-                let rename_op = |a: &Path, b: &Path| fs::rename(a, b);
+                // Free was checked up front; an item another program puts at an original path
+                // meanwhile is never replaced, as for the move itself.
+                let rename_op = |a: &Path, b: &Path| rename_noreplace(a, b);
                 revert_moved(pairs, &rename_op, &remove_any)?;
             }
             UndoRecord::RemovedDirs { dirs } => {
@@ -1408,11 +1415,23 @@ pub fn rename(path: &Path, new_name: &str, journal: &UndoJournal) -> Result<Path
     // Case-only rename on case-insensitive filesystems: target "exists" but is
     // the same file, so allow it.
     // (Any letters, not just ASCII: "čebela" → "Čebela".)
-    if exists_no_follow(&dest) && !same_entry(path, &dest) {
+    let case_only = exists_no_follow(&dest) && same_entry(path, &dest);
+    if exists_no_follow(&dest) && !case_only {
         return Err(CoreError::AlreadyExists(dest));
     }
     let released = release([path]);
-    fs::rename(path, &dest).ctx("rename", path)?;
+    // A file another program creates at `dest` after the check is never replaced.
+    let renamed = if case_only {
+        fs::rename(path, &dest)
+    } else {
+        rename_noreplace(path, &dest)
+    };
+    match renamed {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(CoreError::AlreadyExists(dest));
+        }
+        other => other.ctx("rename", path)?,
+    }
     drop(released);
     moved(path, &dest);
     journal.push(UndoRecord::Moved {
@@ -1477,13 +1496,21 @@ fn rename_many_with_ids(
         moved(a, b);
         Ok(())
     };
+    // Puts `now` back at `was`; what cannot go back is listed in the error, so no item is left
+    // under a name the user did not choose without being told where it is.
+    let mut stuck: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let back = |now: &Path, was: &Path, stuck: &mut Vec<(PathBuf, PathBuf)>| {
+        if mv(now, was).is_err() {
+            stuck.push((now.to_path_buf(), was.to_path_buf()));
+        }
+    };
     if !overlap {
         for (i, (from, to)) in pairs.iter().enumerate() {
             if let Err(e) = mv(from, to) {
                 for (f, t) in pairs[..i].iter().rev() {
-                    let _ = mv(t, f);
+                    back(t, f, &mut stuck);
                 }
-                return Err(e);
+                return Err(with_stuck(e, &stuck));
             }
         }
         return Ok(());
@@ -1508,9 +1535,9 @@ fn rename_many_with_ids(
             Ok(path) => tmp.push(path),
             Err(e) => {
                 for j in (0..i).rev() {
-                    let _ = mv(&tmp[j], &pairs[j].0);
+                    back(&tmp[j], &pairs[j].0, &mut stuck);
                 }
-                return Err(e);
+                return Err(with_stuck(e, &stuck));
             }
         }
     }
@@ -1518,16 +1545,38 @@ fn rename_many_with_ids(
         if let Err(e) = mv(&tmp[i], to) {
             // Move placed targets back to their free temp slots first, then restore every
             // original path: chains and swaps would otherwise collide on occupied targets.
+            let mut parked = vec![true; pairs.len()];
             for j in (0..i).rev() {
-                let _ = mv(&pairs[j].1, &tmp[j]);
+                if mv(&pairs[j].1, &tmp[j]).is_err() {
+                    // Still under its new name: that is where it stays.
+                    parked[j] = false;
+                    stuck.push((pairs[j].1.clone(), pairs[j].0.clone()));
+                }
             }
             for j in (0..pairs.len()).rev() {
-                let _ = mv(&tmp[j], &pairs[j].0);
+                if parked[j] {
+                    back(&tmp[j], &pairs[j].0, &mut stuck);
+                }
             }
-            return Err(e);
+            return Err(with_stuck(e, &stuck));
         }
     }
     Ok(())
+}
+
+/// `error`, plus the items a failed batch rename could not give their names back.
+fn with_stuck(error: CoreError, stuck: &[(PathBuf, PathBuf)]) -> CoreError {
+    if stuck.is_empty() {
+        return error;
+    }
+    let list: Vec<String> = stuck
+        .iter()
+        .map(|(now, was)| format!("{} is now {} in the same folder", quoted(was), quoted(now)))
+        .collect();
+    CoreError::Other(format!(
+        "{error}. These could not be renamed back: {}",
+        list.join("; ")
+    ))
 }
 
 static RENAME_TEMP_ID: AtomicU64 = AtomicU64::new(1);
@@ -1600,6 +1649,7 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
         let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
         let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
         // MoveFileW fails rather than replacing an existing destination.
+        // SAFETY: both paths are NUL-terminated UTF-16 that outlive the call.
         if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 {
             Ok(())
         } else {
@@ -2541,27 +2591,48 @@ fn copy_file(
 /// verbatim paths are returned as they are.
 #[cfg(any(windows, test))]
 fn long_path_windows(p: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = p.as_os_str().encode_wide().collect();
+        long_path_wide(&wide).map_or_else(|| p.to_path_buf(), |w| OsString::from_wide(&w).into())
+    }
+    #[cfg(not(windows))]
+    {
+        let wide: Vec<u16> = p.to_string_lossy().encode_utf16().collect();
+        long_path_wide(&wide)
+            .map_or_else(|| p.to_path_buf(), |w| String::from_utf16_lossy(&w).into())
+    }
+}
+
+/// [`long_path_windows`] on UTF-16 units, so names with unpaired surrogates stay intact.
+/// `None` leaves the path as it is.
+#[cfg(any(windows, test))]
+fn long_path_wide(s: &[u16]) -> Option<Vec<u16>> {
     /// `CreateDirectoryW` leaves room for an 8.3 name, so it is the lowest limit.
     const LIMIT: usize = 248;
-    let s = p.to_string_lossy();
-    if s.encode_utf16().count() < LIMIT || s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
-        return p.to_path_buf();
+    let u = |c: u8| u16::from(c);
+    let sep = |c: u16| c == u(b'\\') || c == u(b'/');
+    let wide = |t: &str| -> Vec<u16> { t.encode_utf16().collect() };
+    if s.len() < LIMIT || s.starts_with(&wide(r"\\?\")) || s.starts_with(&wide(r"\\.\")) {
+        return None;
     }
     // Verbatim paths take neither `/` nor `.` and `..` components.
-    let mut parts: Vec<&str> = Vec::new();
-    let (prefix, rest) = if let Some(unc) = s.strip_prefix(r"\\").or_else(|| s.strip_prefix("//")) {
-        (r"\\?\UNC\", unc)
-    } else if s.len() > 2 && s.as_bytes()[1] == b':' && matches!(s.as_bytes()[2], b'\\' | b'/') {
-        (r"\\?\", &s[..])
+    let (prefix, rest, floor) = if s.len() > 2 && sep(s[0]) && sep(s[1]) {
+        (wide(r"\\?\UNC\"), &s[2..], 2)
+    } else if s.len() > 2 && s[1] == u(b':') && sep(s[2]) {
+        (wide(r"\\?\"), s, 1)
     } else {
-        return p.to_path_buf();
+        return None;
     };
-    for part in rest.split(['\\', '/']) {
+    let mut parts: Vec<&[u16]> = Vec::new();
+    for part in rest.split(|&c| sep(c)) {
         match part {
-            "" | "." => {}
-            ".." => {
+            [] => {}
+            [d] if *d == u(b'.') => {}
+            [a, b] if *a == u(b'.') && *b == u(b'.') => {
                 // Never above the drive or the share.
-                let floor = if prefix == r"\\?\" { 1 } else { 2 };
                 if parts.len() > floor {
                     parts.pop();
                 }
@@ -2569,7 +2640,7 @@ fn long_path_windows(p: &Path) -> PathBuf {
             _ => parts.push(part),
         }
     }
-    PathBuf::from(format!("{prefix}{}", parts.join(r"\")))
+    Some(prefix.into_iter().chain(parts.join(&u(b'\\'))).collect())
 }
 
 /// Windows: copies with `CopyFileExW`, as Explorer does. The system reads and writes in
@@ -2877,6 +2948,7 @@ fn copy_in_kernel_macos(
         cancelled: false,
     };
     let cb: libc::copyfile_callback_t = Some(status_cb);
+    // SAFETY: `state` is live until freed here; `ctx` outlives fcopyfile, which alone calls `status_cb`.
     let rc = unsafe {
         libc::copyfile_state_set(
             state,
@@ -3060,10 +3132,12 @@ mod xattrs {
             let Ok(cname) = CString::new(name) else {
                 continue;
             };
+            // SAFETY: `s` is an open descriptor, `cname` is NUL-terminated and `b` is writable for its length.
             let value = read(|b| unsafe {
                 libc::fgetxattr(s, cname.as_ptr(), b.as_mut_ptr().cast(), b.len(), 0, 0)
             });
             if let Some(v) = value {
+                // SAFETY: `d` is an open descriptor, `cname` is NUL-terminated and `v` is readable for its length.
                 unsafe { libc::fsetxattr(d, cname.as_ptr(), v.as_ptr().cast(), v.len(), 0, 0) };
             }
         }
@@ -3090,6 +3164,7 @@ mod xattrs {
             let Ok(cname) = CString::new(name) else {
                 continue;
             };
+            // SAFETY: `s` and `cname` are NUL-terminated and `b` is writable for its length.
             let value = read(|b| unsafe {
                 libc::getxattr(
                     s.as_ptr(),
@@ -3101,6 +3176,7 @@ mod xattrs {
                 )
             });
             if let Some(v) = value {
+                // SAFETY: `d` and `cname` are NUL-terminated and `v` is readable for its length.
                 unsafe {
                     libc::setxattr(
                         d.as_ptr(),
@@ -3164,10 +3240,12 @@ mod xattrs {
             let Ok(cname) = CString::new(name) else {
                 continue;
             };
+            // SAFETY: `s` is an open descriptor, `cname` is NUL-terminated and `b` is writable for its length.
             let value = read(|b| unsafe {
                 libc::fgetxattr(s, cname.as_ptr(), b.as_mut_ptr().cast(), b.len())
             });
             if let Some(v) = value {
+                // SAFETY: `d` is an open descriptor, `cname` is NUL-terminated and `v` is readable for its length.
                 unsafe { libc::fsetxattr(d, cname.as_ptr(), v.as_ptr().cast(), v.len(), 0) };
             }
         }
@@ -3193,10 +3271,12 @@ mod xattrs {
             let Ok(cname) = CString::new(name) else {
                 continue;
             };
+            // SAFETY: `s` and `cname` are NUL-terminated and `b` is writable for its length.
             let value = read(|b| unsafe {
                 libc::lgetxattr(s.as_ptr(), cname.as_ptr(), b.as_mut_ptr().cast(), b.len())
             });
             if let Some(v) = value {
+                // SAFETY: `d` and `cname` are NUL-terminated and `v` is readable for its length.
                 unsafe {
                     libc::lsetxattr(d.as_ptr(), cname.as_ptr(), v.as_ptr().cast(), v.len(), 0)
                 };
@@ -3234,7 +3314,7 @@ fn copy_tree_with(
         let work =
             |s: &Path, d: &Path, c: &AtomicBool, t: &mut Tick| copy_file(s, d, c, t, durable);
         let (res, _) = with_file_pool(cancel, tick, &work, |pool| {
-            copy_dir_walk(src, dst, meta, pool, &mut dirs)
+            copy_dir_walk(src, dst, meta, pool, &mut dirs, durable)
         });
         res?;
         for (src, dst, meta) in dirs.iter().rev() {
@@ -3244,7 +3324,7 @@ fn copy_tree_with(
     } else if meta.is_file() {
         copy_file(src, dst, cancel, tick, durable)
     } else {
-        copy_other(src, dst, &meta)?;
+        copy_other(src, dst, &meta, durable)?;
         tick(0);
         Ok(())
     }
@@ -3258,6 +3338,7 @@ fn copy_dir_walk(
     meta: fs::Metadata,
     pool: &mut FilePool<'_, '_>,
     dirs: &mut Vec<(PathBuf, PathBuf, fs::Metadata)>,
+    durable: bool,
 ) -> Result<()> {
     // Unix: never more open than the source while the copy fills it (a private 0700
     // folder must not be readable by others half-way); owner access to write into it.
@@ -3280,11 +3361,11 @@ fn copy_dir_walk(
         // Without following links, from the listing where the system provides it.
         let m = child.metadata().ctx("stat", &from)?;
         if m.is_dir() {
-            copy_dir_walk(&from, &to, m, pool, dirs)?;
+            copy_dir_walk(&from, &to, m, pool, dirs, durable)?;
         } else if m.is_file() {
             pool.submit(from, to, m.len())?;
         } else {
-            copy_other(&from, &to, &m)?;
+            copy_other(&from, &to, &m, durable)?;
             pool.tick(0);
         }
     }
@@ -3308,10 +3389,11 @@ fn finish_dir(src: &Path, dst: &Path, meta: &fs::Metadata, durable: bool) -> Res
     Ok(())
 }
 
-/// A link (made again, pointing where the source points) or a special file.
-fn copy_other(src: &Path, dst: &Path, meta: &fs::Metadata) -> Result<()> {
+/// A link (made again, pointing where the source points) or a special file. `durable`
+/// (a move across drives) refuses what cannot be made again, as the source is deleted next.
+fn copy_other(src: &Path, dst: &Path, meta: &fs::Metadata, durable: bool) -> Result<()> {
     if !meta.file_type().is_symlink() {
-        return copy_special(src, dst, meta);
+        return copy_special(src, dst, meta, durable);
     }
     let target = fs::read_link(src).ctx("read link", src)?;
     #[cfg(unix)]
@@ -3523,8 +3605,9 @@ fn with_file_pool<R>(
 
 /// Pipes, sockets and devices (Unix): reading one would wait forever (a pipe) or never
 /// end (a device). A named pipe is created again, as `cp -a` does; sockets belong to a
-/// running program and devices need root, so they are left out (logged).
-fn copy_special(src: &Path, dst: &Path, meta: &fs::Metadata) -> Result<()> {
+/// running program and devices need root, so a copy leaves them out (logged). A move
+/// across drives (`durable`) fails instead: deleting the source would lose them.
+fn copy_special(src: &Path, dst: &Path, meta: &fs::Metadata, durable: bool) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -3549,6 +3632,12 @@ fn copy_special(src: &Path, dst: &Path, meta: &fs::Metadata) -> Result<()> {
         }
     }
     let _ = (meta, dst);
+    if durable {
+        return Err(CoreError::Other(format!(
+            "{} is a socket or device, which cannot be moved to another drive",
+            src.display()
+        )));
+    }
     log::warn!("not copied (a socket or device): {}", src.display());
     Ok(())
 }
@@ -3798,7 +3887,9 @@ impl Transfer<'_> {
         out: &mut Placed,
         tick: &mut Tick,
     ) -> Result<bool> {
-        let rename_op = |from: &Path, to: &Path| fs::rename(from, to);
+        // The conflict was settled above; an item that appears at the target meanwhile
+        // (a download finishing) is never replaced without a trace.
+        let rename_op = |from: &Path, to: &Path| rename_noreplace(from, to);
         self.place_with_ops(src, dest_dir, out, tick, &rename_op, &remove_any)
     }
 
@@ -4084,7 +4175,7 @@ impl TaskManager {
     }
 
     pub fn cancel(&self, id: u64) -> bool {
-        let r = self.running.lock().unwrap();
+        let r = self.running.locked();
         r.iter()
             .find(|h| h.id == id)
             .map(|h| h.cancel.store(true, Ordering::Relaxed))
@@ -4092,7 +4183,7 @@ impl TaskManager {
     }
 
     pub fn running_ids(&self) -> Vec<u64> {
-        self.running.lock().unwrap().iter().map(|h| h.id).collect()
+        self.running.locked().iter().map(|h| h.id).collect()
     }
 
     /// Starts a task on a new thread and returns its id immediately.
@@ -4129,7 +4220,7 @@ impl TaskManager {
             id,
             cancel: AtomicBool::new(false),
         });
-        self.running.lock().unwrap().push(handle.clone());
+        self.running.locked().push(handle.clone());
         let me = self.clone();
         std::thread::Builder::new()
             .name(format!("task-{id}"))
@@ -4163,7 +4254,7 @@ impl TaskManager {
                         undo_id,
                     },
                 };
-                me.running.lock().unwrap().retain(|h| h.id != id);
+                me.running.locked().retain(|h| h.id != id);
                 (me.on_event)(ev);
             })
             .map_err(|e| CoreError::Other(e.to_string()))?;
@@ -5263,7 +5354,7 @@ mod tests {
             let seen = seen.clone();
             Arc::new(move |e| {
                 if let TaskEvent::Progress(p) = e {
-                    seen.lock().unwrap().push((p.total_items, p.total_bytes));
+                    seen.locked().push((p.total_items, p.total_bytes));
                 }
             })
         });
@@ -5282,7 +5373,7 @@ mod tests {
         )
         .unwrap();
         assert!(dst.join("tree/deep/a.txt").is_file());
-        assert_eq!(*seen.lock().unwrap(), [(1, 0)]);
+        assert_eq!(*seen.locked(), [(1, 0)]);
     }
 
     fn mgr() -> Arc<TaskManager> {
@@ -5367,10 +5458,24 @@ mod tests {
 
     #[test]
     fn windows_reserved_names() {
-        for n in ["CON", "con.txt", "Nul", "COM1", "lpt9.log", "aux.tar.gz"] {
+        for n in [
+            "CON",
+            "con.txt",
+            "Nul",
+            "COM1",
+            "lpt9.log",
+            "aux.tar.gz",
+            "COM¹",
+            "lpt³.txt",
+            "conin$",
+            "CONOUT$.log",
+            "NUL .txt",
+        ] {
             assert!(windows_reserved(n), "{n}");
         }
-        for n in ["CONSOLE", "com0", "COM10", "icon.png", "nul_", "a.con"] {
+        for n in [
+            "CONSOLE", "com0", "COM10", "icon.png", "nul_", "a.con", "COM⁴", "COM", "LPT¹1",
+        ] {
             assert!(!windows_reserved(n), "{n}");
         }
     }
@@ -5633,6 +5738,7 @@ mod tests {
     #[test]
     fn failed_copy_is_cleaned_up_and_never_overwrites() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid takes no arguments and cannot fail.
         if unsafe { libc::geteuid() } == 0 {
             return; // root reads unreadable files
         }
@@ -5855,7 +5961,7 @@ mod tests {
             let seen = seen.clone();
             Arc::new(move |e| {
                 if let TaskEvent::Progress(p) = e {
-                    *seen.lock().unwrap() = p.done_items;
+                    *seen.locked() = p.done_items;
                 }
             })
         });
@@ -5872,7 +5978,7 @@ mod tests {
             }
         }
         // The last progress event may come before the last items; never more than all.
-        assert!(*seen.lock().unwrap() <= expected_items);
+        assert!(*seen.locked() <= expected_items);
     }
 
     /// Selected files without namesakes are copied together. One that cannot be read
@@ -6274,6 +6380,78 @@ mod tests {
         assert_eq!(fs::read_to_string(colliding_temp).unwrap(), "unrelated");
     }
 
+    /// A move to another drive cannot make a socket again, so it fails and keeps the
+    /// source instead of deleting what it never copied.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_batch_rename_names_what_it_could_not_put_back() {
+        let d = test_dir();
+        let a = d.path().join("a.txt");
+        let b = d.path().join("b.txt");
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        // Swap the names; while `b` is being staged another program takes the name `a`, so
+        // the swap fails and `a`'s content cannot get its name back.
+        let mut ids = [51u64, 52].into_iter();
+        let intruder = a.clone();
+        let result = rename_many_with_ids(
+            &[(a.clone(), b.clone()), (b.clone(), a.clone())],
+            &mut || {
+                let id = ids.next().unwrap();
+                if id == 52 {
+                    fs::write(&intruder, "intruder").unwrap();
+                }
+                id
+            },
+        );
+        let error = result.expect_err("the swap must fail").to_string();
+        let staged = d
+            .path()
+            .join(format!(".gall-rename-{}-51", std::process::id()));
+        assert!(error.contains("could not be renamed back"), "{error}");
+        let staged_name = staged.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(error.contains(&staged_name), "{error}");
+        assert_eq!(fs::read_to_string(&staged).unwrap(), "a");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "b");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "intruder");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cross_device_move_keeps_a_tree_holding_a_socket() {
+        let d = test_dir();
+        let src = d.path().join("src");
+        let dest = d.path().join("dest");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir(&dest).unwrap();
+        fs::write(src.join("a.txt"), "a").unwrap();
+        let _sock = std::os::unix::net::UnixListener::bind(src.join("sock")).unwrap();
+        let cancel = AtomicBool::new(false);
+        let transfer = Transfer {
+            kind: TaskKind::Move,
+            conflict: ConflictPolicy::KeepBoth,
+            merge: false,
+            cancel: &cancel,
+        };
+        let mut placed = Placed::default();
+        let cross_device =
+            |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices));
+        let result = transfer.place_with_ops(
+            &src,
+            &dest,
+            &mut placed,
+            &mut |_| {},
+            &cross_device,
+            &|path: &Path| remove_any(path),
+        );
+        let error = result.expect_err("the move must fail").to_string();
+        assert!(error.contains("socket or device"), "{error}");
+        assert_eq!(fs::read_to_string(src.join("a.txt")).unwrap(), "a");
+        assert!(fs::symlink_metadata(src.join("sock")).is_ok());
+        assert!(!dest.join("src").exists(), "the partial copy is removed");
+        assert!(placed.moved.is_empty());
+    }
+
     #[test]
     fn cross_device_move_cleanup_failure_restores_source_and_journals_copy() {
         let d = test_dir();
@@ -6493,6 +6671,34 @@ mod tests {
     }
 
     #[test]
+    fn undoing_a_move_never_replaces_what_appears_at_the_original_path() {
+        let d = test_dir();
+        let original = d.path().join("a/item.txt");
+        let moved_to = d.path().join("b/item.txt");
+        fs::create_dir_all(original.parent().unwrap()).unwrap();
+        fs::create_dir_all(moved_to.parent().unwrap()).unwrap();
+        fs::write(&moved_to, "moved").unwrap();
+        // Another program writes the original path after the up-front check, as undo renames.
+        let racing = |from: &Path, to: &Path| {
+            fs::write(to, "new download").unwrap();
+            rename_noreplace(from, to)
+        };
+        let (error, left) = revert_moved(
+            vec![(original.clone(), moved_to.clone())],
+            &racing,
+            &remove_any,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, CoreError::Io { source, .. } if source.kind() == std::io::ErrorKind::AlreadyExists),
+            "{error:?}"
+        );
+        assert!(left.is_some(), "the move must stay undoable");
+        assert_eq!(fs::read_to_string(&original).unwrap(), "new download");
+        assert_eq!(fs::read_to_string(&moved_to).unwrap(), "moved");
+    }
+
+    #[test]
     fn failed_cross_device_undo_journals_duplicate_for_safe_cleanup() {
         let d = test_dir();
         let original = d.path().join("original");
@@ -6603,7 +6809,7 @@ mod tests {
         let journal = UndoJournal::default();
         journal.push(record);
         assert!(matches!(journal.undo(), Err(CoreError::AlreadyExists(_))));
-        let stack = journal.stack.lock().unwrap();
+        let stack = journal.stack.locked();
         assert!(matches!(
             stack.last().map(|e| &e.record),
             Some(UndoRecord::Batch { records, .. })
@@ -6683,6 +6889,7 @@ mod tests {
             let p = std::ffi::CString::new(src.join("sub/key").to_str().unwrap()).unwrap();
             let n = std::ffi::CString::new("user.xdg.origin.url").unwrap();
             let v = b"https://example.com/key";
+            // SAFETY: `p` and `n` are NUL-terminated and `v` is readable for its length.
             unsafe { libc::setxattr(p.as_ptr(), n.as_ptr(), v.as_ptr().cast(), v.len(), 0) == 0 }
         };
         let dst = d.path().join("copy");
@@ -6699,6 +6906,7 @@ mod tests {
             let p = std::ffi::CString::new(dst.join("sub/key").to_str().unwrap()).unwrap();
             let n = std::ffi::CString::new("user.xdg.origin.url").unwrap();
             let mut buf = [0u8; 64];
+            // SAFETY: `p` and `n` are NUL-terminated and `buf` is writable for its length.
             let len = unsafe {
                 libc::getxattr(p.as_ptr(), n.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
             };
@@ -6787,7 +6995,7 @@ mod tests {
         use std::collections::HashMap;
         static TAGS: Mutex<Option<HashMap<PathBuf, u8>>> = Mutex::new(None);
         set_move_hook(|from, to| {
-            let mut g = TAGS.lock().unwrap();
+            let mut g = TAGS.locked();
             let Some(tags) = g.as_mut() else { return };
             if let Some(c) = tags.remove(from) {
                 tags.insert(to.to_path_buf(), c);
@@ -6799,8 +7007,8 @@ mod tests {
         for n in ["a", "b"] {
             fs::write(p(n), n).unwrap();
         }
-        *TAGS.lock().unwrap() = Some(HashMap::from([(p("a"), 1), (p("b"), 2)]));
-        let tag = |n: &str| TAGS.lock().unwrap().as_ref().unwrap().get(&p(n)).copied();
+        *TAGS.locked() = Some(HashMap::from([(p("a"), 1), (p("b"), 2)]));
+        let tag = |n: &str| TAGS.locked().as_ref().unwrap().get(&p(n)).copied();
         let j = UndoJournal::default();
         batch_rename(&[(p("a"), "b".into()), (p("b"), "a".into())], &j).unwrap();
         assert_eq!(
@@ -6819,7 +7027,7 @@ mod tests {
         assert_eq!(tag("sub/a"), Some(1));
         m.journal().undo().unwrap();
         assert_eq!(tag("a"), Some(1), "undo brings the tag back");
-        *TAGS.lock().unwrap() = None;
+        *TAGS.locked() = None;
     }
 
     /// A folder with a named pipe and a socket copies (and moves to another drive)
@@ -6833,6 +7041,7 @@ mod tests {
         fs::create_dir(&src).unwrap();
         fs::write(src.join("a.txt"), "a").unwrap();
         let fifo = std::ffi::CString::new(src.join("pipe").to_str().unwrap()).unwrap();
+        // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o640) }, 0);
         let _sock = std::os::unix::net::UnixListener::bind(src.join("sock")).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -7079,6 +7288,7 @@ mod tests {
     #[test]
     fn failed_sync_copy_leaves_no_partial_copy() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid takes no arguments and cannot fail.
         if unsafe { libc::geteuid() } == 0 {
             return; // root reads unreadable files
         }
@@ -7119,8 +7329,8 @@ mod tests {
         assert_eq!(names(&replaced), ["old.txt=old"]);
     }
 
-    /// Duplicating (or "keep both") a file whose name is close to the 255-byte limit
-    /// shortens the name to fit the " (2)" instead of failing.
+    /// Absolute paths at or past `MAX_PATH` get the extended-length spelling that
+    /// `CopyFileExW` needs; `.` and `..` are resolved because verbatim paths take neither.
     #[test]
     fn long_windows_paths_get_the_extended_length_spelling() {
         let name = "a".repeat(250);
@@ -7148,6 +7358,28 @@ mod tests {
         assert_eq!(long(format!(r"\\?\C:\{name}")), format!(r"\\?\C:\{name}"));
     }
 
+    /// A long path whose name holds an unpaired surrogate keeps it: a lossy string
+    /// round trip would hand `CopyFileExW` a different file.
+    #[cfg(windows)]
+    #[test]
+    fn long_windows_paths_keep_unpaired_surrogates() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let mut wide: Vec<u16> = format!(r"C:\Temp\{}", "a".repeat(250))
+            .encode_utf16()
+            .collect();
+        wide.push(0xDC00);
+        let out: Vec<u16> = long_path_windows(&PathBuf::from(OsString::from_wide(&wide)))
+            .as_os_str()
+            .encode_wide()
+            .collect();
+        let mut want: Vec<u16> = r"\\?\".encode_utf16().collect();
+        want.extend_from_slice(&wide);
+        assert_eq!(out, want);
+    }
+
+    /// Duplicating (or "keep both") a file whose name is close to the 255-byte limit
+    /// shortens the name to fit the " (2)" instead of failing.
     #[test]
     fn unique_name_of_a_very_long_name_fits() {
         let d = test_dir();
@@ -7408,6 +7640,7 @@ mod tests {
             CString::new("com.apple.metadata:test_gall").unwrap(),
         );
         let v = b"value";
+        // SAFETY: `p` and `name` are NUL-terminated and `v` is readable for its length.
         let rc =
             unsafe { libc::setxattr(p.as_ptr(), name.as_ptr(), v.as_ptr().cast(), v.len(), 0, 0) };
         assert_eq!(rc, 0, "set the attribute");
@@ -7416,6 +7649,7 @@ mod tests {
         copy_file(&src, &dst, &cancel, &mut tick, false).unwrap();
         let q = CString::new(dst.as_os_str().as_bytes()).unwrap();
         let mut buf = [0u8; 16];
+        // SAFETY: `q` and `name` are NUL-terminated and `buf` is writable for its length.
         let n = unsafe {
             libc::getxattr(
                 q.as_ptr(),
@@ -7446,7 +7680,7 @@ mod tests {
         let m = TaskManager::new(
             Arc::new(UndoJournal::default()),
             Arc::new(move |ev| {
-                sink.lock().unwrap().push(ev);
+                sink.locked().push(ev);
             }),
         );
 

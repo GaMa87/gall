@@ -100,7 +100,7 @@ export function useDirList(path: string | null, settings: Settings | null, dirsO
       off();
       api.unwatch(path).catch(() => {});
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `k` names the folder and its listing options; `path` and `load` follow from it
   }, [k]);
 
   const current = state.k === k ? state : { entries: cache.get(k)?.entries ?? [], error: null, loading: true };
@@ -168,6 +168,7 @@ export function useSize<T extends HTMLElement>(
   const lastSyncKey = useRef(syncKey);
   const [size, setSize] = useState<ElementSize>({ w: 0, h: 0, scrollbarW: 0 });
   // Re-check after every render: the element may appear later or be replaced.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs after every render on purpose (the element may be replaced); setState keeps equal sizes
   useLayoutEffect(() => {
     const el = ref.current;
     const syncChanged = lastSyncKey.current !== syncKey;
@@ -227,6 +228,7 @@ export function useWidthAbove<T extends HTMLElement>(threshold: number): [React.
   thresholdRef.current = threshold;
   const [above, setAbove] = useState(false);
 
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs after every render on purpose (the element may be replaced); setState keeps equal values
   useLayoutEffect(() => {
     const el = ref.current;
     if (el === observed.current) {

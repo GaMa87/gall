@@ -201,6 +201,8 @@ pub struct Settings {
     pub git_branch_wip: bool,
     /// Opening the Git workspace looks for new commits on the remotes in the background (`fs::gitautofetch`).
     pub git_auto_fetch: bool,
+    /// Common Git directory of a repository → whether its hooks run (`fs::githooks`). None until the user chose.
+    pub git_hooks: BTreeMap<String, bool>,
     /// Commands of the user for the Git workspace (arguments, never a shell string), with the variables of `fs::gitcustom`.
     pub git_commands: Vec<GitCommandDef>,
     /// Main worktree folder → the command (program and arguments) run in a new worktree after it was created.
@@ -452,6 +454,7 @@ impl Default for Settings {
             worktree_locations: BTreeMap::new(),
             git_branch_wip: false,
             git_auto_fetch: true,
+            git_hooks: BTreeMap::new(),
             git_commands: Vec::new(),
             worktree_commands: BTreeMap::new(),
             worktree_links: BTreeMap::new(),

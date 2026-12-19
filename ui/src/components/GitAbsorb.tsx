@@ -73,7 +73,7 @@ export function GitAbsorb({ path, request, onBusy, onDone, onClose }: Props) {
     if (!chosen.length) setError(tt("Nothing here can be put into a commit."));
     else if (!subjects.has(request.target)) setError(tt("This commit cannot be rewritten here: it is pushed, behind a merge or too far back."));
     else into(request.target);
-  }, [proposal]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [proposal]); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the first proposal arrives for a drop on a commit
   return <section className="gj ab" ref={root} tabIndex={-1} role="dialog" aria-label={tt("Absorb staged changes")} onKeyDown={(e) => {
     e.stopPropagation();
     if (e.key === "Escape") { e.preventDefault(); if (!busy) onClose(); }

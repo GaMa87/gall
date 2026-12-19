@@ -26,7 +26,7 @@ export function worktreeSource(selection: WorktreeSelection, repository: Pick<Re
   // Tags (also a fetched one kept under `<remote>/tags/`) and `<remote>/HEAD` stand for a commit, not for a branch to track;
   // a real remote branch called `tags/v1` is a branch.
   const fetchedTag = remoteTagName(ref, repository.refs);
-  if (ref.kind === "tag" || fetchedTag || /\/HEAD$/.test(ref.name)) return { kind: "commit", id: ref.id, label: fetchedTag ?? ref.name };
+  if (ref.kind === "tag" || fetchedTag || ref.name.endsWith('/HEAD')) return { kind: "commit", id: ref.id, label: fetchedTag ?? ref.name };
   const name = localBranchName(ref.name, repository.remotes);
   const local = repository.refs.find((r) => r.kind === "branch" && r.name === name);
   if (!local) return { kind: "remote", fullName: ref.fullName, name, id: ref.id };

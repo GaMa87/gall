@@ -6,7 +6,7 @@ export type Forecast = { known: boolean; files: string[] };
 /** Runs tasks by key, at most `limit` at once and in order; what was asked for is kept. */
 export class ForecastQueue {
   private readonly done = new Map<string, Forecast>();
-  private readonly waiting = new Map<string, { run: () => Promise<Forecast>; then: ((value: Forecast) => void)[] }>();
+  private readonly waiting = new Map<string, { run: () => Promise<Forecast>; listeners: ((value: Forecast) => void)[] }>();
   private running = 0;
   constructor(private readonly limit = 2, private readonly keep = 2000) {}
   get(key: string): Forecast | undefined { return this.done.get(key); }
@@ -14,8 +14,8 @@ export class ForecastQueue {
     const known = this.done.get(key);
     if (known) { then(known); return; }
     const queued = this.waiting.get(key);
-    if (queued) { queued.then.push(then); return; }
-    this.waiting.set(key, { run, then: [then] });
+    if (queued) { queued.listeners.push(then); return; }
+    this.waiting.set(key, { run, listeners: [then] });
     this.next();
   }
   /** Forgets what has not started. */
@@ -36,7 +36,7 @@ export class ForecastQueue {
         this.done.set(key, value);
         if (this.done.size > this.keep) this.done.delete(this.done.keys().next().value!);
       }
-      for (const then of task.then) then(value);
+      for (const then of task.listeners) then(value);
     }).catch(() => {}).finally(() => {
       this.running--;
       this.active.delete(key);

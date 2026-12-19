@@ -409,7 +409,7 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     log(!!$(".modal"), "a double-click asks to check out when that is chosen in Settings"); key("Escape", {}, $(".modal")); await until(() => !$(".modal")); await settle();
     await h.updateSettings({ gitDoubleClick: "details" }); await sleep(150);
     key("V", { shiftKey: true }, document.activeElement); await sleep(300);
-    log(paletteRows().map((row) => row.textContent ?? "").some((row) => row.includes("conflict-left")) && !paletteRows().some((row) => /^main/.test(row.textContent ?? "")), "V asks for the branch to cherry-pick to, without the current one", paletteRows().map((row) => row.textContent).join(" | "));
+    log(paletteRows().map((row) => row.textContent ?? "").some((row) => row.includes("conflict-left")) && !paletteRows().some((row) => (row.textContent ?? "").startsWith("main")), "V asks for the branch to cherry-pick to, without the current one", paletteRows().map((row) => row.textContent).join(" | "));
     await shot("workspace-cherry-pick-to");
     key("Escape", {}, paletteInput()); await sleep(250);
     // Searching the whole history: 230 commits, of which 200 are loaded.
@@ -454,7 +454,7 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     key("Escape", {}, searchField); await sleep(250);
     log(!!$(".git-graph") && document.activeElement !== searchField, "a second Esc leaves the search field for the commits");
     if (!$(".git-commit-details")) { click(history("add gamma")!); await until(() => $(".git-commit-details")); }
-    $(".git-graph-lines .gg-row.selected") && ($(".git-graph-lines .gg-row.selected") as HTMLElement).focus(); await sleep(150);
+    ($(".git-graph-lines .gg-row.selected") as HTMLElement | null)?.focus(); await sleep(150);
     // Working Changes: a typed commit message survives leaving the panel, and Esc returns to the commit list.
     const workingRow = $(".gg-working") as HTMLButtonElement;
     log(!workingRow.disabled && !$(".git-changes"), `Working Changes row is enabled and closed before opening it (disabled=${workingRow.disabled}, open=${!!$(".git-changes")})`);
@@ -519,8 +519,10 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
       dragged.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: transfer }));
       const stagedGroup = $$(".gc-group").find((g) => g.textContent?.includes("Staged"));
       log(!!stagedGroup, "the Staged list is a drop target");
-      if (stagedGroup) { stagedGroup.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer })); await sleep(500); }
-      log(!$$(".gc-file").some((r) => r.textContent?.includes("Unstaged") && r.textContent?.includes(label)), "dropping an unstaged file on the Staged list stages it", label);
+      if (stagedGroup) stagedGroup.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      const stillUnstaged = () => $$(".gc-file").some((r) => r.textContent?.includes("Unstaged") && r.textContent?.includes(label));
+      // On Windows staging and the refresh after it can take longer than a fixed pause.
+      log(!!stagedGroup && !!await until(() => !stillUnstaged(), 6000), "dropping an unstaged file on the Staged list stages it", label);
     }
     await press("Stage all", $(".git-changes")!); await until(() => $$(".gc-file .staged").length === 2);
     const message = $(".gc-commit textarea") as HTMLTextAreaElement; typeInto(message, "working changes"); await sleep(80);
@@ -855,14 +857,12 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     const linkedRow = () => $$<HTMLButtonElement>(".gg-worktree-main").find((row) => row.title === treePath);
     log(!!await until(linkedRow), "worktree sidebar lists the created working folder");
     await h.updateSettings({ keyboardProfile: "explorer" });
-    linkedRow()?.focus(); key("d", {}, linkedRow()); key("n", {}, linkedRow()); await sleep(250);
-    log(!$(".modal") && !$(".git-advanced") && (await h.api.pathResolve(treePath)).exists, "worktree d and n do nothing when Vim keys are disabled");
-    await shot("workspace-worktrees-vim-disabled");
-    await h.updateSettings({ keyboardProfile: "vim" });
     linkedRow()?.focus(); key("d", {}, linkedRow());
-    log(!!await until(() => $(".modal")?.textContent?.includes(treePath)), "Vim d asks to remove the focused worktree");
+    log(!!await until(() => $(".modal")?.textContent?.includes(treePath)), "d asks to remove the focused worktree in the Explorer profile too");
     await shot("workspace-worktree-remove-key-confirm");
     key("Escape", {}, $(".modal")); await until(() => !$(".modal")); await settle();
+    log((await h.api.pathResolve(treePath)).exists, "cancelling the removal keeps the worktree");
+    await h.updateSettings({ keyboardProfile: "vim" });
     linkedRow()?.focus(); key("n", {}, linkedRow());
     log(!!await until(() => $(".git-advanced [aria-label='Worktree destination']")), "Vim n opens the actual worktree creation form");
     treeRow = $$(".ga-item").find((row) => row.textContent?.includes(treePath))!;
@@ -878,11 +878,9 @@ export async function runGitWorkspaceSelfTest(h: typeof import("./selftest").git
     const changesBefore = await changesText(), short = noteCommit.slice(0, 8);
     const selectNote = async () => { const row = $(`[data-commit="${noteCommit}"]`)!; row.focus(); click(row); await sleep(150); row.focus(); };
     await h.updateSettings({ keyboardProfile: "explorer" }); await selectNote();
-    key("W", { shiftKey: true }, document.activeElement); await sleep(500);
-    log(!toast("Worktree created") && !await exists(short), "W does nothing when Vim keys are disabled");
-    await h.updateSettings({ keyboardProfile: "vim" }); await selectNote();
     key("W", { shiftKey: true }, document.activeElement);
-    log(!!await until(() => toast("Worktree created"), 12000) && await exists(short), "W creates a worktree of the selected commit without a form", quickPath(short));
+    log(!!await until(() => toast("Worktree created"), 12000) && await exists(short), "W creates a worktree of the selected commit without a form, in the Explorer profile too", quickPath(short));
+    await h.updateSettings({ keyboardProfile: "vim" });
     await settle(); await shot("workspace-worktree-created");
     const created = toast("Worktree created")?.querySelector<HTMLElement>(".t");
     log(!!created && created.clientWidth > created.parentElement!.clientWidth * 0.6, "the text of a notification with several buttons keeps its width", `${created?.clientWidth}/${created?.parentElement?.clientWidth}`);

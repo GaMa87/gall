@@ -84,6 +84,7 @@ export function ReportCapture() {
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `cancel` and `stop` only read `capture` and `finishing`, which are listed
   }, [capture, finishing]);
   if (!capture) return null;
   return <aside className="report-capture" aria-label={tt("Gall capture controls")} onKeyDown={(e) => {

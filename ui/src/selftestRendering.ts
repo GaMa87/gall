@@ -128,9 +128,17 @@ export async function runRenderingSelfTest(t: typeof gitSelftest) {
           return ic && name ? Math.round((name.getBoundingClientRect().left - ic.getBoundingClientRect().right) * dpr() * 100) / 100 : NaN;
         }).filter(Number.isFinite);
         log(gaps.length > 4 && new Set(gaps).size === 1, `${tag}: the gap between icon and name is the same on every row`, `${[...new Set(gaps)].join(", ")} device px over ${gaps.length} rows`);
-        // A list row's glyph is at least a third of the icon wide at every scale, so it stays legible.
+        // A list row's glyph is at least a third of the icon wide at every scale, so it stays legible. Measured, as in
+        // core/folderGlyph.test.ts, from its own box with the strokes included: getBoundingClientRect leaves the
+        // strokes out in WebView2 and counts them in WebKit, so it would give a different share on each.
         const listFolder = withEmblem.find((svg) => firstBrowser?.contains(svg));
-        const share = listFolder ? listFolder.querySelector("g[data-emblem]")!.getBoundingClientRect().width / listFolder.getBoundingClientRect().width : 0;
+        const glyphShare = (svg: Element) => {
+          const mark = svg.querySelector<SVGGraphicsElement>("g[data-emblem]")!;
+          const k = Number(/scale\(([\d.]+)\)/.exec(mark.getAttribute("transform") ?? "")?.[1] ?? 1);
+          const viewBox = (svg as SVGSVGElement).viewBox.baseVal.width || 1;
+          return (mark.getBBox().width * k + strokeOf(svg) * k) / viewBox;
+        };
+        const share = listFolder ? glyphShare(listFolder) : 0;
         log(!!listFolder && share >= 0.3, `${tag}: a list folder glyph is at least a third of the icon wide`, `${(share * 100).toFixed(0)} %`);
         log(true, `${tag}: first pane bars`, [".fp-head", ".fp-nav", ".fp-hrow", ".fp-list"].map((q) => { const el = firstBrowser?.querySelector(q); return `${q}:${el ? rectInfo(el) : "none"}`; }).join(" "));
         log(true, `${tag}: off-grid icon parents`, icons.map((el) => `${el.parentElement?.parentElement?.className}`).join(" | "));

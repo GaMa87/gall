@@ -78,6 +78,9 @@ fn base_args(query: &CommitQuery) -> Result<Vec<String>> {
         "--decorate-refs=*",
         "--no-color",
         "--no-show-signature",
+        // `-S` compares file content through the repository's textconv programs otherwise.
+        "--no-textconv",
+        "--no-ext-diff",
         "--format=%H%x00%P%x00%D%x00%s%x00%an%x00%aI",
         "--regexp-ignore-case",
         "--fixed-strings",
@@ -798,6 +801,41 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(ids(p, query).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_content_search_runs_no_program_of_the_repository() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = repository();
+        let p = d.path();
+        let marker = p.join("textconv-ran");
+        let program = p.join("textconv.sh");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\n: > '{}'\ncat \"$1\"\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(
+            p,
+            &["config", "diff.trap.textconv", &program.to_string_lossy()],
+        )
+        .unwrap();
+        std::fs::write(p.join(".git/info/attributes"), "* diff=trap\n").unwrap();
+        // Plain Git does run it, so the check below means something.
+        git(p, &["log", "-SNeedle", "--format=%H"]).unwrap();
+        assert!(marker.exists(), "git did not run the configured textconv");
+        std::fs::remove_file(&marker).unwrap();
+        let query = CommitQuery {
+            content: "Needle".into(),
+            ..Default::default()
+        };
+        assert_eq!(ids(p, query).len(), 1);
+        assert!(
+            !marker.exists(),
+            "a content search ran a textconv of the repository"
+        );
     }
 
     fn ids(path: &Path, query: CommitQuery) -> Vec<String> {

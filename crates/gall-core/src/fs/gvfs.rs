@@ -8,6 +8,8 @@
 
 use super::drives::Drive;
 use crate::error::{CoreError, Result};
+#[cfg(target_os = "linux")]
+use crate::util::sync::LockExt;
 use serde::Serialize;
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
@@ -1214,7 +1216,8 @@ pub fn register_kio_fuse_mount(uri: &str, mount_path: &str) -> NetworkMount {
     let mount = network_mount_from_kio_uri(uri, Path::new(mount_path));
     #[cfg(target_os = "linux")]
     {
-        if let Ok(mut dismissed) = DISMISSED_KIO_MOUNTS.lock() {
+        {
+            let mut dismissed = DISMISSED_KIO_MOUNTS.locked();
             if let Some(set) = dismissed.as_mut() {
                 set.remove(mount_path);
             }
@@ -1232,10 +1235,12 @@ pub fn register_kio_fuse_mount(uri: &str, mount_path: &str) -> NetworkMount {
 fn read_kio_fuse_mounts() -> Vec<NetworkMount> {
     let roots = kio_fuse_roots();
     if roots.is_empty() {
-        if let Ok(mut reg) = REGISTERED_KIO_MOUNTS.lock() {
+        {
+            let mut reg = REGISTERED_KIO_MOUNTS.locked();
             reg.clear();
         }
-        if let Ok(mut dismissed) = DISMISSED_KIO_MOUNTS.lock() {
+        {
+            let mut dismissed = DISMISSED_KIO_MOUNTS.locked();
             *dismissed = None;
         }
         return Vec::new();
@@ -1353,7 +1358,8 @@ static GVFS_GIO_CACHE: std::sync::Mutex<Option<(Vec<String>, Vec<GioMountInfo>)>
 
 #[cfg(target_os = "linux")]
 fn invalidate_gio_cache() {
-    if let Ok(mut guard) = GVFS_GIO_CACHE.lock() {
+    {
+        let mut guard = GVFS_GIO_CACHE.locked();
         *guard = None;
     }
 }

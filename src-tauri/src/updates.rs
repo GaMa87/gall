@@ -255,7 +255,8 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateCheckDto, String> {
         });
     };
 
-    let require_signed_version = !matches!(cap.archive_kind, ArchiveKind::LinuxAppImage);
+    // Every release signature names its version (`scripts/release_assets.py` checks it).
+    let require_signed_version = true;
     let staged = !pubkey.is_empty()
         && install::verified_staged_version(
             &cap.updates_dir,
@@ -286,7 +287,8 @@ async fn download_and_stage_inner(app: &AppHandle) -> Result<StagedDto, String> 
         .await?
         .ok_or_else(|| "No update is available.".to_string())?;
 
-    let require_signed_version = !matches!(cap.archive_kind, ArchiveKind::LinuxAppImage);
+    // Every release signature names its version (`scripts/release_assets.py` checks it).
+    let require_signed_version = true;
     if install::verified_staged_version(
         &cap.updates_dir,
         &update.version,
@@ -403,7 +405,8 @@ async fn apply_staged_inner(app: &AppHandle) -> Result<(), String> {
         let cap = build_capability(&state.dirs);
         let pubkey = effective_pubkey();
         let from_version = running_version();
-        let require_signed_version = !matches!(cap.archive_kind, ArchiveKind::LinuxAppImage);
+        // Every release signature names its version (`scripts/release_assets.py` checks it).
+        let require_signed_version = true;
 
         let _ = app_handle.emit(
             "update-progress",

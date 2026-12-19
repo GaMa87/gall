@@ -94,6 +94,7 @@ export function usePreviewInfo(entry: FileEntry | null): PreviewInfo | null {
       alive = false;
       clearTimeout(t);
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the entry's path, time and size, not by the object
   }, [entry?.path, entry?.modified, entry?.size]);
   if (cached) return cached;
   return info && info.entry?.path === entry?.path ? info : null;
@@ -360,7 +361,7 @@ function MarkdownPreview({ entry, fallback, complete }: { entry: FileEntry; fall
       .then((t) => alive && setText(t.length > MD_MAX_CHARS ? t.slice(0, MD_MAX_CHARS) : t))
       .catch(() => alive && setText(fallback));
     return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- path, time and size identify the content; `fallback` only matters for a complete file
   }, [entry.path, entry.modified, entry.size, complete, complete ? fallback : null]);
 
   useEffect(() => {
@@ -590,7 +591,7 @@ function NativeMediaPlayer({
     else if (e.key === "ArrowLeft") seek(-1);
     else if (e.key === "]") { m.pause(); m.currentTime += 1 / 30; }
     else if (e.key === "[") { m.pause(); m.currentTime = Math.max(0, m.currentTime - 1 / 30); }
-    else if (e.key === "k" || e.key === "K") (m.paused ? m.play() : m.pause());
+    else if (e.key === "k" || e.key === "K") { if (m.paused) m.play().catch(() => {}); else m.pause(); }
     else if ((e.key === "f" || e.key === "F") && kind === "video" && !e.ctrlKey && !e.metaKey && !e.altKey) cycleVideoFit();
     else return;
     e.preventDefault();

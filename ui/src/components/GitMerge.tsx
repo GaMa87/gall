@@ -57,7 +57,7 @@ export function GitMergeEditor({ conflict, busy, onConfirm, onOpenExternal, onDi
   const view = useMemo(() => (model ? overview(model, sources) : null), [model, sources]);
   const chunksById = useMemo(() => new Map(model?.chunks.map((chunk) => [chunk.id, chunk]) ?? []), [model]);
   const cards = view?.cards ?? [];
-  const commonLines = useMemo(() => cards.map((card) => commonLineIndices(card.base.lines, card.left.lines, card.right.lines)), [view]); // eslint-disable-line react-hooks/exhaustive-deps
+  const commonLines = useMemo(() => cards.map((card) => commonLineIndices(card.base.lines, card.left.lines, card.right.lines)), [view]); // eslint-disable-line react-hooks/exhaustive-deps -- `cards` comes from `view`
   const [picked, setPicked] = useState<Record<string, MergeChoice | undefined>>({});
   const [active, setActive] = useState(-1);
   const [manual, setManual] = useState<string | null>(null), [editing, setEditing] = useState(false);
@@ -72,11 +72,12 @@ export function GitMergeEditor({ conflict, busy, onConfirm, onOpenExternal, onDi
   const remaining = live?.unresolved.length ?? 0;
   useEffect(() => { setPicked((prev) => (Object.keys(prev).length ? {} : prev)); setManual(null); setEditing(false); setOpened(new Set()); setFull(false); stopProposal(); setProposal(null); root.current?.focus(); }, [conflict.file, conflict.base, conflict.ours, conflict.theirs]);
   // The proposal was made, and its syntax checked, for the choices of that moment: another choice ends it.
-  useEffect(() => { if (proposal) { stopProposal(); setProposal(null); } }, [picked]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (proposal) { stopProposal(); setProposal(null); } }, [picked]); // eslint-disable-line react-hooks/exhaustive-deps -- another choice ends a proposal made for the choices before
   const pickedNow = useRef(picked);
   pickedNow.current = picked;
   // Closing the editor ends a request that is still running: the model is never left working in the background.
   useEffect(() => () => { if (proposalPending.current) void api.compareAiCancel(proposalRequest.current).catch(() => {}); }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new model resets the cursor; later card counts keep it
   useEffect(() => { setActive(cards.length ? 0 : -1); }, [model]);
   useEffect(() => {
     const list = root.current?.querySelector<HTMLElement>(".gm-cards");
@@ -292,7 +293,7 @@ export function GitMergeEditor({ conflict, busy, onConfirm, onOpenExternal, onDi
       {view.gaps.map((g, index) => (
         <div key={index} className="gm-seq">
           {gap(g, index)}
-          {cards[index] && <div className={`gm-card ${active === index ? "active" : ""} ${picked[cards[index].id] ? "decided" : "open"}`} data-card={index} onClick={() => setActive(index)}>
+          {cards[index] && <div className={`gm-card ${active === index ? "active" : ""} ${picked[cards[index].id] ? "decided" : "open"}`} data-card={index} aria-current={active === index ? "true" : undefined} onClick={() => setActive(index)}>
             <div className="gm-toolbar">
               <b>{tt("Conflict {current}/{total}", { current: cards[index].number, total: cards.length })}</b>
               <button disabled={busy || (!!proposal && !proposal.outcome)} aria-label={tt("Propose a resolution for conflict {current}", { current: cards[index].number })} onClick={(event) => { event.stopPropagation(); void propose(index); }} title={tt("Ask the local model you have set up for a resolution of this conflict (p). Nothing is taken until you accept it.")}>{tt("Propose…")}<GitKeyCap scope="merge" k="p" /></button>

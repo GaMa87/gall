@@ -1,5 +1,6 @@
 //! Local media URLs for explicitly opened Drop Portal previews.
 
+use gall_core::util::sync::LockExt;
 use std::{
     collections::HashMap,
     io,
@@ -36,7 +37,7 @@ pub struct MediaPreview {
 
 impl MediaStore {
     pub(super) fn open(&self, source: Box<MediaSource>) -> io::Result<MediaPreview> {
-        let mut sessions = self.0.lock().unwrap();
+        let mut sessions = self.0.locked();
         let now = Instant::now();
         sessions.retain(|_, session| session.expires_at > now);
         if sessions.len() >= MAX_MEDIA_PREVIEWS {
@@ -67,11 +68,11 @@ impl MediaStore {
     }
 
     pub(super) fn close(&self, token: &str) {
-        self.0.lock().unwrap().remove(token);
+        self.0.locked().remove(token);
     }
 
     fn session(&self, token: &str) -> Option<Arc<MediaSession>> {
-        let mut sessions = self.0.lock().unwrap();
+        let mut sessions = self.0.locked();
         let session = sessions.get(token)?;
         if Instant::now() >= session.expires_at {
             sessions.remove(token);
@@ -117,7 +118,7 @@ impl MediaStore {
         let body = if head_only || length == 0 {
             Vec::new()
         } else {
-            let mut source = session.source.lock().unwrap();
+            let mut source = session.source.locked();
             // The token may have been closed while this request waited for a range.
             if !self
                 .session(token)

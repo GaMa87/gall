@@ -14,6 +14,7 @@ const APP_ID: &str = "org.gall.app";
 
 /// Pins taskbar shortcuts to the stable base executable rather than an ephemeral overlay path.
 pub fn configure_taskbar_identity_for_window(win: &tauri::WebviewWindow) {
+    // SAFETY: the ID is a static NUL-terminated wide string.
     unsafe {
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("org.gall.app"));
     }
@@ -24,14 +25,18 @@ pub fn configure_taskbar_identity_for_window(win: &tauri::WebviewWindow) {
         return;
     };
     let hwnd = HWND(raw_hwnd.0);
-    let base_str = Path::new(&base_exe).to_string_lossy().into_owned();
-    let relaunch_cmd = format!("\"{base_str}\"");
+    // A path that is not valid Unicode has no faithful property-string spelling: leave
+    // the relaunch command unset rather than point it at another file.
+    let relaunch_cmd = Path::new(&base_exe).to_str().map(|s| format!("\"{s}\""));
+    // SAFETY: `hwnd` is the live window of `win`; PROPVARIANTs are owned and dropped here.
     unsafe {
         if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) {
             let id_val = PROPVARIANT::from(APP_ID);
-            let cmd_val = PROPVARIANT::from(relaunch_cmd.as_str());
             let _ = store.SetValue(&PKEY_AppUserModel_ID, &id_val);
-            let _ = store.SetValue(&PKEY_AppUserModel_RelaunchCommand, &cmd_val);
+            if let Some(cmd) = relaunch_cmd {
+                let cmd_val = PROPVARIANT::from(cmd.as_str());
+                let _ = store.SetValue(&PKEY_AppUserModel_RelaunchCommand, &cmd_val);
+            }
             let _ = store.Commit();
         }
     }

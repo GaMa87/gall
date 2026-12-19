@@ -1,5 +1,6 @@
 //! Sender-side scoping of a local file selection.
 
+use crate::util::sync::LockExt;
 use std::{
     collections::HashMap,
     fs::{File, Metadata, OpenOptions},
@@ -285,9 +286,7 @@ impl Offer {
         let index = usize::try_from(entry_id).map_err(|_| unknown())?;
         let entry = self.manifest.get(index).ok_or_else(unknown)?;
         let source = self.sources.get(&entry_id).ok_or_else(unknown)?;
-        let source = source
-            .lock()
-            .map_err(|_| io::Error::other("Offered file is unavailable"))?;
+        let source = source.locked();
         Ok((entry, source))
     }
 }
@@ -359,6 +358,7 @@ fn source_changed() -> io::Error {
 mod tests {
     use super::*;
     use crate::drop_portal::receive::IncomingFile;
+    use crate::util::sync::LockExt;
     use std::fs;
 
     #[test]
@@ -389,7 +389,7 @@ mod tests {
         request.length = 3;
         offer.read(request, &mut buffer)?;
         incoming.append(request.offset, &buffer)?;
-        assert_eq!(offer.sources[&0].lock().unwrap().hashed, 0);
+        assert_eq!(offer.sources[&0].locked().hashed, 0);
         incoming.finish(offer.digest(7, entry.entry_id, entry.revision)?)?;
         assert_eq!(fs::read(target)?, b"hello");
         Ok(())

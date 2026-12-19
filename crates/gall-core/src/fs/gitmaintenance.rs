@@ -5,6 +5,7 @@ use super::gitadvanced::{
     branch_name, concrete_commit, main_and_common, run_idle, worktree_git_dir, Request,
 };
 use super::gitgraph::{git, joined, root};
+use crate::util::sync::LockExt;
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -621,8 +622,7 @@ pub fn latest(path: &Path, force: bool, cancel: &AtomicBool) -> Result<Latest> {
         "https://github.com/git/git"
     };
     let cached = LATEST
-        .lock()
-        .unwrap()
+        .locked()
         .iter()
         .find(|(from, at, _)| *from == source && (!force && at.elapsed() < LATEST_FOR))
         .map(|(_, _, tag)| tag.clone());
@@ -636,7 +636,7 @@ pub fn latest(path: &Path, force: bool, cancel: &AtomicBool) -> Result<Latest> {
             )?;
             let tag = newest_tag(&String::from_utf8_lossy(&listing), windows)
                 .ok_or_else(|| fail("No Git release was found"))?;
-            let mut known = LATEST.lock().unwrap();
+            let mut known = LATEST.locked();
             known.retain(|(from, _, _)| *from != source);
             known.push((source, Instant::now(), tag.clone()));
             tag

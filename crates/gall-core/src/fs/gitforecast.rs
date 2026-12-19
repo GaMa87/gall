@@ -3,6 +3,7 @@
 //! which nothing refers to.
 use super::gitexec;
 use super::gitgraph::root;
+use crate::util::sync::LockExt;
 use crate::{CoreError, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -81,7 +82,8 @@ fn has_drivers(root: &Path, cancelled: &dyn Fn() -> bool) -> Result<bool> {
     let stamp = super::gitadvanced::common_dir(root)
         .ok()
         .and_then(|dir| dir.join("config").metadata().ok()?.modified().ok());
-    if let Ok(known) = KNOWN.lock() {
+    {
+        let known = KNOWN.locked();
         if let Some((at, has)) = known.as_ref().and_then(|known| known.get(root)) {
             if *at == stamp {
                 return Ok(*has);
@@ -104,7 +106,8 @@ fn has_drivers(root: &Path, cancelled: &dyn Fn() -> bool) -> Result<bool> {
         // It could not be asked: nothing is run then.
         _ => return Ok(true),
     };
-    if let Ok(mut known) = KNOWN.lock() {
+    {
+        let mut known = KNOWN.locked();
         let known = known.get_or_insert_with(HashMap::new);
         if known.len() >= 256 {
             known.clear();

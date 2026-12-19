@@ -640,7 +640,8 @@ pub fn merge(inputs: &Inputs, cancel: &dyn Fn() -> bool) -> Result<Outcome> {
     })
 }
 
-/// The terminator style of a text: `\r\n` when its first terminated line has one.
+/// The terminator style of the merged lines: `\r\n` when any line of a changed chunk ends with
+/// one (stable chunks keep no lines), else `\n`.
 fn eol_of(chunks: &[Chunk]) -> &'static str {
     let crlf = chunks
         .iter()

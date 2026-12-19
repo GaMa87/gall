@@ -35,6 +35,8 @@ import { isTable, TableDiff } from "./TableDiff";
 import { isSameDocumentKind } from "../core/documentBlocks";
 
 const CONTEXT = 3;
+/** One empty list for every render, so memos that depend on it do not run again. */
+const NONE: never[] = [];
 const LINE_PAGE = 64;
 let compareRequestId = Date.now() * 1024;
 const OPTS_KEY = "diff:opts";
@@ -240,7 +242,7 @@ export function DiffView({ a: a0, b: b0, back, wait }: { a: DiffSource; b: DiffS
     const step = Math.max(1, Math.ceil(compact.blocks.length / 100));
     return compact.blocks.filter((_, index) => index % step === 0);
   }, [compact]);
-  const rows = built?.rows ?? [];
+  const rows = built?.rows ?? NONE;
   const blocks = useMemo(() => compact?.blocks.map((block) => block.start) ?? built?.blocks ?? [], [compact, built]);
   const blockStart = useMemo(() => new Map(blocks.map((r, k) => [r, k])), [blocks]);
   const blockOfRow = useMemo(() => {
@@ -637,8 +639,8 @@ export function DiffView({ a: a0, b: b0, back, wait }: { a: DiffSource; b: DiffS
   };
 
   // ── row rendering ──
-  const leftLines = tx?.leftLines ?? [];
-  const rightLines = tx?.rightLines ?? [];
+  const leftLines = tx?.leftLines ?? NONE;
+  const rightLines = tx?.rightLines ?? NONE;
   const maxLen = useMemo(() => compact
     ? Math.max(textSummary?.left.maxLineColumns ?? 1, textSummary?.right.maxLineColumns ?? 1)
     : Math.max(maxOf(leftLines, (l) => l.length, 1), maxOf(rightLines, (l) => l.length, 1)),
@@ -945,6 +947,7 @@ export function DiffView({ a: a0, b: b0, back, wait }: { a: DiffSource; b: DiffS
     const left = outlineSide === "a";
     api.semanticOutline(left ? srcName(src[0]) : semanticName, (left ? tx.leftLines : tx.rightLines).join("\n"), !left).then((o) => { if (live) setOutline(o); }).catch(() => {});
     return () => { live = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `tx` is built from `src`; the source names follow it
   }, [outlineOpen, outlineSide, tx, compact, semanticName]);
   // The explanation by the local model: opt-in, asked only when the user presses `E` or the button (never at first
   // paint), never joining the full texts unless asked, and shown as out of date when the texts or options change.

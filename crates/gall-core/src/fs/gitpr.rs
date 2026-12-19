@@ -12,6 +12,7 @@
 //! when it is on the same service (the usual fork setup), else the remote the branch pushes to.
 use super::gitgraph::{git, root};
 use super::gitrepository::{Reference, Remote};
+use crate::util::sync::LockExt;
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1284,7 +1285,7 @@ fn read(root: &Path, provider: Provider, argv: &[String]) -> Result<String> {
 /// The GitLab user signed in to `glab` for this repository.
 fn gitlab_user(root: &Path, target: &Target) -> Result<String> {
     let users = USERS.get_or_init(Default::default);
-    if let Some(name) = users.lock().ok().and_then(|m| m.get(root).cloned()) {
+    if let Some(name) = users.locked().get(root).cloned() {
         return Ok(name);
     }
     let argv = vec![target.program.clone(), "api".into(), "user".into()];
@@ -1298,7 +1299,8 @@ fn gitlab_user(root: &Path, target: &Target) -> Result<String> {
             "glab did not say which user is signed in. Sign in with `glab auth login`.",
         ));
     }
-    if let Ok(mut map) = users.lock() {
+    {
+        let mut map = users.locked();
         map.insert(root.to_owned(), name.clone());
     }
     Ok(name)
@@ -1586,7 +1588,7 @@ pub fn head_ref(provider: Provider, number: u64) -> String {
 
 /// Fetches request `number` (also from a fork) and its base branch without touching any branch
 /// or the working folder, so its changes can be read in Gall before checking anything out.
-/// The head is kept as `refs/gall/pull/<number>`, which the graph leaves out.
+/// The head is kept in the undo log of `gitkeep`, so no graph shows it.
 pub fn fetch(path: &Path, number: u64, base: &str) -> Result<Fetched> {
     let root = root(path)?;
     let base = plain_branch(base)?;
@@ -1625,6 +1627,9 @@ pub fn fetch(path: &Path, number: u64, base: &str) -> Result<Fetched> {
     )?
     .trim()
     .to_owned();
+    // Fetching needs a reference; one that stays would show the request in every graph.
+    super::gitjournal::keep_for_undo(&root, &head)?;
+    git(&root, &["update-ref", "-d", &hidden, &head])?;
     let base = git(&root, &["merge-base", &tracking, &head])
         .map(|s| s.trim().to_owned())
         .ok()

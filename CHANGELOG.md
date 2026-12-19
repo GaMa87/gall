@@ -2,6 +2,68 @@
 
 ## Unreleased
 
+## 0.3.7 — 2026-12-19
+
+- Added: a **Star Gall on GitHub** card in the **About** window and **Settings › About** that opens Gall's GitHub repository.
+
+- Dependencies: updated walkdir 3.1, if-addrs 0.16, calamine 0.40, @tauri-apps/cli 2.13.1, and the minor updates of the Rust (similar, chrono, trash, tar, socket2, lzma-rust2, minisign-verify, tree-sitter) and npm (markdown-it, @types/react, oxlint, Vite) groups. The app shell stays on windows 0.62 and windows-collections 0.3 while Tauri's webview2-com does.
+
+- Added: a **Filter this folder** button in the folder header, right after the folder name, opens into the quick filter field in the same spot, so the filter can be started with the mouse. Its tooltip names the key (`/` with vim keys; otherwise just typing a name filters).
+
+- Fixed: at 125 % and 150 % display scale, the link badge on the icon of a symbolic link or junction sits on whole pixels and is drawn sharp. It was blurred.
+
+- Fixed: on Windows, pasting files that an older program put on the clipboard keeps letters outside English in their names (such as `č` or `ß`), which became unreadable characters, so the paste found no file.
+
+- Fixed: on Windows, the new-name check also refuses `CONIN$`, `CONOUT$`, and `COM` or `LPT` followed by ¹, ² or ³, names that Windows reserves for devices. Creating or renaming such a file failed with a system error.
+
+- Fixed: Gall asks whether to run the hooks of a repository before every action that would run one, not only before a commit: reword, amend, squash, merge, rebase, cherry-pick, revert, pull, push, switch and new worktrees. A reword before the first commit silently ran without them. Once allowed, the `commit-msg` hook also completes the message typed for a squash, and **Amend selected commit** runs the `pre-commit` and `commit-msg` hooks.
+
+- Fixed: the first look at a repository or submodule that an earlier version of Gall had worked in could end with **History could not be loaded**, because Gall moved its old recovery references while it read the history. It now moves them first. While another repository loads, the Git sidebar also no longer lists the branches and tags of the one before, whose commits could not be opened there.
+
+- Fixed: commits replaced by a reword, amend, squash or another Gall operation no longer appear in GitLens, `git log --all` and other tools that show all references. Gall now keeps its recovery copies, undo records and unfinished work of branches where only reflog views find them, and moves what earlier versions left behind when the repository is opened in the Git window. `git gc` still keeps them.
+
+- Added: Gall can run the Git hooks of a repository, for example one that adds the issue title to the commit message. The first commit in a repository with hooks asks whether to run them, and Gall remembers the answer for that repository; **Run repository hooks** below the commit message, in **File actions…** and in **Repository tools › Maintenance** changes it. Allowed hooks run at commit, amend, reword, merge, rebase, cherry-pick, revert, switch, push and for new worktrees, and a hook that refuses shows its output. Hooks stay off until you allow them, and background work such as status and fetching never runs them.
+
+- Fixed: hooks that are set up in the Git configuration (`hook.<name>.command`, Git 2.54 and newer) ran even though Gall had hooks switched off. They now follow the same choice. This uses the per-event switch `hook.<event>.enabled`, which the installed Git must support.
+
+- Fixed: a file whose name contains shell characters, such as `x$(cmd).txt`, can no longer run a command when it is opened with an application whose desktop entry passes the file inside a quoted shell command (`Exec=sh -c "viewer %f"`). Gall now quotes the file there, as GLib does.
+
+- Fixed: extracting a tar archive keeps files that GNU tar stored as sparse (`tar -S`, common for disk images). They were left out without an error, and **Extract and move archive to trash** then trashed the only copy. Browsing such an archive lists them too.
+
+- Fixed: moving a folder to another drive no longer deletes the sockets or device files inside it, which it cannot copy. The move now stops with a message and leaves the folder where it was.
+
+- Fixed: a rename or a move no longer replaces a file that another program creates under the same name at that moment, for example a download that finishes. The operation reports that the name is taken instead.
+
+- Fixed: extracting an archive stops with a message before the drive is full, keeping a quarter of the free space (at most 256 MiB), so an archive that unpacks to far more than its size cannot fill the disk.
+
+- Fixed: in the trash window, holding Enter or pressing Delete while items are being restored or deleted no longer starts the same operation a second time.
+
+- Fixed: in a folder comparison, Shift+C during a sync no longer starts a new comparison, which stopped the sync half way.
+
+- Fixed: Enter in Quick Open opens the best match for what was typed, also when it is pressed before the results for the last letters arrive, instead of a match for an earlier part of the query.
+
+- Fixed: when passing an archive password fails, the error is shown instead of being lost.
+
+- Fixed: an archive opened from a web address can no longer make Gall hold an endless answer in memory, and an answer for the wrong part of the file is refused. The local media server serves at most 64 connections at a time and gives a client 15 seconds to send its request.
+
+- Fixed: when a batch rename fails and some files cannot be given their names back, the message now names them and their temporary names, instead of only reporting the first error.
+
+- Fixed: an internal error in one command no longer leaves later commands failing, or caches, Git status badges and comparisons quietly doing nothing, until Gall is restarted.
+
+- Fixed: undoing a move between folders no longer replaces a file that another program creates at the original place meanwhile.
+
+- Fixed: a RAR archive can no longer leave links that point outside the extracted folder, for example to other files in the folder it was extracted into. Its links are now checked like those of tar and zip archives.
+
+- Fixed: searching commits by content in the Git window no longer runs a text conversion program named in the repository's own settings, so a downloaded project cannot start a command that way.
+
+- Fixed: an AppImage update is now refused unless its signature names the version it offers, as for every other kind of install.
+
+- Fixed: an archive opened from an `https` address is no longer read from plain `http` when the server redirects there, and at most five redirects are followed.
+
+- Fixed: a video or song that gets shorter on disk while it plays now ends with an error in the player instead of playing a cut file as if it were complete.
+
+- Fixed: in the Git window's **Worktrees** tab, the Open and Remove buttons no longer cover a long branch name when the pointer is over a row. They are now two small icons in the corner, the name keeps their space free and wraps to the next line.
+
 ## 0.3.6 — 2026-12-12
 
 - Changed: on Windows the interface uses JetBrains Mono by default again, as before 0.3.5. With Segoe UI as the default, some titles were cut off. Segoe UI can still be chosen in **Settings › Font**.

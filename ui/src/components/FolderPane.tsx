@@ -164,6 +164,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
   const pinKeys = keys.action("togglePin");
   const hiddenKeys = keys.action("toggleHidden");
   const hiddenAllKeys = keys.action("toggleHiddenAll");
+  const filterKeys = keys.action("filter");
   const showHidden = useStore((s) => A.hiddenShown(s, b));
   const hiddenOverride = useStore((s) => A.hiddenDiverged(s, b));
   const vertical = useStore((s) => arrangement(s).vertical);
@@ -187,8 +188,8 @@ export function FolderPane({ b, path, active, compact }: Props) {
         askedFor.current = null;
         dir.reload();
       }
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }).catch(A.fail);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- asks once per new error; `path` and `dir.reload` are read when the password comes back
   }, [dir.error, active]);
   const home = useStore((s) => s.info?.home ?? "");
   const tandemPair = useStore((s) => {
@@ -205,7 +206,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
   // and the user can Create folder, Open parent, or Unlink.
   useEffect(() => {
     if (dir.error && A.isMissingError(dir.error) && !archiveOf(path) && !tandemPair) void A.leaveMissing(b, path);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- acts when the error or the pair changes; `path` and `b` belong to the same listing as the error
   }, [dir.error, tandemPair?.id]);
   const [prefs, reloadPrefs] = usePrefs(path, nonce);
   const tags = useTags(path, nonce);
@@ -275,7 +276,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     const filtered = filter ? listed.filter((e) => quickFilterMatches(e.name, filter)) : listed;
     const sizeOf = (p: string) => A.folderSizeBytes(getState().folderSizes[p]);
     return groupEntries(filtered, spec, { mode: group, order: groupOrder, byKind: settings.groupByKind }, spec.key === "size" ? sizeOf : undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `doneSizes` stands for the finished folder sizes read through getState()
   }, [dir.entries, filter, pickFilter, spec.key, spec.descending, spec.foldersByName, group, groupOrder, settings.groupByKind, doneSizes]);
   // Headers and collapsed groups. Without headers nothing is collapsed: it could not be opened again.
   const heads = settings.groupHeaders ? groups : null;
@@ -307,7 +308,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     if (!settings.folderSizesAuto || dir.loading || archiveOf(path)) return;
     const dirs = dir.entries.filter((e) => e.isDir && !e.isSymlink).map((e) => e.path);
     if (dirs.length) A.calcFolderSizes(b, dirs, 120_000);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `b` is fixed for a pane; a listing that finished loading or changed starts the count
   }, [settings.folderSizesAuto, dir.loading, dir.entries, path]);
   const dirCount = useMemo(() => sorted.reduce((n, e) => n + (e.isDir ? 1 : 0), 0), [sorted]);
 
@@ -368,7 +369,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     if (!dir.loading && autoSelected.current !== path) {
       pendingSelect.current = null;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the rows or the loading state change; the pending selection is read from a ref
   }, [indexOf, dir.loading, path]);
 
   // The cursor was in a group that is collapsed now: it goes to the header.
@@ -380,7 +381,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     setAnchor(null);
     setHeadFocus(inside);
     setVisual(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the rows change; the cursor and the collapsed groups are read as they are then
   }, [indexOf]);
 
   // A freshly entered folder starts with its first item selected, so the cursor is
@@ -399,7 +400,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     // A folder picker chooses the folder it is in unless the user selects one: nothing is pre-selected.
     if (getState().pick?.mode !== "dir") setSel(new Set([visible[0].path]));
     setAnchor(visible[0].path);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the first item is chosen once per folder, when its listing is in
   }, [path, dir.loading, visible]);
 
   // Drop selection entries that vanished.
@@ -407,7 +408,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     if (!sel.size) return;
     const next = new Set([...sel].filter((p) => indexOf.has(p)));
     if (next.size !== sel.size) setSel(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the rows change: a change of `sel` itself must not filter it again
   }, [indexOf]);
 
   // The focused item vanished (trashed, moved, renamed elsewhere): the cursor goes to the
@@ -425,7 +426,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     setFocus(next);
     setAnchor(next);
     if (![...sel].some((p) => indexOf.has(p))) setSel(new Set([next]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the rows change; `lastOrder` holds the order before
   }, [indexOf]);
 
   // ───────── geometry ─────────
@@ -464,7 +465,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       const i = indexOf.get(p);
       if (i != null) scrollTo(placeOf(layout, i).top, itemH);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `scrollTo` and `placeOf` read refs and the given layout; the listed values move the position
     [indexOf, layout, itemH, listRef],
   );
 
@@ -485,7 +486,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
         return n;
       });
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the shown range and rows decide what to ask for; a new excerpt length applies from the next scroll
   }, [isThumbs, firstShown, lastShown, visible]);
 
   // ───────── selection helpers ─────────
@@ -517,7 +518,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       });
     }, 200);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- publishes when the folder, selection or focus changes; the items derive from them
   }, [active, path, sel, focus, visible]);
 
   // Share focused entry with the details pane.
@@ -593,7 +594,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     const p = entry.path;
     if (e.ctrlKey || e.metaKey) {
       const n = new Set(sel);
-      n.has(p) ? n.delete(p) : n.add(p);
+      if (!n.delete(p)) n.add(p);
       setSel(n);
       setFocus(p);
       setAnchor(p);
@@ -743,7 +744,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       case "toggleSelect":
         if (focus) {
           const n = new Set(sel);
-          n.has(focus) ? n.delete(focus) : n.add(focus);
+          if (!n.delete(focus)) n.add(focus);
           setSel(n);
         }
         return true;
@@ -791,7 +792,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
           // instead of being toggled off.
           const n = marking || visual || !(sel.size === 1 && sel.has(focus)) ? new Set(sel) : new Set<string>();
           setMarking(true);
-          n.has(focus) ? n.delete(focus) : n.add(focus);
+          if (!n.delete(focus)) n.add(focus);
           setSel(n);
           const i = indexOf.get(focus) ?? 0;
           const next = visible[Math.min(visible.length - 1, i + 1)];
@@ -893,7 +894,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       visual: () => ctl.current.visual,
     });
     return () => registerController(b, null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the controller reads the latest state through `ctl.current`; it is registered again only for a new pane, rows or reload
   }, [b, indexOf, dir.reload]);
 
   // Focus pane when its browser becomes active.
@@ -909,7 +910,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
     if (!active || overlayOpen) return;
     const ae = document.activeElement;
     if (!ae || ae === document.body) paneRef.current?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when an overlay closes; `active` only gates it
   }, [overlayOpen]);
 
   // ───────── keyboard (navigation keys and quick filter) ─────────
@@ -1020,7 +1021,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       setSel(new Set([visible[0].path]));
       setAnchor(visible[0].path);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the quick filter text changes, not when rows change under the same filter
   }, [filter]);
 
   // ───────── rubber band (left-drag on empty space, or middle-drag anywhere) ─────────
@@ -1067,7 +1068,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the band starts at x0/y0; the values that change on every move are read in the handlers
   }, [rubber?.x0, rubber?.y0, visible]);
 
   // ───────── context menus ─────────
@@ -1601,7 +1602,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
       }}>
         <div className="fp-heading">
           <div className="fp-title-row">
-            <div className="fp-title" title={platformLabel(`${path}\nClick to edit (Ctrl+L)`)} onClick={() => A.openOverlay({ type: "pathEdit", b })}>{isSetPath(path) ? tt("Collection") : basename(path) || path}</div>
+            <div className="fp-title" role="button" aria-keyshortcuts="Control+L" title={platformLabel(`${path}\nClick to edit (Ctrl+L)`)} onClick={() => A.openOverlay({ type: "pathEdit", b })}>{isSetPath(path) ? tt("Collection") : basename(path) || path}</div>
             <button className={`pin-btn ${pinned ? "on" : ""}`} title={`${pinned ? t("menu.unpin") : t("menu.pin")}${pinKeys ? ` (${pinKeys})` : ""}`} onClick={() => A.togglePin(path)}><Icon name="star" size={14} /></button>
             {visual && (
               <span className="fp-visual" title={tt("Visual mode: j/k, gg/G extend the selection; y y, d d, D, c, C, M … act on it; Esc or v cancels")}>{tt("-- VISUAL --")} {sel.size}
@@ -1624,10 +1625,20 @@ export function FolderPane({ b, path, active, compact }: Props) {
               </span>
             )}
           </div>
+          {/* The quick filter, folded: a button in the same spot that opens into the field below ("/" or typing does the same).
+              Focus goes back to the pane, which takes the typing. */}
+          {!filter && !filterMode && (
+            <button className="fp-filter" aria-label={tt("Filter this folder")}
+              title={filterKeys ? `${tt("Filter this folder")} (${filterKeys})` : tt("Filter this folder (or just type a name)")}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { setFilterMode(true); paneRef.current?.focus({ preventScroll: true }); }}>
+              <Icon name="filterList" size={14} />
+            </button>
+          )}
           {/* Quick filter: a notification-style card in the free space of the folder header. */}
           {(filter || filterMode) && (
             <div className={`quick-filter ${filterMode ? "typing" : ""} ${filter && !sorted.length ? "none" : ""}`} role="search">
-              <span className="qf-icon"><Icon name="search" size={14} /></span>
+              <span className="qf-icon"><Icon name="filterList" size={14} /></span>
               <span className="qf-text">
                 {filterMode && <span className="qf-slash">/</span>}
                 {filter}
@@ -1795,7 +1806,7 @@ export function FolderPane({ b, path, active, compact }: Props) {
           ? <div className="empty-msg error" role="alert">
               <Icon name="error" size={18} /><span>{A.readableError(dir.error)}</span>
               {dir.error.includes("archive-password:") && (
-                <button className="btn primary" onClick={() => A.askArchivePassword(dir.error).then((ok) => ok && dir.reload())}>{tt("Enter password…")}</button>
+                <button className="btn primary" onClick={() => A.askArchivePassword(dir.error).then((ok) => ok && dir.reload()).catch(A.fail)}>{tt("Enter password…")}</button>
               )}
             </div>
           : <div className="empty-msg">{filter ? tt("No items match “{filter}”", { filter }) : tt("This folder is empty")}</div>)}

@@ -21,18 +21,28 @@ pub fn canonicalize(p: &Path) -> std::io::Result<PathBuf> {
 }
 
 pub fn strip_verbatim(p: PathBuf) -> PathBuf {
-    if !cfg!(windows) {
-        return p;
-    }
-    let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        // Only drive paths; other verbatim forms (\\?\Volume{…}) have no plain spelling.
-        let b = rest.as_bytes();
-        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-            return PathBuf::from(rest);
+    #[cfg(windows)]
+    {
+        // Works on UTF-16 units: a name may hold an unpaired surrogate, which a
+        // string round trip would replace and so point at another file.
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = p.as_os_str().encode_wide().collect();
+        let strip = |prefix: &str| -> Option<&[u16]> {
+            let prefix: Vec<u16> = prefix.encode_utf16().collect();
+            wide.strip_prefix(prefix.as_slice())
+        };
+        if let Some(rest) = strip(r"\\?\UNC\") {
+            let mut out: Vec<u16> = r"\\".encode_utf16().collect();
+            out.extend_from_slice(rest);
+            return PathBuf::from(OsString::from_wide(&out));
+        }
+        if let Some(rest) = strip(r"\\?\") {
+            // Only drive paths; other verbatim forms (\\?\Volume{…}) have no plain spelling.
+            let drive = |u: u16| u8::try_from(u).is_ok_and(|b| b.is_ascii_alphabetic());
+            if rest.len() >= 2 && drive(rest[0]) && rest[1] == u16::from(b':') {
+                return PathBuf::from(OsString::from_wide(rest));
+            }
         }
     }
     p
@@ -388,6 +398,23 @@ mod tests {
         assert_eq!(s(r"\\?\C:\Users\x"), PathBuf::from(r"C:\Users\x"));
         assert_eq!(s(r"\\?\UNC\srv\share\d"), PathBuf::from(r"\\srv\share\d"));
         assert_eq!(s(r"C:\plain"), PathBuf::from(r"C:\plain"));
+        assert_eq!(s(r"\\?\Volume{x}\d"), PathBuf::from(r"\\?\Volume{x}\d"));
+        // An unpaired surrogate in a name survives unchanged.
+        {
+            use std::ffi::OsString;
+            use std::os::windows::ffi::{OsStrExt, OsStringExt};
+            let wide = |p: &str| -> Vec<u16> {
+                let mut w: Vec<u16> = p.encode_utf16().collect();
+                w.push(0xD800);
+                w
+            };
+            let odd = PathBuf::from(OsString::from_wide(&wide(r"\\?\C:\a")));
+            let out: Vec<u16> = strip_verbatim(odd).as_os_str().encode_wide().collect();
+            assert_eq!(out, wide(r"C:\a"));
+            let odd = PathBuf::from(OsString::from_wide(&wide(r"\\?\UNC\srv\s\a")));
+            let out: Vec<u16> = strip_verbatim(odd).as_os_str().encode_wide().collect();
+            assert_eq!(out, wide(r"\\srv\s\a"));
+        }
         let c = canonicalize(Path::new(".")).unwrap();
         assert!(!c.to_string_lossy().starts_with(r"\\?\"), "{c:?}");
     }

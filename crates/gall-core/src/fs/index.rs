@@ -11,6 +11,7 @@ use super::search_filter::{
     walk_hidden_matches, walk_hidden_matches_multi, CountBudget, FilterConfig, FilterMatcher,
     HiddenCount, ProbeMatch,
 };
+use crate::util::sync::{LockExt, RwLockExt};
 use serde::Serialize;
 use std::collections::BinaryHeap;
 use std::path::{Path, PathBuf};
@@ -146,9 +147,12 @@ fn macos_remote_mounts() -> std::collections::HashSet<PathBuf> {
     if n <= 0 || buf.is_null() {
         return out;
     }
+    // SAFETY: getmntinfo returned `n` > 0 entries at the non-null `buf` (see above).
     for fs in unsafe { std::slice::from_raw_parts(buf, n as usize) } {
+        // SAFETY: the kernel NUL-terminates the type name inside the fixed array.
         let kind = unsafe { CStr::from_ptr(fs.f_fstypename.as_ptr()) }.to_string_lossy();
         if matches!(kind.as_ref(), "smbfs" | "nfs" | "afpfs" | "webdav" | "cifs") {
+            // SAFETY: the kernel NUL-terminates the mount point inside the fixed array.
             let at = unsafe { CStr::from_ptr(fs.f_mntonname.as_ptr()) };
             out.insert(PathBuf::from(std::ffi::OsStr::from_bytes(at.to_bytes())));
         }
@@ -368,7 +372,7 @@ impl FileIndex {
 
     /// Sets folders whose contents rank higher in results.
     pub fn set_preferred(&self, dirs: &[PathBuf]) {
-        *self.preferred.write().unwrap() = dirs
+        *self.preferred.write_locked() = dirs
             .iter()
             .map(|d| {
                 let mut s = d.to_string_lossy().into_owned();
@@ -381,7 +385,7 @@ impl FileIndex {
     }
 
     pub fn status(&self) -> IndexStatus {
-        let s = self.snap.read().unwrap().clone();
+        let s = self.snap.read_locked().clone();
         IndexStatus {
             entries: s.entries.len(),
             roots: s
@@ -425,20 +429,18 @@ impl FileIndex {
     /// Age of the current snapshot, or `None` if never built.
     pub fn age(&self) -> Option<Duration> {
         self.snap
-            .read()
-            .unwrap()
+            .read_locked()
             .built_at
             .and_then(|t| t.elapsed().ok())
     }
 
     /// True when `path` lies inside one of the indexed roots.
     pub fn covers(&self, path: &Path) -> bool {
-        let s = self.snap.read().unwrap();
+        let s = self.snap.read_locked();
         s.roots.iter().any(|r| path.starts_with(r))
             || self
                 .pending_roots
-                .lock()
-                .unwrap()
+                .locked()
                 .iter()
                 .any(|r| path.starts_with(r))
     }
@@ -461,14 +463,14 @@ impl FileIndex {
             .cloned()
             .collect();
         let roots = normalize_roots(&filtered_roots);
-        *self.pending_roots.lock().unwrap() = roots.clone();
+        *self.pending_roots.locked() = roots.clone();
         let t0 = Instant::now();
         let mut snap = build(&roots, opts, cancel);
         snap.build_ms = t0.elapsed().as_millis() as u64;
         if !cancel.load(Ordering::Relaxed) {
-            *self.snap.write().unwrap() = Arc::new(snap);
+            *self.snap.write_locked() = Arc::new(snap);
         }
-        self.pending_roots.lock().unwrap().clear();
+        self.pending_roots.locked().clear();
         self.building.store(false, Ordering::Release);
         log::info!(
             "file index: {} entries in {} ms",
@@ -491,7 +493,7 @@ impl FileIndex {
             s.strip_prefix(p)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
         };
-        let mut w = self.snap.write().unwrap();
+        let mut w = self.snap.write_locked();
         let old = w.clone();
         let removed = old.entries.iter().filter(|e| under(old.path(e))).count();
         if removed == 0 {
@@ -525,7 +527,7 @@ impl FileIndex {
         if items.is_empty() {
             return 0;
         }
-        let mut w = self.snap.write().unwrap();
+        let mut w = self.snap.write_locked();
         if w.built_at.is_none() {
             return 0;
         }
@@ -581,7 +583,7 @@ impl FileIndex {
         if f.is_empty() {
             return 0;
         }
-        let mut w = self.snap.write().unwrap();
+        let mut w = self.snap.write_locked();
         let moved = w
             .entries
             .iter()
@@ -627,7 +629,7 @@ impl FileIndex {
     /// Writes the snapshot as one compact file (`path` created with its folders). Call it once after a
     /// completed build, never periodically.
     pub fn save_cache(&self, path: &Path) -> std::io::Result<()> {
-        let s = self.snap.read().unwrap().clone();
+        let s = self.snap.read_locked().clone();
         let Some(built) = s.built_at else {
             return Ok(());
         };
@@ -688,7 +690,7 @@ impl FileIndex {
         }
         push_items(&mut snap, items, usize::MAX);
         let n = snap.entries.len();
-        let mut w = self.snap.write().unwrap();
+        let mut w = self.snap.write_locked();
         if w.built_at.is_some() {
             return 0;
         }
@@ -698,7 +700,7 @@ impl FileIndex {
 
     /// Current roots, plus `extra` if it is not already covered.
     pub fn roots_with(&self, extra: &Path) -> Vec<PathBuf> {
-        let mut r = self.snap.read().unwrap().roots.clone();
+        let mut r = self.snap.read_locked().roots.clone();
         if !r.iter().any(|x| extra.starts_with(x)) {
             r.push(extra.to_path_buf());
         }
@@ -708,7 +710,7 @@ impl FileIndex {
     /// Runs `query`, optionally limited to paths under `scope`.
     pub fn query(&self, query: &str, scope: Option<&Path>, limit: usize) -> IndexResult {
         let started = Instant::now();
-        let snap = self.snap.read().unwrap().clone();
+        let snap = self.snap.read_locked().clone();
         let limit = limit.max(1);
         let mut candidates = limit;
         let mut checked = std::collections::HashMap::new();
@@ -769,7 +771,7 @@ impl FileIndex {
             .min(16);
         let chunk = snap.entries.len().div_ceil(threads).max(1);
         let limit = limit.max(1);
-        let preferred = self.preferred.read().unwrap().clone();
+        let preferred = self.preferred.read_locked().clone();
         let (mut heap, total) = std::thread::scope(|sc| {
             let handles: Vec<_> = snap
                 .entries
@@ -1259,8 +1261,7 @@ fn build(roots: &[PathBuf], opts: &IndexOptions, cancel: &AtomicBool) -> Snapsho
                 .as_ref()
                 .is_some_and(|m| m.is_path_hidden(&root, true));
             collected
-                .lock()
-                .unwrap()
+                .locked()
                 .push((root.to_string_lossy().into_owned(), true, hidden));
             count.fetch_add(1, Ordering::Relaxed);
         }
@@ -1405,7 +1406,7 @@ struct Flush<'a> {
 impl Flush<'_> {
     fn flush(&mut self) {
         if !self.items.is_empty() {
-            self.into.lock().unwrap().append(&mut self.items);
+            self.into.locked().append(&mut self.items);
         }
     }
 }
@@ -1577,7 +1578,7 @@ mod tests {
         std::fs::remove_dir_all(d.path().join("ui")).unwrap();
 
         assert_eq!(
-            idx.query_cached(&idx.snap.read().unwrap(), "'main.rs", None, 10)
+            idx.query_cached(&idx.snap.read_locked(), "'main.rs", None, 10)
                 .total,
             1,
             "the cached snapshot still contains the deleted file"

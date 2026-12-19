@@ -130,7 +130,7 @@ export function WorktreeCleanup({ path }: { path: string }) {
     const lines = picked.map((c) => tildify(c.path, getState().info?.home));
     setBusy(true); setError("");
     try {
-      const text = [lines.join("\n"), tt("Branches and commits are kept."), changed ? tt("{count} have local changes: these are stored first (refs/gall/recovery).", { count: changed }) : "", ignored ? tt("Ignored files in them are deleted permanently.") : ""].filter(Boolean).join("\n\n");
+      const text = [lines.join("\n"), tt("Branches and commits are kept."), changed ? tt("{count} have local changes: these are stored first (refs/gall/recovery-log).", { count: changed }) : "", ignored ? tt("Ignored files in them are deleted permanently.") : ""].filter(Boolean).join("\n\n");
       if (!await A.confirm(tt("Remove {count} worktrees?", { count: picked.length }), text, tt("Remove"), true)) return;
       const result = await cleanUpWorktrees(path, picked, (p) => states.get(p)?.dirty !== 0, ignored, setCleanStep);
       if (result.removed) A.notify(tt("{count} worktrees removed", { count: result.removed }), "success", undefined, undefined, result.notes.join("\n") || undefined);

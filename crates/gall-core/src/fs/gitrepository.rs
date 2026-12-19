@@ -1273,6 +1273,7 @@ fn load_consistently<P: Send, T>(
     prepare: impl FnOnce() -> P + Send,
     read: impl Fn(&Light, &P) -> Result<T>,
 ) -> Result<T> {
+    super::gitkeep::settle(p);
     let (first, prepared) = std::thread::scope(|scope| {
         let prepared = scope.spawn(prepare);
         (light_parts(p), joined(prepared))
@@ -1793,13 +1794,18 @@ fn require_head(path: &Path) -> Result<()> {
 const HARD_RESET_RECOVERY: &str = "Gall recovery before hard reset";
 
 /// Before a hard reset makes the submodules match the target: in every initialized submodule,
-/// nested ones included, keep its HEAD and its index and tracked edits as recovery references,
+/// nested ones included, keep its HEAD and its index and tracked edits as recovery copies,
 /// then drop those edits so the checkout that follows cannot be refused by them. Untracked files
 /// stay, and a checkout that would overwrite one fails instead. One Git process from Gall:
 /// `foreach` visits the submodules itself.
 fn reset_submodule_edits(path: &Path) -> Result<()> {
+    let [expire, unreachable] = super::gitkeep::EXPIRE;
+    let reference = super::gitkeep::Log::Recovery.reference();
+    // As `gitkeep::keep` does it.
     let script = format!(
-        "keep() {{ git update-ref --no-deref --create-reflog -m '{HARD_RESET_RECOVERY}' \"refs/gall/recovery/$1\" \"$1\"; }} && \
+        "git config '{expire}' never && git config '{unreachable}' never && \
+         log() {{ git update-ref --no-deref --create-reflog -m '{HARD_RESET_RECOVERY}' {reference} \"$1\"; }} && \
+         keep() {{ log \"$1\" && log \"$1^{{tree}}\"; }} && \
          head=$(git rev-parse -q --verify HEAD) && keep \"$head\" && \
          saved=$(git stash create '{HARD_RESET_RECOVERY}') && \
          {{ [ -z \"$saved\" ] || keep \"$saved\"; }} && \
@@ -2068,15 +2074,7 @@ fn save_head(path: &Path) -> Result<String> {
     if id.is_empty() {
         return Ok(id);
     }
-    git(
-        path,
-        &[
-            "update-ref",
-            "--no-deref",
-            &format!("refs/gall/recovery/{id}"),
-            &id,
-        ],
-    )?;
+    super::gitgraph::retain_commit(path, &id, "Gall recovery")?;
     Ok(id)
 }
 
@@ -2106,15 +2104,7 @@ fn stash(path: &Path, id: &str) -> Result<Stash> {
 fn drop_stash(path: &Path, id: &str) -> Result<String> {
     let item = stash(path, id)?;
     // Retain the immutable stash object before removing its stack entry.
-    git(
-        path,
-        &[
-            "update-ref",
-            "--no-deref",
-            &format!("refs/gall/recovery/{id}"),
-            id,
-        ],
-    )?;
+    super::gitgraph::retain_commit(path, id, "Gall recovery")?;
     git(path, &["stash", "drop", &item.selector])
 }
 
@@ -2548,7 +2538,8 @@ fn control(path: &Path, command: &str) -> Result<String> {
     }
 }
 
-/// Execute one explicitly selected local action. Commits are unsigned, with hooks disabled.
+/// Execute one explicitly selected local action. Commits are unsigned; hooks run when the user
+/// allowed them for the repository (`githooks`).
 /// What the journal calls a request; None for one that does not move HEAD.
 fn journaled(request: &Request) -> Option<(super::gitjournal::Kind, String)> {
     use super::gitjournal::Kind;
@@ -2783,7 +2774,7 @@ fn execute_now(path: &Path, request: Request, expected: &str) -> Result<String> 
             validate_name(&p, &name, "branch")?;
             let base = super::gitstash::base(&p, &id)?;
             protect_untracked(&p, &[&base, &id], None)?;
-            git(
+            let switched = git(
                 &p,
                 &[
                     "-c",
@@ -2794,7 +2785,10 @@ fn execute_now(path: &Path, request: Request, expected: &str) -> Result<String> 
                     &name,
                     &base,
                 ],
-            )?;
+            );
+            let hook_failure = super::githooks::checkout_result(&p, switched, || {
+                super::gitwip::current_branch(&p).as_deref() == Some(name.as_str())
+            })?;
             // It was made on this commit, so it fits. The stash is removed only once it is applied.
             git(
                 &p,
@@ -2812,11 +2806,16 @@ fn execute_now(path: &Path, request: Request, expected: &str) -> Result<String> 
                     "The branch was created, but the stash could not be applied and is kept: {e}"
                 ))
             })?;
-            drop_stash(&p, &id).map_err(|e| {
-                fail(format!(
-                    "Stash applied, but its stack entry could not be removed: {e}"
-                ))
-            })
+            drop_stash(&p, &id)
+                .map_err(|e| {
+                    fail(format!(
+                        "Stash applied, but its stack entry could not be removed: {e}"
+                    ))
+                })
+                .map(|text| match hook_failure {
+                    Some(message) => format!("{text}\n{message}"),
+                    None => text,
+                })
         }
         Request::StashApply { id } => {
             require_head(&p)?;
@@ -3644,27 +3643,14 @@ mod tests {
             }
         )
         .is_ok());
-        assert_eq!(
-            git(
-                p,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "-q",
-                    &format!("refs/gall/recovery/{first}")
-                ]
-            )
-            .ok(),
-            None
-        );
+        assert!(!super::super::gitkeep::recovered(p, &first));
         // Deleting a branch there keeps it: that branch may have been its only other name.
-        let recovery = format!("refs/gall/recovery/{first}");
         let deleted = Request::DeleteBranch {
             name: "from-detached".into(),
             force: true,
         };
         assert!(act(p, deleted).is_ok());
-        assert!(git(p, &["rev-parse", "--verify", "-q", &recovery]).is_ok());
+        assert!(super::super::gitkeep::recovered(p, &first));
         // A symbolic branch makes the file reading give up; Git answers instead.
         git(p, &["switch", "-q", "main"]).unwrap();
         git(p, &["branch", "plain"]).unwrap();
@@ -4342,11 +4328,7 @@ mod tests {
         .unwrap();
         act(p, Request::StashPop { id: id.clone() }).unwrap();
         assert!(!snapshot(p).unwrap().stashes.iter().any(|s| s.id == id));
-        assert!(git(
-            p,
-            &["show-ref", "--verify", &format!("refs/gall/recovery/{id}")]
-        )
-        .is_ok());
+        assert!(super::super::gitkeep::recovered(p, &id));
         let remaining = snapshot(p).unwrap().stashes[0].id.clone();
         act(
             p,
@@ -4356,15 +4338,7 @@ mod tests {
         )
         .unwrap();
         assert!(snapshot(p).unwrap().stashes.is_empty());
-        assert!(git(
-            p,
-            &[
-                "show-ref",
-                "--verify",
-                &format!("refs/gall/recovery/{remaining}")
-            ]
-        )
-        .is_ok());
+        assert!(super::super::gitkeep::recovered(p, &remaining));
     }
 
     #[test]
@@ -4414,11 +4388,7 @@ mod tests {
             std::fs::read_to_string(p.join("file.txt")).unwrap(),
             "current unstaged\n"
         );
-        assert!(git(
-            p,
-            &["show-ref", "--verify", &format!("refs/gall/recovery/{old}")]
-        )
-        .is_ok());
+        assert!(super::super::gitkeep::recovered(p, &old));
     }
 
     #[test]
@@ -4492,7 +4462,7 @@ mod tests {
         assert_eq!(text("file.txt"), "unstaged\n");
         assert_eq!(git(p, &["show", ":file.txt"]).unwrap(), "staged\n");
         assert!(!snapshot(p).unwrap().stashes.iter().any(|s| s.id == id));
-        assert!(git(p, &["rev-parse", &format!("refs/gall/recovery/{id}")]).is_ok());
+        assert!(super::super::gitkeep::recovered(p, &id));
     }
 
     #[test]
@@ -4903,15 +4873,7 @@ mod tests {
             "main\n"
         );
         // The pre-operation commit has a durable recovery ref even on a branch.
-        assert!(git(
-            d.path(),
-            &[
-                "show-ref",
-                "--verify",
-                &format!("refs/gall/recovery/{main}")
-            ]
-        )
-        .is_ok());
+        assert!(super::super::gitkeep::recovered(d.path(), &main));
     }
 
     #[test]
@@ -4930,15 +4892,7 @@ mod tests {
         .unwrap();
         assert_eq!(head(p), first);
         assert_eq!(git(p, &["show", ":file.txt"]).unwrap(), "second\n");
-        assert!(git(
-            p,
-            &[
-                "show-ref",
-                "--verify",
-                &format!("refs/gall/recovery/{second}")
-            ]
-        )
-        .is_ok());
+        assert!(super::super::gitkeep::recovered(p, &second));
         act(
             p,
             Request::Reset {
@@ -4963,15 +4917,7 @@ mod tests {
         // The recovery copy is kept as a reference, not as a visible stash entry.
         let state = snapshot(p).unwrap();
         assert!(state.stashes.is_empty());
-        let saved = git(
-            p,
-            &[
-                "for-each-ref",
-                "--format=%(objectname)",
-                "refs/gall/recovery",
-            ],
-        )
-        .unwrap();
+        let saved = super::super::gitkeep::kept(p, super::super::gitkeep::Log::Recovery).join("\n");
         assert!(saved.lines().any(|id| {
             git(p, &["show", &format!("{id}:file.txt")]).is_ok_and(|text| text == "uncommitted\n")
         }));
@@ -5076,15 +5022,7 @@ mod tests {
             }
             assert_eq!(snapshot(p).unwrap().operation, None);
             // The state before the operation is kept for recovery.
-            git(
-                p,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    &format!("refs/gall/recovery/{main}"),
-                ],
-            )
-            .unwrap();
+            assert!(super::super::gitkeep::recovered(p, &main));
         }
     }
 
@@ -5920,15 +5858,8 @@ mod tests {
                 std::fs::read_to_string(sub.join("untracked.txt")).unwrap(),
                 "keep\n"
             );
-            let recovery = git(
-                &sub,
-                &[
-                    "for-each-ref",
-                    "--format=%(objectname)",
-                    "refs/gall/recovery/",
-                ],
-            )
-            .unwrap();
+            let recovery =
+                super::super::gitkeep::kept(&sub, super::super::gitkeep::Log::Recovery).join("\n");
             assert!(recovery.contains(&module_head), "{recovery}");
             let edit = recovery
                 .lines()
@@ -6023,15 +5954,8 @@ mod tests {
             std::fs::read_to_string(nested.join("file.txt")).unwrap(),
             "inner two\n"
         );
-        let recovery = git(
-            &nested,
-            &[
-                "for-each-ref",
-                "--format=%(objectname)",
-                "refs/gall/recovery/",
-            ],
-        )
-        .unwrap();
+        let recovery =
+            super::super::gitkeep::kept(&nested, super::super::gitkeep::Log::Recovery).join("\n");
         assert!(recovery.contains(&nested_old), "{recovery}");
         assert!(recovery
             .lines()
@@ -6609,7 +6533,7 @@ mod tests {
             p,
             &[
                 "log",
-                "--all",
+                "--reflog",
                 "--format=%H",
                 "--grep=Gall recovery before mixed reset",
             ],

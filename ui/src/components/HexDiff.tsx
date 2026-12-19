@@ -190,7 +190,7 @@ export function HexDiff({ left, right, leftLabel, rightLabel }: { left: string; 
     const ro = new ResizeObserver(() => setViewH(el.clientHeight || 400));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [d != null]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [d != null]); // eslint-disable-line react-hooks/exhaustive-deps -- the view element exists once the diff is in; a new diff keeps the same element
 
   const size = d ? Math.max(d.leftSize, d.rightSize) : 0;
   const rows = Math.ceil(size / PER_ROW);
@@ -293,7 +293,11 @@ export function HexDiff({ left, right, leftLabel, rightLabel }: { left: string; 
     goTo(dir > 0 ? k : k - 1);
   };
   // Open at the first difference.
-  useEffect(() => { if (d?.ranges.length) setTimeout(() => goTo(0), 0); }, [d]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!d?.ranges.length) return;
+    const timer = setTimeout(() => goTo(0), 0);
+    return () => clearTimeout(timer);
+  }, [d]); // eslint-disable-line react-hooks/exhaustive-deps -- opens at the first difference of each new diff; `goTo` is a new function each render
 
   const marks = useMemo(() => {
     if (!d || !size) return [];

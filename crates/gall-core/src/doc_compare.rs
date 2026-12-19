@@ -1550,6 +1550,7 @@ fn apply_pdf_worker_limits() {
     let current_vsz = std::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok())
+        // SAFETY: sysconf takes no pointers and only reads a system constant.
         .map(|pages| pages.saturating_mul(unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }))
         .unwrap_or(512 * 1024 * 1024);
     let as_limit = current_vsz.saturating_add(EXTRA_AS_BYTES);
@@ -1557,6 +1558,7 @@ fn apply_pdf_worker_limits() {
         rlim_cur: as_limit,
         rlim_max: as_limit,
     };
+    // SAFETY: `rlim_as` is a valid rlimit that outlives the call; only the PDF worker process calls this.
     unsafe {
         let _ = libc::setrlimit(libc::RLIMIT_AS, &rlim_as);
     }
@@ -1564,6 +1566,7 @@ fn apply_pdf_worker_limits() {
         rlim_cur: 35,
         rlim_max: 35,
     };
+    // SAFETY: `rlim_cpu` is a valid rlimit that outlives the call; only the PDF worker process calls this.
     unsafe {
         let _ = libc::setrlimit(libc::RLIMIT_CPU, &rlim_cpu);
     }

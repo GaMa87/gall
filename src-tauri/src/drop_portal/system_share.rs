@@ -144,6 +144,7 @@ mod platform {
     use objc2_foundation::{NSArray, NSURL};
 
     use super::CommandResult;
+    use gall_core::util::sync::LockExt;
 
     const COMPUTER_NAME_TTL: Duration = Duration::from_secs(60);
 
@@ -154,7 +155,8 @@ mod platform {
     /// Reads the Mac's computer name via `scutil`, cached for 60 s so the AirDrop poll does not
     /// fork a subprocess on every tick.
     pub(super) fn computer_name_cached() -> Option<String> {
-        if let Ok(guard) = COMPUTER_NAME_CACHE.lock() {
+        {
+            let guard = COMPUTER_NAME_CACHE.locked();
             if let Some((at, ref name)) = *guard {
                 if at.elapsed() < COMPUTER_NAME_TTL {
                     return name.clone();
@@ -168,7 +170,8 @@ mod platform {
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
             .filter(|name| !name.is_empty());
-        if let Ok(mut guard) = COMPUTER_NAME_CACHE.lock() {
+        {
+            let mut guard = COMPUTER_NAME_CACHE.locked();
             *guard = Some((Instant::now(), name.clone()));
         }
         name
@@ -182,7 +185,8 @@ mod platform {
             .ok()
             .and_then(|meta| meta.modified().ok());
         if let Some(mtime) = dir_mtime {
-            if let Ok(guard) = RECEIVED_CACHE.lock() {
+            {
+                let guard = RECEIVED_CACHE.locked();
                 if let Some((ref cached_folder, cached_since, cached_mtime, ref files)) = *guard {
                     if cached_folder == folder && cached_since == since_ms && cached_mtime == mtime
                     {
@@ -212,7 +216,8 @@ mod platform {
         found.sort_by_key(|(created, _)| std::cmp::Reverse(*created));
         let result: Vec<PathBuf> = found.into_iter().take(64).map(|(_, path)| path).collect();
         if let Some(mtime) = dir_mtime {
-            if let Ok(mut guard) = RECEIVED_CACHE.lock() {
+            {
+                let mut guard = RECEIVED_CACHE.locked();
                 *guard = Some((folder.to_path_buf(), since_ms, mtime, result.clone()));
             }
         }
@@ -261,6 +266,7 @@ mod platform {
         // and NSURL copies it before returning.
         let urls: Vec<_> = items
             .iter()
+            // SAFETY: see above: main thread, NUL-terminated paths that outlive the call.
             .map(|(path, is_dir)| unsafe {
                 NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
                     NonNull::new(path.as_ptr().cast_mut()).expect("CString has a pointer"),
@@ -271,6 +277,7 @@ mod platform {
             .collect();
         let array = NSArray::from_retained_slice(&urls);
         // NSURL conforms to NSPasteboardWriting, as required by NSSharingService.
+        // SAFETY: AppKit on the main thread with retained objects (see above).
         unsafe {
             let service = NSSharingService::sharingServiceNamed(NSSharingServiceNameSendViaAirDrop)
                 .ok_or("AirDrop is unavailable")?;
@@ -328,11 +335,13 @@ mod platform {
         impl Drop for Apartment {
             fn drop(&mut self) {
                 // Balances successful WinRT initialization on this worker thread.
+                // SAFETY: balances the successful RoInitialize below on the same thread.
                 unsafe { RoUninitialize() };
             }
         }
 
         // Storage items are resolved off the UI thread and can be sent between apartments.
+        // SAFETY: WinRT setup for this worker thread, balanced by `Apartment`.
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|error| error.to_string())?;
         let _apartment = Apartment;
         paths
@@ -367,6 +376,7 @@ mod platform {
         let interop = factory::<DataTransferManager, IDataTransferManagerInterop>()
             .map_err(|error| error.to_string())?;
         // Use the window's manager, not GetForCurrentView, which requires a UWP CoreWindow.
+        // SAFETY: `hwnd` is the live top-level window of this webview.
         let manager: DataTransferManager =
             unsafe { interop.GetForWindow(hwnd) }.map_err(|error| error.to_string())?;
         let id = hwnd.0 as isize;
@@ -410,6 +420,7 @@ mod platform {
         let _ = registration.set(token);
         // The system can request the items asynchronously after this call returns.
         let request = ShareRequest { manager, token };
+        // SAFETY: `hwnd` is the live window that `manager` was obtained for.
         unsafe { interop.ShowShareUIForWindow(hwnd) }.map_err(|error| error.to_string())?;
         PENDING.with_borrow_mut(|pending| pending.insert(id, Some(request)));
         Ok(())

@@ -5,6 +5,7 @@
 //! second command or be interpreted by a shell, whatever a branch, file or tag is called. The program starts in the
 //! repository (or the new worktree) with no input; its output (at most 1 MiB) comes back for the log pane. A run ends
 //! after ten minutes or when it is cancelled, and the whole process tree is stopped.
+use crate::util::sync::LockExt;
 use crate::{CoreError, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -177,7 +178,8 @@ pub fn run_in(
                         }
                         if let Some(ref tracker) = progress {
                             let text = String::from_utf8_lossy(&buffer[..read]);
-                            if let Ok(mut guard) = tracker.lock() {
+                            {
+                                let mut guard = tracker.locked();
                                 guard.feed_chunk(&text);
                             }
                         }
@@ -242,20 +244,7 @@ pub fn run_in(
 /// Stops the program and what it started: the tree on Windows (`taskkill /T`), its process group
 /// elsewhere (a grandchild that kept the output pipes open would otherwise stall the readers).
 fn end_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    // SAFETY: a plain signal to the group the child leads (see `process_group(0)` above).
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &child.id().to_string()])
-            .creation_flags(0x0800_0000)
-            .output();
-    }
-    let _ = child.kill();
+    crate::util::process::kill_tree(child);
 }
 
 #[cfg(test)]

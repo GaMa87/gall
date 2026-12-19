@@ -1,9 +1,15 @@
+import type { Repository } from "./gitRepository";
 import type { WorktreeState } from "./gitWorktree";
 
 /** A submodule at any depth: `label` is its path from the opened repository, `name` the one from its parent, `path` its absolute folder. */
 export type SubmoduleEntry = { label: string; path: string; state: string; depth: number; name: string };
 /** What a repository is at (see `Checkout` in gitworktrees.rs). */
 export type RepositoryCheckout = WorktreeState & { head: string; tag: string | null };
+
+/** A loaded repository and the path it was loaded for. */
+export type LoadedRepository = { path: string; repository: Repository };
+/** The loaded repository, unless the workspace has moved on to another path since. */
+export const repositoryOf = (loaded: LoadedRepository | null, path: string): Repository | null => loaded?.path === path ? loaded.repository : null;
 
 /** A submodule with a checkout Git can work in. */
 export const isOpenable = (entry: Pick<SubmoduleEntry, "state">) => entry.state === "current" || entry.state === "differentCommit";

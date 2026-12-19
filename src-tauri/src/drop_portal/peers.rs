@@ -1,5 +1,6 @@
 //! Locally confirmed Drop Portal devices. The stored codes pin public keys.
 
+use gall_core::util::sync::LockExt;
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -81,9 +82,7 @@ impl PeerStore {
     }
 
     fn guard(&self) -> io::Result<std::sync::MutexGuard<'_, ()>> {
-        self.0
-            .lock()
-            .map_err(|_| io::Error::other("Drop Portal device store is unavailable"))
+        Ok(self.0.locked())
     }
 }
 

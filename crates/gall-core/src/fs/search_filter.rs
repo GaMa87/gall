@@ -14,6 +14,7 @@
 //!    when `Alt+I` ("search everything") is active to mark only the results that
 //!    normal filters would have hidden, caching parsed per-directory rules.
 
+use crate::util::sync::RwLockExt;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::overrides::{Override, OverrideBuilder};
 use ignore::Match;
@@ -262,14 +263,14 @@ impl FilterMatcher {
     }
 
     fn ensure_dir(&self, dir: &Path) -> Arc<CachedDir> {
-        if let Some(hit) = self.dir_cache.read().unwrap().get(dir) {
+        if let Some(hit) = self.dir_cache.read_locked().get(dir) {
             return hit.clone();
         }
         // Walk up until we hit a cached ancestor (at worst `self.root`, or outside `root`).
         let mut missing = Vec::new();
         let mut cur = dir;
         let base = loop {
-            if let Some(hit) = self.dir_cache.read().unwrap().get(cur) {
+            if let Some(hit) = self.dir_cache.read_locked().get(cur) {
                 break hit.clone();
             }
             if cur == self.root || !cur.starts_with(&self.root) {
@@ -298,7 +299,7 @@ impl FilterMatcher {
                 load_child_rules(&d, &state.rules, &self.config)
             };
             let next = Arc::new(CachedDir { rules, hidden });
-            self.dir_cache.write().unwrap().insert(d, next.clone());
+            self.dir_cache.write_locked().insert(d, next.clone());
             state = next;
         }
         state

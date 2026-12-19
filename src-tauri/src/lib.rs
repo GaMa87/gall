@@ -1,5 +1,6 @@
 //! Gall desktop application (Tauri shell).
 
+use gall_core::util::sync::RwLockExt;
 mod archive_scheme;
 mod bug_report;
 mod cli;
@@ -151,6 +152,7 @@ fn attach_parent_console() {
     #[cfg(windows)]
     {
         use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        // SAFETY: AttachConsole takes no pointers; failing (no parent console) is fine.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
 }
@@ -365,7 +367,7 @@ fn initial_window_background(
 
 fn finish_open_window(app: &AppHandle, label: &str) -> Result<String, String> {
     let state = app.state::<state::AppState>();
-    let boot = state.settings.read().unwrap().clone();
+    let boot = state.settings.read_locked().clone();
     let Some(cfg) = app
         .config()
         .app
@@ -983,7 +985,7 @@ pub fn run() {
                 std::thread::sleep(Duration::from_secs(2));
                 loop {
                     let st = h4.state::<state::AppState>();
-                    if st.settings.read().unwrap().index_refresh_minutes > 0 {
+                    if st.settings.read_locked().index_refresh_minutes > 0 {
                         commands::index_rebuild_bg(&h4, &st, 30);
                     }
                     // The interval is read again while waiting: 0 ("only on demand")
@@ -992,7 +994,7 @@ pub fn run() {
                     let since = std::time::Instant::now();
                     loop {
                         std::thread::sleep(INDEX_REFRESH_POLL);
-                        let mins = st.settings.read().unwrap().index_refresh_minutes;
+                        let mins = st.settings.read_locked().index_refresh_minutes;
                         if index_refresh_due(mins, since.elapsed()) {
                             break;
                         }
@@ -1150,6 +1152,7 @@ pub fn run() {
             commands::git_worktree_cleanup,
             commands::git_advanced_cancel,
             commands::git_maintenance,
+            commands::git_hooks,
             commands::git_latest_version,
             commands::git_update,
             commands::git_rebase_plan,

@@ -134,11 +134,8 @@ fn git_with_options(
 ) -> Result<String> {
     let mut cmd =
         super::gitexec::command_with_options(root, super::gitstatus::program(), index, source);
-    cmd.args(["-c", "core.fsmonitor=false", "-c"])
-        .arg(format!(
-            "core.hooksPath={}",
-            super::gitexec::null_device(root)
-        ))
+    cmd.args(["-c", "core.fsmonitor=false"])
+        .args(super::githooks::switches(root, args))
         .args([
             "-c",
             "commit.gpgSign=false",
@@ -836,25 +833,9 @@ pub(super) fn retain_detached(root: &Path) -> Result<()> {
         None => Some(git(root, &["rev-parse", "--verify", "HEAD"])?),
     };
     if let Some(head) = detached {
-        let head = head.trim();
-        git(
-            root,
-            &[
-                "update-ref",
-                "--no-deref",
-                &format!("refs/gall/recovery/{head}"),
-                head,
-            ],
-        )?;
+        retain_commit(root, head.trim(), "Gall recovery of a detached commit")?;
     }
     Ok(())
-}
-
-/// The recovery reference of a history rewrite that finished successfully becomes one of the
-/// operation journal, which every Gall graph leaves out. Best effort: a leftover reference is
-/// harmless.
-pub(super) fn drop_recovery(root: &Path, id: &str) {
-    super::gitjournal::keep_for_undo(root, id);
 }
 
 /// Keep a working-tree stash snapshot reachable and associate it with the current operation.
@@ -866,23 +847,11 @@ pub(super) fn retain_recovery(root: &Path, id: &str, message: &str) -> Result<()
 
 /// Keep a commit reachable without treating it as a snapshot of working changes.
 pub(super) fn retain_commit(root: &Path, id: &str, message: &str) -> Result<()> {
-    git(
-        root,
-        &[
-            "update-ref",
-            "--no-deref",
-            "--create-reflog",
-            "-m",
-            message,
-            &format!("refs/gall/recovery/{id}"),
-            id,
-        ],
-    )?;
-    Ok(())
+    super::gitkeep::keep(root, super::gitkeep::Log::Recovery, &[id], message)
 }
 
 /// Remove local changes with `git stash push` options but keep them only as a recovery
-/// reference, not as a visible stash entry. `extra` is appended (for example a pathspec).
+/// copy, not as a visible stash entry. `extra` is appended (for example a pathspec).
 /// Returns the stash commit; None when there was nothing to remove.
 pub(super) fn push_recovery(root: &Path, extra: &[&str], message: &str) -> Result<Option<String>> {
     let top = |root: &Path| {
@@ -1032,14 +1001,16 @@ fn switch_now(path: &Path, target: &str, branch: bool, action: &str, message: &s
     retain_detached(&root)?;
     let with_progress = super::gitprogress::is_active();
     // Never force checkout: Git protects ignored/untracked collisions and concurrent edits.
-    if branch {
+    let hook_failure = if branch {
         super::gitprogress::report_phase("Switching branch", Some(target.to_owned()));
         let mut args = vec!["-c", "submodule.recurse=false", "switch"];
         if with_progress {
             args.push("--progress");
         }
         args.extend(["--no-overwrite-ignore", "--", target]);
-        git(&root, &args)?;
+        super::githooks::checkout_result(&root, git(&root, &args), || {
+            super::gitwip::current_branch(&root).as_deref() == Some(target)
+        })?
     } else {
         super::gitprogress::report_phase(
             "Checking out commit",
@@ -1050,13 +1021,20 @@ fn switch_now(path: &Path, target: &str, branch: bool, action: &str, message: &s
             args.push("--progress");
         }
         args.extend(["--detach", "--no-overwrite-ignore", target]);
-        git(&root, &args)?;
-    }
+        super::githooks::checkout_result(&root, git(&root, &args), || {
+            super::gitwip::current_branch(&root).is_none()
+                && git(&root, &["rev-parse", "HEAD"])
+                    .is_ok_and(|id| id.trim().eq_ignore_ascii_case(target))
+        })?
+    };
     // With `wip`, the work this branch was left with comes back; one that does not apply cleanly stays (see `gitwip`).
     if action == "wip" && branch {
         super::gitwip::restore(&root, target)?;
     }
-    Ok(())
+    match hook_failure {
+        Some(message) => Err(CoreError::Other(message)),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -1380,7 +1358,7 @@ mod tests {
             p,
             &[
                 "symbolic-ref",
-                &format!("refs/gall/recovery/{saved}"),
+                super::super::gitkeep::Log::Recovery.reference(),
                 &branch,
             ],
         )
@@ -1391,13 +1369,8 @@ mod tests {
         assert!(history_graph(p, false, true)
             .unwrap()
             .history
-            .contains(&format!("refs/gall/recovery/{saved}")));
-        assert_eq!(
-            git(p, &["rev-parse", &format!("refs/gall/recovery/{saved}")])
-                .unwrap()
-                .trim(),
-            saved
-        );
+            .contains(&saved));
+        assert!(super::super::gitkeep::recovered(p, &saved));
     }
 
     #[test]
@@ -1536,8 +1509,13 @@ mod tests {
         std::fs::write(p.join("f"), "discarded").unwrap();
         switch(p, "example", true, "discard", "").unwrap();
         assert!(git(p, &["stash", "list"]).unwrap().is_empty());
-        let reflog = git(p, &["reflog", "show", "--all", "--format=%gs"]).unwrap();
-        assert!(reflog.contains("Gall recovery before discard"));
+        let shown = |args: &[&str]| {
+            git(p, &[&["log", "--all", "--format=%s"], args].concat())
+                .unwrap()
+                .contains("Gall recovery before discard")
+        };
+        // Only a tool that asks for reflogs finds the copy.
+        assert!(shown(&["--reflog"]) && !shown(&[]));
         git(p, &["config", "filter.example.clean", "false"]).unwrap();
         assert!(graph(p).unwrap().read_only_reason.is_some());
         switch(p, &first, false, "clean", "").unwrap();

@@ -1,7 +1,7 @@
 {
   "name": "gall-ui",
   "private": true,
-  "version": "0.3.6",
+  "version": "0.3.7",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,8 @@
     "build:compare-wasm": "node ../scripts/build-compare-wasm.mjs",
     "test": "vitest run",
     "typecheck": "tsc -b --noEmit",
-    "i18n:sync": "node scripts/i18n-sync.mjs"
+    "i18n:sync": "node scripts/i18n-sync.mjs",
+    "lint": "oxlint --deny-warnings --report-unused-disable-directives src"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
@@ -17,18 +18,19 @@
     "@tauri-apps/plugin-opener": "^2.7.3",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "dompurify": "^3.5.1",
-    "markdown-it": "^15.0.3",
+    "markdown-it": "^15.1.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "oxlint": "^1.98.0",
     "typescript": "^7.0.2",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   },
   "description": "UI of Gall, an open-source Miller-column dual-pane file manager",

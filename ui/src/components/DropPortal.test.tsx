@@ -240,7 +240,7 @@ it("opens the phone receiver and browses its configured download folder", async 
   const navigate = vi.spyOn(A, "navigate").mockImplementation(() => {});
   const receiver = controls().find((node) => node.type === PhoneTransfers);
   expect(receiver?.props).toMatchObject({ mode: "receive" });
-  (receiver?.props as { onOpenReceived(protocol: "quickshare"): void }).onOpenReceived("quickshare");
+  (receiver!.props as { onOpenReceived(protocol: "quickshare"): void }).onOpenReceived("quickshare");
   await settle();
   expect(navigate).toHaveBeenCalledWith(0, "/data/Phone downloads");
   navigate.mockRestore();

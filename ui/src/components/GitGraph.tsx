@@ -41,10 +41,11 @@ import { refreshAll } from "../state/controllers";
 import { ROOT_BASE, combinedMessage, squashRange, type PlanCommit } from "../core/gitRebase";
 import { HintLabels } from "./HintLabels";
 import { CUSTOM_PREFIX, customTarget, expandCommand, joinCommandLine, type GitCommandDef } from "../core/gitCustom";
+import { askGitHooks } from "../state/gitHooks";
 import { getState, setState, useStore, type MenuItem } from "../state/store";
 import { RepoPicker } from "./RepoPicker";
 import { GitSubmoduleList } from "./GitSubmoduleList";
-import { parentRepository, type SubmoduleEntry } from "../core/gitSubmodules";
+import { parentRepository, repositoryOf, type LoadedRepository, type SubmoduleEntry } from "../core/gitSubmodules";
 import "./GitGraph.css";
 import { tt } from "../i18n";
 import { belowAnchor, elementAnchor, eventAnchor, textAnchor, type Anchor } from "../core/anchor";
@@ -52,6 +53,8 @@ import { belowAnchor, elementAnchor, eventAnchor, textAnchor, type Anchor } from
 type Graph = { history: string; branches: string[]; head: string; changes: string; movedSubmodules?: { path: string; recorded: string }[]; readOnlyReason?: string | null };
 /** Changed paths, without submodules checked out at another commit than the recorded one. */
 const changedFiles = (graph: Graph) => graph.changes ? graph.changes.trimEnd().split("\n").length : 0;
+/** One empty list for every render, so memos that depend on it do not run again. */
+const NONE: never[] = [];
 /** Submodules at another commit than the opened repository (or, nested, their parent) records. */
 const nestedMovedOf = (entries: SubmoduleEntry[]): NestedMovedSubmodule[] => entries.flatMap((entry) => {
   if (entry.depth === 0 || entry.state !== "differentCommit") return [];
@@ -70,7 +73,7 @@ const refGroups: Record<"branches" | "tags", [string, string, (ref: GitReference
 function hasLocalCounterpart(ref: GitReference, refs: GitReference[]) {
   if (ref.kind !== "remote") return false;
   if (isRemoteTag(ref, refs)) return true;
-  return /\/HEAD$/.test(ref.name) || refs.some((r) => r.kind === "branch" && r.upstream === ref.name);
+  return ref.name.endsWith('/HEAD') || refs.some((r) => r.kind === "branch" && r.upstream === ref.name);
 }
 function tagRemoteState(tag: GitReference, remote: RemoteTag[] | null) {
   if (!remote) return "";
@@ -107,12 +110,14 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   const cursors = useRef(new Map<string, { id: string | null; inspected: string | null; scroll: number }>());
   const displayedScope = useRef<string | null>(null);
   const liveCursor = useRef<{ id: string | null; inspected: string | null } | null>(null);
-  const [loading, setLoading] = useState(false), [graph, setGraph] = useState<Graph | null>(null), [repository, setRepository] = useState<Repository | null>(null), [error, setError] = useState("");
+  const [loading, setLoading] = useState(false), [graph, setGraph] = useState<Graph | null>(null), [loaded, setLoaded] = useState<LoadedRepository | null>(null), [error, setError] = useState("");
+  // Never the references of the repository shown before: while another one loads, or when it cannot be loaded, there are none.
+  const repository = repositoryOf(loaded, path);
   const [remoteTagResult, setRemoteTagResult] = useState<{ path: string; url: string; token: string; tags: RemoteTag[] } | null>(null);
   const [remoteTagRefresh, setRemoteTagRefresh] = useState(0);
   const originUrl = repository?.remotes.find((remote) => remote.name === "origin")?.fetchUrl;
   const referenceVersion = `${remoteTagRefresh}:${repository?.refs.map((ref) => `${ref.fullName}:${ref.id}`).join("\n") ?? ""}`;
-  const remoteTags = !repository ? null : !originUrl ? (repository.remotes.length ? null : []) :
+  const remoteTags = !repository ? null : !originUrl ? (repository.remotes.length ? null : NONE) :
     remoteTagResult?.path === path && remoteTagResult.url === originUrl && remoteTagResult.token === referenceVersion ? remoteTagResult.tags : null;
   useEffect(() => {
     if (!repository) return;
@@ -134,6 +139,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
       active = false;
       if (registered) void invoke("git_remote_tags_release", { id });
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the origin URL and the reference version, not by the repository object
   }, [path, originUrl, referenceVersion]);
 
   const [childBusy, setChildBusy] = useState(false), [switchBusy, setSwitchBusy] = useState(false);
@@ -169,7 +175,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
         : await invoke<{ graph: Graph; repository: Repository }>("git_graph_view", { path, comparison: !!compareFile, reflog, limit, reference: reference || null });
       if (ticket !== request.current) return;
       setGraph(value);
-      setRepository(repo);
+      setLoaded({ path, repository: repo });
       setFileHistory(result?.history ?? null);
       setError("");
       setTarget((current) => current?.kind === "conflict" && !repo.conflicts.includes(current.file) ? { kind: "working" } : current);
@@ -201,6 +207,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     setGraph(null); setError(""); setSelected(0); setTarget(compareFile || scoped ? null : { kind: "working" });
     setInspected(null); setPicked(new Set()); setRangeFrom(null);
     void load(); root.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
     return () => { request.current++; };
   }, [load, compareFile, scoped]);
   const rememberScope = () => {
@@ -233,7 +240,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     let active = true;
     void listSubmodules(initialPath).then((value) => { if (active) { setSubmodules(value.entries); if (value.repository) setMainRoot(value.repository); } }).catch(() => { if (active) setSubmodules([]); });
     return () => { active = false; };
-  }, [initialPath, listTree, repository]);
+  }, [initialPath, listTree, loaded]);
   // Inside a submodule its own status shows its modules.
   const nestedMoved = useMemo(() => !compareFile && path === initialPath ? nestedMovedOf(submodules) : [], [compareFile, path, initialPath, submodules]);
   const movedLabels = [...(graph?.movedSubmodules ?? []).map((module) => module.path), ...nestedMoved.map((module) => module.label)];
@@ -260,6 +267,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (ticket === wipTicket.current) setWip(found);
     return found;
   }, [path, wipOn]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
   useEffect(() => { const timer = window.setTimeout(() => void loadWip(), 0); return () => { window.clearTimeout(timer); wipTicket.current++; }; }, [loadWip, repository?.token]);
   const wipBranches = useMemo(() => new Set(wip.map((item) => item.branch)), [wip]);
   /** After the HEAD moved: submodules, at any depth, that are not at the commit it records are offered a sync (they stay where they were otherwise). */
@@ -292,8 +300,9 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
         if (!result || result.button === "cancel") return;
         action = result.button;
         if (action === "commit") { const value = await A.promptText(tt("Commit all tracked and untracked changes"), "", tt("Commit & switch")); if (!value?.trim()) return; message = value; }
-        if (action === "discard" && !await A.confirm(tt("Discard local changes?"), tt("Tracked changes and untracked files will be removed from the working folder. Ignored files are kept. Gall retains a hidden recovery copy (a reference under refs/gall/recovery, not a stash).\n\n{changes}", { changes: latest.changes }), tt("Discard & switch"), true)) return;
+        if (action === "discard" && !await A.confirm(tt("Discard local changes?"), tt("Tracked changes and untracked files will be removed from the working folder. Ignored files are kept. Gall retains a hidden recovery copy (a reference under refs/gall/recovery-log, not a stash).\n\n{changes}", { changes: latest.changes }), tt("Discard & switch"), true)) return;
       } else if (!latest.changes && !confirmed && !await A.confirm(tt("Checkout revision?"), tt("Switch {value} to {value2}? This replaces working files and can update their filesystem timestamps.", { value: repository?.branch ?? "detached HEAD", value2: branch ? destination : destination.slice(0, 12) }), "Checkout")) return;
+      if (!await askGitHooks(path, "checkout", ...(action === "commit" ? ["commit" as const] : []))) return;
       if (remember) action = "wip";
       const progressId = createProgressId("switch");
       setSwitchProgressTask({ id: progressId, seed: { operation: "checkout", phase: branch ? "Switching branch" : "Checking out commit", detail: branch ? destination : destination.slice(0, 8) } });
@@ -441,6 +450,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   const allRows = useMemo(() => layoutHistory(graph?.history ?? ""), [graph?.history]);
   // The focused branch and what its tip reaches in the loaded rows: recomputed when the tip moves or more history loads.
   const focusedRef = focusRef && !reference && !scoped && !compareFile ? repository?.refs.find((ref) => ref.fullName === focusRef && (ref.kind === "branch" || ref.kind === "remote")) : undefined;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the focused tip's id, not by the reference object
   const reached = useMemo(() => focusedRef ? reachableFrom(allRows, focusedRef.id) : null, [allRows, focusedRef?.id]);
   useEffect(() => { if (focusRef && (reference || scoped || compareFile || (repository && !repository.refs.some((ref) => ref.fullName === focusRef)))) setFocusRef(null); }, [focusRef, reference, scoped, compareFile, repository]);
   useEffect(() => { setFocusRef(null); }, [path]);
@@ -478,12 +488,14 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (conflictCount) { setSidebar("conflicts"); setShowSidebar(true); } else setSidebar((current) => current === "conflicts" ? "branches" : current);
     // The keys follow the tab that is shown: the branch keys must not act on the branch selected before.
     setContext((current) => conflictCount ? gitPanelOf(current) === "sidebar" ? "conflicts" : current : current === "conflicts" ? "branches" : current);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when conflicts appear or go, not on each count
   }, [conflictCount > 0]);
   // The Submodules tab exists only in a repository with submodules.
   useEffect(() => {
     if (submodules.length) return;
     setSidebar((current) => current === "submodules" ? "branches" : current);
     setContext((current) => current === "submodules" ? "branches" : current);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when submodules appear or go, not on each count
   }, [submodules.length > 0]);
   // That switch replaces the rows of the sidebar after the operation gave the focus back to one of them: without this the
   // keyboard is left with nothing focused.
@@ -493,6 +505,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     const active = document.activeElement;
     if (active && active !== document.body && root.current?.contains(active)) return;
     ((conflictsShown ? root.current?.querySelector<HTMLElement>(".gg-side-row:not(:disabled)") : null) ?? root.current)?.focus();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- refocuses when the tab changes; busy and overlay are checked, not followed
   }, [conflictsShown]);
   const items = rows.flatMap((row) => !compareFile && !scoped && row.id === graph?.head && !searching ? [null, row] : [row]);
   if (!compareFile && !scoped && allRows.length === 0 && graph && !searching) items.push(null);
@@ -538,10 +551,12 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     row.classList.add("gg-ref-arrival");
     const timer = window.setTimeout(() => row.classList.remove("gg-ref-arrival"), 650);
     return () => window.clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the reference's name and id, not by its object
   }, [scrollRef?.fullName, scrollRef?.id, rows, loading, path, reference, search, scoped]);
   useEffect(() => {
     if (scrollRef && target?.kind === "reference") return;
     root.current?.querySelector(".git-graph-lines .selected")?.scrollIntoView({ block: lowerPanel ? "center" : "nearest" });
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the reference's name and id, not by its object
   }, [selected, lowerPanel, inspected, scrollRef?.fullName, target]);
   useEffect(() => {
     let active = true; setConflictError(""); setConflict((current) => current && target?.kind === "conflict" && current.file === target.file ? current : null);
@@ -660,6 +675,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
         source = { kind: "newBranch", name: name.trim(), id };
       }
       if ("error" in source) { actions.setError(tt(source.error, { name: source.name })); return; }
+      if (!await askGitHooks(path, "checkout")) return;
       await createWorktree(path, source, () => { if (root.current) void load(); });
       await reload();
     } catch (e) { actions.setError(String(e)); await reload().catch(() => {}); }
@@ -672,13 +688,13 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (compare) { setRangeBase(compare[0]); inspect(compare[1]); }
     else if (show) choose(show);
     // Once, when the workspace was opened for it.
-  }, [graph]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [graph]); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the graph first loads, for the commit the workspace was opened for
   /** `X`: the commit in a temporary worktree, opened in a new tab. */
   const scratchWorktree = async (selection: GitTarget | null) => {
     if (!repository || compareFile || busy || loading || stashRow(selection) || (selection?.kind !== "commit" && selection?.kind !== "reference")) return;
     setSwitchBusy(true); setError("");
     const id = selection.kind === "commit" ? selection.id : selection.ref.id;
-    try { await tryInWorktree(path, id, id.slice(0, 8)); }
+    try { if (await askGitHooks(path, "checkout")) await tryInWorktree(path, id, id.slice(0, 8)); }
     catch (e) { actions.setError(String(e)); }
     finally { setSwitchBusy(false); }
   };
@@ -816,7 +832,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (!repository || busy || loading || compareFile) return;
     const what = ids.length === 1 ? ids[0].slice(0, 12) : tt("{count} commits", { count: ids.length });
     const same = onto.name === repository.branch;
-    const body = tt("Apply {what} on top of {branch}. Gall switches to {branch} first when it is not checked out.\n\nCommit or stash local changes first. A conflict stops with the commits before it applied; continue goes on and abort takes everything back. Commits are unsigned and hooks are disabled.\n\n{keyboard}", { what, branch: onto.name, keyboard: keyboardFor(same ? "cherryPick" : "cherryPickTo") });
+    const body = tt("Apply {what} on top of {branch}. Gall switches to {branch} first when it is not checked out.\n\nCommit or stash local changes first. A conflict stops with the commits before it applied; continue goes on and abort takes everything back. Commits are unsigned.\n\n{keyboard}", { what, branch: onto.name, keyboard: keyboardFor(same ? "cherryPick" : "cherryPickTo") });
     if (await A.confirm(tt("Cherry-pick {what} onto {branch}?", { what, branch: onto.name }), body, "Cherry-pick")) await cherryPick(ids, same ? null : onto.name, true);
   };
   /** Merge or rebase chosen after dropping one branch on another: merge goes into the target, rebase moves the dropped branch. */
@@ -824,12 +840,13 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
     if (!repository || busy || loading || compareFile) return;
     const merge = kind === "merge", stay = merge ? onto : source;
     const lead = merge ? tt("Merge {source} into {target}.", { source: source.name, target: onto.name }) : tt("Rebase {source} onto {target}.", { source: source.name, target: onto.name });
-    const body = tt("{lead} Gall switches to {branch} first when it is not checked out.\n\nCommit or stash local changes first. A conflict stops the operation; it can be continued or aborted. Commits are unsigned and hooks are disabled.\n\n{keyboard}", { lead, branch: stay.name, keyboard: keyboardFor(kind) });
+    const body = tt("{lead} Gall switches to {branch} first when it is not checked out.\n\nCommit or stash local changes first. A conflict stops the operation; it can be continued or aborted. Commits are unsigned.\n\n{keyboard}", { lead, branch: stay.name, keyboard: keyboardFor(kind) });
     const title = merge ? tt("Merge {source} into {target}?", { source: source.name, target: onto.name }) : tt("Rebase {source} onto {target}?", { source: source.name, target: onto.name });
     const forecast = await forecastText(path, stay.id, merge ? source.id : onto.id);
     if (!await A.confirm(title, forecast ? `${forecast}\n\n${body}` : body, merge ? "Merge" : "Rebase", !merge)) return;
     setSwitchBusy(true); setError(""); actions.setError("");
     try {
+      if (!await askGitHooks(path, kind, "checkout")) return;
       const token = await moveTo(stay.name); if (!token) return;
       await invoke<string>("git_repository_action", { path, request: { action: kind, target: merge ? source.id : onto.id }, expected: token });
       clearPicked();
@@ -941,6 +958,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
       const plan = await invoke<{ base: string; token: string; commits: PlanCommit[] }>("git_rebase_plan", { path, base: details.parents[0] ?? ROOT_BASE });
       const chosen = new Set(ids);
       if (!squashRange(plan.commits, chosen, "")) { actions.setError(tt("Choose commits that follow one another (Shift+click or v and j) to squash them.")); return; }
+      if (!await askGitHooks(path, "rebase")) return;
       const messages = await commitMessages(path, ids);
       const answer = await A.dialog({ title: tt("Squash {count} commits", { count: ids.length }), message: tt("The message of the one commit that replaces them. {branch}: descendant commit IDs change, and the old HEAD is saved for recovery.", { branch: repository.branch ?? "HEAD" }), input: { value: combinedMessage(plan.commits.map((commit) => ({ ...commit, message: messages.get(commit.id) ?? "" })), chosen), multiline: true }, buttons: [{ id: "cancel", label: tt("Cancel") }, { id: "squash", label: tt("Squash"), primary: true }] });
       const message = answer?.button === "squash" ? answer.value.trim() : "";
@@ -1014,7 +1032,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   /** Forgets the changes a branch remembers, or turns them into a stash. */
   const wipAction = async (action: "discardWip" | "wipStash", branch: string) => {
     if (busy) return;
-    if (action === "discardWip" && !await A.confirm(tt("Discard the changes {branch} remembers?", { branch }), tt("They are no longer kept for the branch. A hidden recovery copy (a reference under refs/gall/recovery, not a stash) remains."), tt("Discard"), true)) return;
+    if (action === "discardWip" && !await A.confirm(tt("Discard the changes {branch} remembers?", { branch }), tt("They are no longer kept for the branch. A hidden recovery copy (a reference under refs/gall/recovery-log, not a stash) remains."), tt("Discard"), true)) return;
     setSwitchBusy(true); actions.setError("");
     try {
       await invoke(action === "discardWip" ? "git_wip_discard" : "git_wip_stash", { path, branch });
@@ -1028,11 +1046,12 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
   const cherryPick = async (ids: string[], branch: string | null, confirmed: boolean) => {
     if (!repository || busy || loading || compareFile || !ids.length) return;
     const what = ids.length === 1 ? ids[0].slice(0, 12) : tt("{count} commits", { count: ids.length });
-    if (!confirmed && !await A.confirm(tt("Cherry-pick onto {branch}?", { branch: repository.branch ?? "detached HEAD" }), tt("Apply {what} on top of {branch}.\n\nCommit or stash local changes first. A conflict stops with the commits before it applied; continue goes on and abort takes everything back. Commits are unsigned and hooks are disabled.", { what, branch: repository.branch ?? "detached HEAD" }), "Cherry-pick")) return;
+    if (!confirmed && !await A.confirm(tt("Cherry-pick onto {branch}?", { branch: repository.branch ?? "detached HEAD" }), tt("Apply {what} on top of {branch}.\n\nCommit or stash local changes first. A conflict stops with the commits before it applied; continue goes on and abort takes everything back. Commits are unsigned.", { what, branch: repository.branch ?? "detached HEAD" }), "Cherry-pick")) return;
     setSwitchBusy(true); setError(""); actions.setError("");
     try {
       const mainline = ids.length === 1 ? await chooseMainline(path, ids[0]) : 0;
       if (mainline == null) return;
+      if (!await askGitHooks(path, "pick", ...(branch ? ["checkout" as const] : []))) return;
       let token = repository.token;
       if (branch) { const next = await moveTo(branch); if (!next) return; token = next; }
       const request = mainline ? { action: "integrateMerge", target: ids[0], mainline, revert: false }
@@ -1488,7 +1507,7 @@ export function GitGraph({ path: initialPath, compareFile, focusFile = compareFi
             {(sidebar === "branches" || sidebar === "tags") && refGroups[sidebar].map(([key, title, filter]) => { const everything = repository?.refs.filter((ref) => filter(ref, repository.refs)).sort((a, b) => Number(isCurrent(b)) - Number(isCurrent(a))) ?? []; const expanded = showAllGroups.has(key); const list = expanded ? everything : everything.filter((ref) => !hasLocalCounterpart(ref, repository?.refs ?? [])); const hidden = everything.length - list.length, duplicates = everything.filter((ref) => hasLocalCounterpart(ref, repository?.refs ?? [])).length; const toggleGroup = () => setShowAllGroups((current) => { const next = new Set(current); if (!next.delete(key)) next.add(key); return next; }); return <section key={key} className={`gg-ref-group gg-group-${key}`}><h3>{tt(title)}<span>{list.length}</span></h3>{list.map((ref) => sideRow(ref.fullName, { kind: "reference", ref }, ref.name, ref.upstream ?? ref.id.slice(0, 8), isCurrent(ref), ref.ahead, ref.behind, ref.upstreamGone, key, ref.kind === "tag" ? tagRemoteState(ref, remoteTags) : ref.kind !== "branch" || ref.upstreamGone ? "" : ref.upstream ? (ref.ahead || ref.behind ? "" : "synced") : repository?.refs.some((r) => r.kind === "remote" && r.name.endsWith(`/${ref.name}`)) ? "untracked" : "local"))}{!list.length && !duplicates && <p className="gg-empty">{tt("None")}</p>}{duplicates > 0 && <p className="gg-empty gg-hidden-note">{expanded ? tt("Including {duplicates} already local", { duplicates }) : list.length ? tt("{hidden} more already local", { hidden }) : tt("Nothing remote-only ({hidden} already local)", { hidden })} · <button className="gg-link" title={tt("Entries that already have a local copy are hidden here; the local entry shows whether it is in sync.")} onClick={toggleGroup}>{expanded ? tt("hide them") : tt("show anyway")}</button></p>}</section>; })}
             {sidebar === "stashes" && <GitStashList path={path} stashes={repository?.stashes ?? []} row={(stash, label, subtitle) => sideRow(stash.id + stash.selector, { kind: "stash", stash }, label, subtitle)} onFirst={focusFirstStash} onLeave={focusFirstStash} />}
             {sidebar === "worktrees" && <GitWorktreeList path={path} reloadKey={repository} busy={busy} onBusy={setChildBusy} onChanged={() => void reload()} onCreate={() => openTools("worktrees")} />}
-            {sidebar === "submodules" && <GitSubmoduleList mainPath={initialPath} entries={submodules} shown={path} reloadKey={repository} busy={busy} onBusy={setChildBusy} onChanged={() => void reload()} onShow={(next) => void switchRepository(next)} onTools={() => openTools("submodules")} />}
+            {sidebar === "submodules" && <GitSubmoduleList mainPath={initialPath} entries={submodules} shown={path} reloadKey={loaded} busy={busy} onBusy={setChildBusy} onChanged={() => void reload()} onShow={(next) => void switchRepository(next)} onTools={() => openTools("submodules")} />}
             {sidebar === "conflicts" && (repository?.conflicts.length ? repository.conflicts.map((file) => sideRow(file, { kind: "conflict", file }, file)) : <p className="gg-empty">{tt("No conflicts")}</p>)}
           </div>
           {/* The remotes stay in view below every tab: a short list that Fetch, Push and the remote branches refer to. */}

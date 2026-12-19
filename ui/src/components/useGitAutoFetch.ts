@@ -101,6 +101,7 @@ export function useGitAutoFetch(path: string, enabled: boolean, quiet: boolean, 
     window.addEventListener("focus", onFocus);
     window.addEventListener("online", onOnline);
     return () => {
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the counter is read at cleanup on purpose: it voids answers still on the way
       generation.current++;
       window.clearTimeout(timer);
       window.clearInterval(poll);

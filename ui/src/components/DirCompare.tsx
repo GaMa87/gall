@@ -17,6 +17,8 @@ import { FileIcon, Icon } from "./Icon";
 
 type Filter = "diff" | "all" | "different" | "leftOnly" | "rightOnly" | "same";
 const OPTS_KEY = "dircmp:opts";
+/** One empty list for every render, so memos that depend on it do not run again. */
+const NONE: never[] = [];
 
 // Last result per pair, so coming back from a file diff is instant.
 const cache = new Map<string, { res: DirCmpResult; collapsed: Set<string>; filter: Filter }>();
@@ -41,6 +43,10 @@ const REASON: Record<string, string> = { content: "content differs", size: "size
 
 /** How long a shown sync plan stays valid (ten minutes). */
 const MAX_PLAN_AGE_MS = 10 * 60 * 1000;
+
+/** Keys that start a new scan. A new scan ends a running sync half way (the backend shares
+ * one cancel flag), so they are ignored until the sync finishes. */
+export const rescansWhileSyncing = (key: string) => ["s", "r", "c", "C", "."].includes(key);
 
 export function DirCompare({ left: l0, right: r0, wait }: { left: string; right: string; wait?: boolean }) {
   const fontSize = useStore((s) => s.settings?.fontSize ?? 13);
@@ -118,13 +124,13 @@ export function DirCompare({ left: l0, right: r0, wait }: { left: string; right:
     prevSides.current = sides;
     if (swapped) setRes(null);
     run(!swapped);
-  }, [run]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [run]); // eslint-disable-line react-hooks/exhaustive-deps -- `run` changes with the sides and options; `cached` is only read on the first run
   useEffect(() => { localStorage.setItem(OPTS_KEY, JSON.stringify(opts)); }, [opts]);
   useEffect(() => { if (res && res === activeScan.current) cache.set(key, { res, collapsed, filter }); }, [res, collapsed, filter, key]);
   useEffect(() => { rootRef.current?.focus(); }, []);
   useEffect(() => () => { ++request.current; activeScan.current = null; api.dircmpCancel().catch(() => {}); }, []);
 
-  const items = res?.items ?? [];
+  const items = res?.items ?? NONE;
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const show = (it: DirItem) => {
@@ -269,7 +275,7 @@ export function DirCompare({ left: l0, right: r0, wait }: { left: string; right:
     }
     const it = rows[cursor];
     const k = e.key;
-    if (running.current && ["s", "r", "c", "."].includes(k)) {
+    if (running.current && rescansWhileSyncing(k)) {
       e.preventDefault();
       return;
     }
@@ -284,7 +290,7 @@ export function DirCompare({ left: l0, right: r0, wait }: { left: string; right:
     else if (k === "Enter" && it) openItem(it);
     else if ((k === "l" || k === "ArrowRight") && it?.isDir) toggleDir(it.rel, true);
     else if ((k === "h" || k === "ArrowLeft") && it?.isDir) toggleDir(it.rel, false);
-    else if (k === " " && it) setSel((s) => { const n = new Set(s); n.has(it.rel) ? n.delete(it.rel) : n.add(it.rel); return n; });
+    else if (k === " " && it) setSel((s) => { const n = new Set(s); if (!n.delete(it.rel)) n.add(it.rel); return n; });
     else if (k === "]" || k === "n") { const i = rows.findIndex((r, j) => j > cursor && r.status !== "same" && !r.isDir); if (i >= 0) moveCursor(i); }
     else if (k === "[" || k === "N") { for (let i = cursor - 1; i >= 0; i--) if (rows[i].status !== "same" && !rows[i].isDir) { moveCursor(i); break; } }
     else if (k === ">") preview("toRight", "selected");
@@ -405,7 +411,7 @@ export function DirCompare({ left: l0, right: r0, wait }: { left: string; right:
                   style={{ top: i * rowH, height: rowH }} data-rel={it.rel}
                   onClick={(e) => {
                     setCursor(i);
-                    if (e.ctrlKey || e.metaKey) setSel((s) => { const n = new Set(s); n.has(it.rel) ? n.delete(it.rel) : n.add(it.rel); return n; });
+                    if (e.ctrlKey || e.metaKey) setSel((s) => { const n = new Set(s); if (!n.delete(it.rel)) n.add(it.rel); return n; });
                     else setSel(new Set());
                   }}
                   onDoubleClick={() => openItem(it)}>

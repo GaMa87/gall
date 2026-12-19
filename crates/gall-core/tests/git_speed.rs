@@ -44,9 +44,9 @@
 //!   again without building it; native path only, WSL is skipped unless
 //!   `GALL_SPEED_WSL_FIXTURE` names the Linux path of a kept WSL folder (Windows only).
 use gall_core::fs::{
-    diff, gitabsorb, gitadvanced, gitblame, gitexec, gitforecast, gitgraph, gitimages, gitinspect,
-    gitjournal, gitmaintenance, gitnetwork, gitpr, gitreflog, gitrepository, gitrewrite, gitsearch,
-    gitstash, gitstatus, gitwip, gitworktree, gitworktrees, listing,
+    diff, gitabsorb, gitadvanced, gitblame, gitexec, gitforecast, gitgraph, githooks, gitimages,
+    gitinspect, gitjournal, gitmaintenance, gitnetwork, gitpr, gitreflog, gitrepository,
+    gitrewrite, gitsearch, gitstash, gitstatus, gitwip, gitworktree, gitworktrees, listing,
 };
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -718,6 +718,13 @@ fn views<'a>(place: &'a Place, head: &'a str, in_head: &'a str, base: &'a str) -
             "maintenance overview",
             n(4, 7, 0),
             view!(gitmaintenance::overview(root).is_ok()),
+        ),
+        // What the commit panel asks beside the changes: the settings that name hooks. The
+        // hooks folder itself is read from the disk.
+        (
+            "hooks of the repository",
+            n(1, 1, 0),
+            view!(githooks::list(root).is_ok()),
         ),
         // WN-50: what a pull request of the branch would be. Only Git runs (the checked
         // state with references, the remote's default branch, the branch's commits); `gh`

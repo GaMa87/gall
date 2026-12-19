@@ -171,6 +171,7 @@ export function Workspace() {
       ro.disconnect();
       coalescer.cancel();
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- observe once a session exists, not on every session change
   }, [session !== null]);
 
   // Keep the title bar's panel map aligned right above the divider after discrete layout changes.

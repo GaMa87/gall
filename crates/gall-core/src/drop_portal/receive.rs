@@ -170,53 +170,6 @@ fn open_private(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-#[cfg(unix)]
-fn checkpoint_space(file: &File, _directory: &Path) -> Option<u64> {
-    use std::{mem::MaybeUninit, os::fd::AsRawFd};
-
-    let mut information = MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: the live file descriptor is borrowed and the output is valid for this call.
-    if unsafe { libc::fstatvfs(file.as_raw_fd(), information.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: a successful fstatvfs call initialized the output.
-    let information = unsafe { information.assume_init() };
-    let available = u128::from(information.f_bavail) * u128::from(information.f_frsize);
-    Some(u64::try_from(available).unwrap_or(u64::MAX))
-}
-
-#[cfg(windows)]
-fn checkpoint_space(_file: &File, directory: &Path) -> Option<u64> {
-    use std::{os::windows::ffi::OsStrExt, ptr};
-    #[link(name = "Kernel32")]
-    unsafe extern "system" {
-        fn GetDiskFreeSpaceExW(
-            directory: *const u16,
-            available: *mut u64,
-            total: *mut u64,
-            free: *mut u64,
-        ) -> i32;
-    }
-
-    let directory: Vec<_> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut available = 0;
-    // SAFETY: the path is terminated and the output pointer stays live during the call.
-    let success = unsafe {
-        GetDiskFreeSpaceExW(
-            directory.as_ptr(),
-            &mut available,
-            ptr::null_mut(),
-            ptr::null_mut(),
-        )
-    };
-    (success != 0).then_some(available)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn checkpoint_space(_file: &File, _directory: &Path) -> Option<u64> {
-    None
-}
-
 fn lock_checkpoint(directory: &Path, key: &str) -> io::Result<File> {
     let lock = open_private(&directory.join(format!("{}.lock", &key[..2])))?;
     lock.try_lock().map_err(io::Error::from)?;
@@ -328,7 +281,9 @@ impl IncomingFile {
             file.set_len(0)?;
             length = 0;
         }
-        if checkpoint_space(&file, directory).is_some_and(|available| available < size - length) {
+        if crate::util::disk::available(directory)
+            .is_some_and(|available| available < size - length)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
                 "Drop Portal checkpoint volume is full",

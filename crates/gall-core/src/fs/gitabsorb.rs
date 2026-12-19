@@ -5,6 +5,7 @@
 //! index. HEAD moves only when the result has exactly the old HEAD with the chosen hunks.
 use super::gitgraph::{git, git_with_index, joined, root};
 use super::gitinspect::{read_git, relative_file};
+use crate::util::sync::LockExt;
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -379,7 +380,7 @@ fn propose_inner(path: &Path, cancelled: &dyn Fn() -> bool, cached: bool) -> Res
     let token = token_of(&state??.token, &diff);
     check()?;
     if cached {
-        if let Some(hit) = CACHE.lock().ok().and_then(|cache| {
+        if let Some(hit) = Some(CACHE.locked()).and_then(|cache| {
             cache
                 .as_ref()
                 .filter(|(path, proposal)| {
@@ -479,7 +480,8 @@ fn propose_inner(path: &Path, cancelled: &dyn Fn() -> bool, cached: bool) -> Res
         reason: stack.reason,
     };
     if cached {
-        if let Ok(mut cache) = CACHE.lock() {
+        {
+            let mut cache = CACHE.locked();
             *cache = Some((root, proposal.clone()));
         }
     }
@@ -743,15 +745,7 @@ fn apply_now(path: &Path, assignments: &[Assignment], expected: &str) -> Result<
             "The staged changes or the repository changed. Review them again",
         ));
     }
-    git(
-        root,
-        &[
-            "update-ref",
-            "--no-deref",
-            &format!("refs/gall/recovery/{old_head}"),
-            &old_head,
-        ],
-    )?;
+    super::gitjournal::keep_for_undo(root, &old_head)?;
     // The branch moves only if it still is where it was.
     git(
         root,
@@ -764,7 +758,6 @@ fn apply_now(path: &Path, assignments: &[Assignment], expected: &str) -> Result<
             &old_head,
         ],
     )?;
-    super::gitgraph::drop_recovery(root, &old_head);
     Ok(oldest + 1)
 }
 

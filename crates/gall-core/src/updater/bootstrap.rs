@@ -221,7 +221,8 @@ fn rollback_from_active(
                         &sig,
                         &bin,
                         Some(&prev.version),
-                        !prev.is_appimage,
+                        // Every signature since in-app updates (0.3.0) names its version.
+                        true,
                     )
                     .is_ok()
                 {
@@ -359,7 +360,8 @@ pub fn prepare_handoff(
         &sig_path,
         &bin_path,
         Some(&active.version),
-        !active.is_appimage,
+        // Every signature since in-app updates (0.3.0) names its version, AppImages too.
+        true,
     ) {
         return rollback_from_active(
             &updates_dir,
@@ -510,6 +512,11 @@ RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7b
 trusted comment: timestamp:1556193335\tfile:test\n\
 y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
 
+    /// A test key of the Tauri signer, and `test` signed with it for versions 0.3.0 and 0.4.0.
+    const VERSIONED_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc5NTQzRDlCNDJGMzU5MEMKUldRTVdmTkNtejFVZVpEQ2d0dTRVWkJIQng1cW8zRDJRQzg0b3FpWkE2YitBci8xdFFUak9mYi8K";
+    const SIG_0_3_0: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTVdmTkNtejFVZWZabXpyRE5wLytuR0VuNW5IV3E5QUFaaERxS1k2bEg3bDAxdVBWK2VIRGlleHhZc2tUdEY5TEp1UjlaMnZkamY3S2RKSVJyMjNLcmNuQ3dOYUkrOWdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTc2MzgwCWZpbGU6cDAuMy4wCXZlcnNpb246MC4zLjAKTEM5ejBwcWdBYVVtNWpXZEoyMmZFSmFpU0grYk9DQk5mWXFzTlZ6S2d1WGczNmVhTCtWd1VQeHZQc281VXJ5OWl4VHJLSkxpMGlyN0hFcE1NZUsvQXc9PQo=";
+    const SIG_0_4_0: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTVdmTkNtejFVZVV1RmU3VFI4QmVjcmFmSGJDREZwZ0x3NmJ2QURsd0RuTU5JWmljbjVZM0tqL2dtam5pWStJcCtBeTJWU3dCV2Q4cFJ4aWFvcXZDdUNud2JVd3JwclFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTc2MzgwCWZpbGU6cDAuNC4wCXZlcnNpb246MC40LjAKQjhIcUhLcHY4Qnd5b0t5cjRzOWhOZnhyWEJlYk55ckZOUmsrSXplaFZVWGRBZDl6WmNQYzYrME9od0pqV29qMHJtZk5MOElWQjlZM28zT1hlUmVLQ1E9PQo=";
+
     #[test]
     fn strip_and_parse_internal_args() {
         let raw = vec![
@@ -619,11 +626,10 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
         let bad_dir = updates.join("versions/0.4.0");
         fs::create_dir_all(&prev_dir).unwrap();
         fs::create_dir_all(&bad_dir).unwrap();
-        // Use AppImage flag here so SIG_TEST (which lacks version: tab field) tests real crypto!
         fs::write(prev_dir.join("Gall.AppImage"), b"test").unwrap();
-        fs::write(prev_dir.join("Gall.AppImage.sig"), SIG_TEST).unwrap();
+        fs::write(prev_dir.join("Gall.AppImage.sig"), SIG_0_3_0).unwrap();
         fs::write(bad_dir.join("Gall.AppImage"), b"test").unwrap();
-        fs::write(bad_dir.join("Gall.AppImage.sig"), SIG_TEST).unwrap();
+        fs::write(bad_dir.join("Gall.AppImage.sig"), SIG_0_4_0).unwrap();
 
         atomic_write_json(
             &active_overlay_path(&updates),
@@ -645,14 +651,28 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
         .unwrap();
 
         let base = t.path().join("opt/Gall.AppImage");
-        let d1 = prepare_handoff(PUBKEY, "0.2.0", &dirs, Some(&base), Some(&base), false);
+        let d1 = prepare_handoff(
+            VERSIONED_PUBKEY,
+            "0.2.0",
+            &dirs,
+            Some(&base),
+            Some(&base),
+            false,
+        );
         assert!(
             matches!(d1, HandoffDecision::LaunchOverlay { ref version, .. } if version == "0.4.0")
         );
         let active: ActiveOverlay = read_json_opt(&active_overlay_path(&updates)).unwrap();
         assert_eq!(active.boot_attempts, 1);
 
-        let d2 = prepare_handoff(PUBKEY, "0.2.0", &dirs, Some(&base), Some(&base), false);
+        let d2 = prepare_handoff(
+            VERSIONED_PUBKEY,
+            "0.2.0",
+            &dirs,
+            Some(&base),
+            Some(&base),
+            false,
+        );
         assert!(
             matches!(d2, HandoffDecision::LaunchOverlay { ref version, .. } if version == "0.4.0")
         );
@@ -660,7 +680,14 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
         assert_eq!(active.boot_attempts, 2);
 
         // Third startup while still unverified triggers automatic rollback to 0.3.0!
-        let d3 = prepare_handoff(PUBKEY, "0.2.0", &dirs, Some(&base), Some(&base), false);
+        let d3 = prepare_handoff(
+            VERSIONED_PUBKEY,
+            "0.2.0",
+            &dirs,
+            Some(&base),
+            Some(&base),
+            false,
+        );
         assert!(
             matches!(d3, HandoffDecision::LaunchOverlay { ref version, .. } if version == "0.3.0")
         );
@@ -676,7 +703,14 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
 
         // Tampering the remaining 0.3.0 binary fails signature verification and rolls back to base.
         fs::write(prev_dir.join("Gall.AppImage"), b"TAMPERED").unwrap();
-        let d4 = prepare_handoff(PUBKEY, "0.2.0", &dirs, Some(&base), Some(&base), false);
+        let d4 = prepare_handoff(
+            VERSIONED_PUBKEY,
+            "0.2.0",
+            &dirs,
+            Some(&base),
+            Some(&base),
+            false,
+        );
         assert_eq!(d4, HandoffDecision::ContinueBase);
         let notice = take_startup_notice(&updates);
         assert!(matches!(
@@ -687,6 +721,34 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
                 ..
             }) if failed_version == "0.3.0" && restored_version == "0.2.0"
         ));
+    }
+
+    #[test]
+    fn an_appimage_update_signed_without_its_version_is_not_started() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(t.path());
+        let updates = dirs.updates();
+        let dir = updates.join("versions/0.4.0");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Gall.AppImage"), b"test").unwrap();
+        // Genuinely signed, but for no version: it could be any older build.
+        fs::write(dir.join("Gall.AppImage.sig"), SIG_TEST).unwrap();
+        atomic_write_json(
+            &active_overlay_path(&updates),
+            &ActiveOverlay {
+                version: "0.4.0".into(),
+                binary_rel: "versions/0.4.0/Gall.AppImage".into(),
+                sig_rel: "versions/0.4.0/Gall.AppImage.sig".into(),
+                is_appimage: true,
+                verified: true,
+                boot_attempts: 0,
+                previous_verified: None,
+            },
+        )
+        .unwrap();
+        let base = t.path().join("opt/Gall.AppImage");
+        let decision = prepare_handoff(PUBKEY, "0.2.0", &dirs, Some(&base), Some(&base), false);
+        assert_eq!(decision, HandoffDecision::ContinueBase);
     }
 
     #[test]

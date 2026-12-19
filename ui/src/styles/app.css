@@ -829,8 +829,8 @@ kbd { border-color: var(--border); background: var(--bg-3); color: var(--readabl
 /* Quick filter ("/"): a focused search field (solid, accent edge and ring),
    filling the free space of the folder header between the name and the sort/view pill. */
 .quick-filter {
-  flex: 1 1 auto; min-width: 140px; max-width: 520px; margin: -3px 12px -3px 16px; box-sizing: border-box;
-  display: flex; align-items: center; gap: 8px; padding: 2px 4px 2px 10px; height: 26px;
+  flex: 1 1 auto; min-width: 140px; max-width: 520px; margin: -3px 12px -3px 2px; box-sizing: border-box;
+  display: flex; align-items: center; gap: 8px; padding: 2px 4px 2px 7px; height: 26px;
   background: var(--bg-2); color: var(--readable-fg, var(--fg)); border: 1px solid var(--accent); border-radius: var(--radius);
   box-shadow: 0 0 0 3px var(--accent-soft), 0 4px 14px rgba(0, 0, 0, 0.35);
 }
@@ -1591,6 +1591,9 @@ kbd.vim { color: var(--readable-accent-text, var(--accent-text)); border-color: 
 .fp-pill button:hover { background: var(--bg-hover); color: var(--readable-fg, var(--fg)); }
 .fp-pill .dir { color: var(--readable-accent-text, var(--accent-text)); font-weight: 700; }
 .fp-pill .sep { width: 1px; height: 14px; background: var(--border); }
+/* The folded quick filter, spaced from the pin like the pin from the title (6 px). Its icon sits where the open field's icon will be: 6 + 4 px here, 2 px margin + 1 px border + 7 px padding there. */
+.fp-filter { flex-shrink: 0; display: grid; place-items: center; width: 22px; height: 22px; margin-inline-start: 6px; padding: 0; border: none; background: transparent; color: var(--readable-fg-faint, var(--fg-faint)); border-radius: var(--radius-sm); cursor: pointer; transition: color var(--anim), background var(--anim); }
+.fp-filter:hover { color: var(--readable-fg, var(--fg)); background: var(--hover); }
 .fp-undo, .fp-more { flex-shrink: 0; display: grid; place-items: center; width: 26px; height: 22px; padding: 0; border: none; background: transparent; color: var(--readable-fg-dim, var(--fg-dim)); border-radius: var(--radius); cursor: pointer; }
 .fp-undo:hover:not(:disabled), .fp-more:hover { background: var(--bg-3); color: var(--readable-fg, var(--fg)); }
 .fp-undo:disabled { opacity: 0.35; cursor: default; }
@@ -2243,6 +2246,14 @@ input.switch:focus-visible { outline: 2px solid var(--readable-focus, var(--acce
 .about-fact-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; max-width: 100%; }
 .about-fact-stack small, .about-fact-note { color: var(--readable-fg-dim, var(--fg-dim)); font-size: 0.85em; overflow-wrap: anywhere; }
 .about-facts dt:not(:first-of-type), .about-facts dd:not(:first-of-type) { border-top: 1px solid var(--border); }
+.about-star { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--bg-3) 55%, var(--bg-2)); }
+.about-star-badge { width: 36px; height: 36px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; border: 1px solid color-mix(in srgb, var(--border) 80%, transparent); border-radius: var(--radius); background: color-mix(in srgb, var(--bg-2) 72%, var(--bg-3)); color: #facc15; }
+:root[data-theme="light"] .about-star-badge { color: #d97706; }
+.about-star-badge svg { fill: currentColor; }
+.about-star-copy { display: flex; flex: 1 1 0; flex-direction: column; gap: 3px; min-width: 0; }
+.about-star-copy > b { font-size: 0.98em; font-weight: 650; }
+.about-star-copy > p { margin: 0; color: var(--readable-fg-dim, var(--fg-dim)); font-size: 0.86em; line-height: 1.45; }
+.about-star-btn { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 6px 12px; white-space: nowrap; }
 .about-support { display: flex; align-items: center; gap: 16px; padding: 14px; border: 1px solid var(--accent-ring); border-radius: var(--radius-lg); background: linear-gradient(120deg, var(--accent-soft), color-mix(in srgb, var(--bg-3) 68%, var(--bg-2))); }
 .about-support-copy { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; }
 .about-support-label { color: var(--readable-accent-text, var(--accent-text)); font-size: 0.72em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; }
@@ -2572,7 +2583,7 @@ html.omarchy-glassy, body.omarchy-glassy, .omarchy-glassy #root { background: tr
 :root.omarchy-controls .wc-steps li.on button:hover { color: var(--om-control-hover-text); }
 :root.omarchy-controls button:disabled { opacity: 1; filter: none; outline: 1px dashed var(--om-control-border); outline-offset: 1px; }
 /* Icon-only buttons have no frame: a dashed outline around them reads as a misplaced highlight, so they just dim. */
-:root.omarchy-controls :is(.fp-undo, .fp-more, .pin-btn, .icon-btn, .dc-copy, .dv-merge button, .tb-btn):disabled { outline: none; opacity: 0.35; }
+:root.omarchy-controls :is(.fp-undo, .fp-more, .pin-btn, .icon-btn, .dc-copy, .dv-merge button, .tb-btn, .gg-worktree-actions button, .gg-repo-actions button):disabled { outline: none; opacity: 0.35; }
 :root.omarchy-controls input.switch:disabled { opacity: 1; filter: none; }
 :root.omarchy-controls .ssearch { border-color: var(--om-control-border); }
 :root.omarchy-controls .ssearch:focus-within {

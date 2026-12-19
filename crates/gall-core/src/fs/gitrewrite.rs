@@ -1115,11 +1115,8 @@ fn run_rebase(path: &Path, args: &[&str], plan: &Path, executable: &Path) -> Res
         ))
     };
     let mut cmd = super::gitexec::command(path, super::gitstatus::program());
-    cmd.args(["-c", "core.fsmonitor=false", "-c"])
-        .arg(format!(
-            "core.hooksPath={}",
-            super::gitexec::null_device(path)
-        ))
+    cmd.args(["-c", "core.fsmonitor=false"])
+        .args(super::githooks::switches(path, args))
         .args([
             "-c",
             "commit.gpgSign=false",
@@ -1197,6 +1194,20 @@ fn journaled(path: &Path, label: String, run: impl FnOnce() -> Result<String>) -
     super::gitjournal::around(path, operation, run)
 }
 
+/// Git runs the `commit-msg` hook for a reword in a rebase but not for a squash, so a message
+/// typed for one goes through it here, before anything changes.
+pub(super) fn squash_messages(
+    root: &Path,
+    mut entries: Vec<RewriteEntry>,
+) -> Result<Vec<RewriteEntry>> {
+    for entry in &mut entries {
+        if entry.action == RewriteAction::Squash && !entry.message.trim().is_empty() {
+            entry.message = super::githooks::commit_message(root, &entry.message)?;
+        }
+    }
+    Ok(entries)
+}
+
 fn execute_now(
     path: &Path,
     entries: Vec<RewriteEntry>,
@@ -1215,6 +1226,7 @@ fn execute_now(
     validate_entries(&current, &entries)?;
     let autostash = guard(&root, true)?;
     protect_ignored(&root, &current)?;
+    let entries = squash_messages(&root, entries)?;
     let executable = editor_executable.canonicalize().map_err(io_context(
         "Gall cannot find its own program file for the Git editor helper (it may have been updated or moved while running). Restart Gall and try again",
     ))?;
@@ -1232,15 +1244,7 @@ fn execute_now(
         entries,
     };
     let saved = save_plan(&root, &helper)?;
-    if let Err(error) = git(
-        &root,
-        &[
-            "update-ref",
-            "--no-deref",
-            &format!("refs/gall/recovery/{}", current.head),
-            &current.head,
-        ],
-    ) {
+    if let Err(error) = super::gitjournal::keep_for_undo(&root, &current.head) {
         cleanup(&root, &saved);
         return Err(error);
     }
@@ -1276,7 +1280,6 @@ fn execute_now(
         super::gitgraph::retain_detached(&root).map_err(|error| {
             fail(format!("The rewrite completed, but its detached commit could not be saved for recovery: {error}"))
         })?;
-        super::gitgraph::drop_recovery(&root, &current.head);
         return output.map(|text| format!("{text}{}", submodule_note(&root)));
     }
     output
@@ -1472,6 +1475,12 @@ pub fn amend_staged(path: &Path, target: &str, expected: &str) -> Result<String>
                 "Stage the changes to include in Working Changes first.",
             ));
         }
+        // `git commit` is not used here, so its hooks are run apart from it. What they change in
+        // the index is noticed below.
+        super::githooks::before_commit(&root)?;
+        let old_message = git(&root, &["show", "-s", "--format=%B", &target])?;
+        let message = super::githooks::commit_message(&root, old_message.trim_end())?;
+        let message = (message != old_message.trim_end()).then_some(message);
         let mut rewritten = std::collections::HashMap::new();
         let staged_commit = if target == *head {
             None
@@ -1502,7 +1511,8 @@ pub fn amend_staged(path: &Path, target: &str, expected: &str) -> Result<String>
                 }
                 tree
             };
-            let new_id = rewrite_commit_object(&root, id, &rewritten, None, Some(&tree))?;
+            let message = message.as_deref().filter(|_| *id == target);
+            let new_id = rewrite_commit_object(&root, id, &rewritten, message, Some(&tree))?;
             rewritten.insert(id.clone(), new_id);
         }
 
@@ -1559,18 +1569,9 @@ fn reword_now(path: &Path, target: &str, message: &str, expected: &str) -> Resul
                 "Finish or abort the current Git operation before rewording",
             ));
         }
-        git(
-            &root,
-            &[
-                "update-ref",
-                "--no-deref",
-                &format!("refs/gall/recovery/{target}"),
-                &target,
-            ],
-        )?;
+        super::gitjournal::keep_for_undo(&root, &target)?;
         let output = git(&root, &["commit", "--amend", "--only", "-m", message])?;
         super::gitgraph::retain_detached(&root)?;
-        super::gitgraph::drop_recovery(&root, &target);
         return Ok(output);
     }
     if snapshot.operation.is_some() || !snapshot.conflicts.is_empty() {
@@ -1578,7 +1579,9 @@ fn reword_now(path: &Path, target: &str, message: &str, expected: &str) -> Resul
             "Finish or abort the current Git operation before rewording",
         ));
     }
-    reword_ancestor(&root, &snapshot.head, &target, message, expected)
+    // `git commit` is not used here, so its message hook is run apart from it.
+    let message = super::githooks::commit_message(&root, message)?;
+    reword_ancestor(&root, &snapshot.head, &target, &message, expected)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1939,7 +1942,8 @@ pub fn resume(path: &Path, command: &str, editor_executable: &Path) -> Option<Re
         let result = run_rebase(path, &["rebase", command], file, editor_executable);
         cleanup(path, file);
         if result.is_ok() && !rebase_in_progress(&directory) {
-            super::gitgraph::drop_recovery(path, &saved.head);
+            // Again: the rebase may have been stopped for longer than the log keeps.
+            let _ = super::gitjournal::keep_for_undo(path, &saved.head);
             if command != "--abort" {
                 return result.map(|text| format!("{text}{}", submodule_note(path)));
             }
@@ -2656,16 +2660,11 @@ mod tests {
             std::fs::read_to_string(path.join("base.txt")).unwrap(),
             "working\n"
         );
-        // The recovery reference is removed once the reword succeeded, so no graph shows it.
-        assert!(git(
-            path,
-            &[
-                "show-ref",
-                "--verify",
-                &format!("refs/gall/recovery/{}", original.trim())
-            ]
-        )
-        .is_err());
+        // Other tools that walk all references do not show the replaced commit either.
+        assert!(!git(path, &["log", "--all", "--format=%H"])
+            .unwrap()
+            .contains(original.trim()));
+        assert!(!super::super::gitkeep::recovered(path, original.trim()));
         assert!(!super::super::gitgraph::history_graph(path, false, false)
             .unwrap()
             .history
@@ -3014,15 +3013,7 @@ mod tests {
             "worktree local\n"
         );
         assert!(!rebase_in_progress(&git_dir(path).unwrap()));
-        assert!(git(
-            path,
-            &[
-                "rev-parse",
-                "--verify",
-                &format!("refs/gall/recovery/{}", old_head.trim())
-            ]
-        )
-        .is_ok());
+        assert!(super::super::gitkeep::recovered(path, old_head.trim()));
     }
     #[test]
     fn filtered_rebase_accepts_recoverable_edits_and_names_lossy_paths() {
@@ -3269,15 +3260,7 @@ mod tests {
                 && path.join("c.txt").exists()
         );
         assert!(!git_dir(path).unwrap().join("gall-rebase-active").exists());
-        assert!(git(
-            path,
-            &[
-                "show-ref",
-                "--verify",
-                &format!("refs/gall/recovery/{third}")
-            ]
-        )
-        .is_err());
+        assert!(!super::super::gitkeep::recovered(path, &third));
         let snapshot = super::super::gitrepository::snapshot(path).unwrap();
         let current = snapshot.head;
         commit(path, "fourth", "four.txt");
@@ -3535,17 +3518,7 @@ mod tests {
                 .trim(),
             imported
         );
-        assert_eq!(
-            git(
-                p,
-                &[
-                    "rev-parse",
-                    &format!("refs/gall/recovery/{}", original.trim())
-                ]
-            )
-            .unwrap(),
-            original
-        );
+        assert!(super::super::gitkeep::recovered(p, &original));
     }
 
     #[test]
@@ -3574,11 +3547,7 @@ mod tests {
         assert!(git(p, &["symbolic-ref", "-q", "HEAD"]).is_err());
         assert_ne!(rewritten, merge);
         git(p, &["switch", "-q", main.trim()]).unwrap();
-        let recovery = format!("refs/gall/recovery/{}", rewritten.trim());
-        assert_eq!(
-            git(p, &["rev-parse", "--verify", &recovery]).unwrap(),
-            rewritten
-        );
+        assert!(super::super::gitkeep::recovered(p, &rewritten));
     }
 
     #[test]
@@ -3721,15 +3690,7 @@ mod tests {
                 }
             }
             assert!(path.join("a.txt").exists() && path.join("c.txt").exists());
-            assert!(git(
-                path,
-                &[
-                    "show-ref",
-                    "--verify",
-                    &format!("refs/gall/recovery/{third}")
-                ]
-            )
-            .is_err());
+            assert!(!super::super::gitkeep::recovered(path, &third));
             assert!(super::super::gitrepository::snapshot(path)
                 .unwrap()
                 .operation

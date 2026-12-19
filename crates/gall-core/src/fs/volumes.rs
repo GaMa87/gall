@@ -3,6 +3,8 @@
 //! The sidebar keeps them under "Not mounted" until they are mounted.
 
 use crate::error::{CoreError, Result};
+#[cfg(target_os = "linux")]
+use crate::util::sync::LockExt;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -160,7 +162,8 @@ static LSBLK_CACHE: std::sync::Mutex<Option<(String, Vec<BlockDev>)>> = std::syn
 /// Clears the cached `lsblk` snapshot so the next query reads fresh device state.
 pub fn invalidate_block_cache() {
     #[cfg(target_os = "linux")]
-    if let Ok(mut guard) = LSBLK_CACHE.lock() {
+    {
+        let mut guard = LSBLK_CACHE.locked();
         *guard = None;
     }
 }
@@ -909,10 +912,12 @@ mod win {
             }
             let root = format!("{}:\\", (b'A' + i as u8) as char);
             let w = wide(&root);
+            // SAFETY: `w` is a NUL-terminated root path that outlives the call.
             let kind = unsafe { GetDriveTypeW(w.as_ptr()) };
             if kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE {
                 continue;
             }
+            // SAFETY: `w` is NUL-terminated; every output pointer is null with a zero length, as allowed.
             let ok = unsafe {
                 GetVolumeInformationW(
                     w.as_ptr(),
@@ -928,6 +933,7 @@ mod win {
             if ok != 0 {
                 continue;
             }
+            // SAFETY: GetLastError takes no arguments.
             let err = unsafe { GetLastError() };
             if kind == DRIVE_REMOVABLE && err == ERROR_NOT_READY {
                 continue;

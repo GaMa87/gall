@@ -1,5 +1,6 @@
 //! Desktop commands for explicitly shared Drop Portal offers.
 
+use gall_core::util::sync::LockExt;
 mod discovery;
 pub mod media;
 pub mod peers;
@@ -80,7 +81,7 @@ impl IncomingTransfers {
             if id.is_empty() || id.len() > 128 {
                 return Err(io::Error::other("Invalid Drop Portal transfer identifier"));
             }
-            match self.0.lock().unwrap().entry(id.clone()) {
+            match self.0.locked().entry(id.clone()) {
                 Entry::Vacant(slot) => {
                     slot.insert(paused.clone());
                 }
@@ -98,7 +99,7 @@ impl IncomingTransfers {
     }
 
     fn pause(&self, id: &str) {
-        if let Some(transfer) = self.0.lock().unwrap().get(id) {
+        if let Some(transfer) = self.0.locked().get(id) {
             transfer.store(true, Ordering::Relaxed);
         }
     }
@@ -117,7 +118,7 @@ impl TransferProgress {
 impl Drop for TransferProgress {
     fn drop(&mut self) {
         if let Some(id) = &self.id {
-            self.registry.0.lock().unwrap().remove(id);
+            self.registry.0.locked().remove(id);
         }
     }
 }
@@ -182,7 +183,7 @@ pub async fn drop_portal_offer(
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         {
-            let mut slot = active.lock().unwrap();
+            let mut slot = active.locked();
             if slot.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -200,7 +201,7 @@ pub async fn drop_portal_offer(
         impl Drop for SlotGuard {
             fn drop(&mut self) {
                 if let Some(active) = self.0.take() {
-                    *active.lock().unwrap() = None;
+                    *active.locked() = None;
                 }
             }
         }
@@ -240,7 +241,7 @@ pub async fn drop_portal_offer(
                 }
                 drop(advertisement);
                 drop(session);
-                *worker_active.lock().unwrap() = None;
+                *worker_active.locked() = None;
             })?;
         guard.0 = None;
         Ok(StartedOffer {
@@ -255,7 +256,7 @@ pub async fn drop_portal_offer(
 
 #[tauri::command]
 pub fn drop_portal_cancel(outgoing: State<'_, OutgoingOffer>) {
-    if let Some(active) = outgoing.0.lock().unwrap().as_ref() {
+    if let Some(active) = outgoing.0.locked().as_ref() {
         active.cancelled.store(true, Ordering::Relaxed);
     }
 }
@@ -303,7 +304,7 @@ pub async fn drop_portal_forget(
         let code = code.parse()?;
         let devices = store.state::<PeerStore>().forget(&directory, code)?;
         let outgoing = store.state::<OutgoingOffer>();
-        let slot = outgoing.0.lock().unwrap();
+        let slot = outgoing.0.locked();
         let active = slot.as_ref().filter(|active| active.recipient == code);
         if let Some(active) = active {
             active.cancelled.store(true, Ordering::Relaxed);

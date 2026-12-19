@@ -5,7 +5,7 @@ portable profile with disposable repositories. Unattended-safe: it refuses to st
 machine awake while it runs, writes summary.json next to the PNGs, and exits non-zero on any failure.
 
   npm --prefix ui run build; cargo build -p gall --features tauri/custom-protocol
-  scripts\selftest-git.ps1 [-Binary target\debug\gall.exe] [-Scenario git-workspace,git-compare,git-submodules,diff-permission]
+  scripts\selftest-git.ps1 [-Binary target\debug\gall.exe] [-Scenario git-workspace,git-compare,git-submodules,git-hooks,diff-permission]
                            [-Scales 1,1.25,1.5,2] [-OutputFolder <folder>] [-Wsl [-WslStrict]] [-KeepFixtures]
 
 -Wsl adds a separate git-workspace run with the repository inside WSL (\\wsl.localhost\<distro>\...), which exercises
@@ -123,6 +123,8 @@ function New-GitWorkspaceFixture([string]$root) {
     if ($LASTEXITCODE -ne 0) { throw "git clone --bare failed" }
     Invoke-Git $remote "--git-dir=$remote" config core.autocrlf false
     Invoke-Git $td remote add origin $remote | Out-Null
+    # Fetch every tag, so the fetch scenario meets a clobbered tag whatever the user's Git config says.
+    Invoke-Git $td config remote.origin.tagOpt --tags | Out-Null
     Invoke-Git $td fetch -q origin | Out-Null
     Invoke-Git $td branch --set-upstream-to=origin/main main | Out-Null
     $host_ = Join-Path $root "submodule-host"
@@ -164,6 +166,7 @@ function New-GitSubmodulesFixture([string]$root) {
     Invoke-Git $td submodule add -q $middle Application | Out-Null
     foreach ($name in "CgiStudio", "tools", "unused") { Invoke-Git $td submodule add -q $leaf $name | Out-Null }
     Invoke-Git $td commit -q -m "submodules" | Out-Null
+    Invoke-Git $td branch only-in-parent | Out-Null
     $application = Join-Path $td "Application"
     Invoke-Git $application submodule update -q --init | Out-Null
     Invoke-Git (Join-Path $application "CommonMessages") checkout -q main | Out-Null
@@ -188,6 +191,19 @@ function New-GitCompareFixture([string]$root) {
     Invoke-Git $td commit --allow-empty -qm "unrelated commit" | Out-Null
     Write-LfFile (Join-Path $td "file.txt") "working`n"
     Write-LfFile (Join-Path $td "new.txt") "untracked`n"
+}
+
+# Keep in step with the git-hooks fixture of selftest.sh.
+function New-GitHooksFixture([string]$root) {
+    $td = Join-Path $root "td"
+    New-Repo $td
+    Write-LfFile (Join-Path $td "base.txt") "base`n"
+    Add-Commit $td "base"
+    Invoke-Git $td config --unset core.hooksPath
+    New-Item -ItemType Directory -Force -Path (Join-Path $td ".git\hooks") | Out-Null
+    Write-LfFile (Join-Path $td ".git\hooks\commit-msg") "#!/bin/sh`ncase `"`$(cat `"`$1`")`" in`n  ABC-*) printf '%s: Summary from Jira\n' `"`$(cat `"`$1`")`" > `"`$1`" ;;`n  *) echo 'no issue key' >&2; exit 1 ;;`nesac`n"
+    foreach ($name in "one", "two", "three", "four", "five") { Write-LfFile (Join-Path $td "$name.txt") "$name`n" }
+    New-Item -ItemType Directory -Force -Path (Join-Path $td "Projects") | Out-Null
 }
 
 function New-DiffPermissionFixture([string]$root) {
@@ -311,6 +327,7 @@ try {
             } elseif ($name -eq "git-workspace") { New-GitWorkspaceFixture $root }
             elseif ($name -eq "git-compare") { New-GitCompareFixture $root }
             elseif ($name -eq "git-submodules") { New-GitSubmodulesFixture $root }
+            elseif ($name -eq "git-hooks") { New-GitHooksFixture $root }
             elseif ($name -eq "diff-permission") { New-DiffPermissionFixture $root }
             elseif ($name -eq "git-baseline") { New-GitBaselineFixture $root }
             elseif ($name -eq "file-groups") { New-FileGroupsFixture $root }
